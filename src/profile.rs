@@ -16,6 +16,7 @@ macro_rules! counters {
         impl Work {
             fn clear(&self) {
                 self.family.set(Family::Fixture);
+                READ_ROWS.with(|rows| rows.iter().for_each(|bits| bits.set(0)));
                 $($(self.$key.set(0);)+)+
             }
 
@@ -57,6 +58,8 @@ counters! {
         external: "dma.external_words",
         internal: "dma.internal_steps",
         tiles: "video.tile_rows",
+        reused: "video.row_reuse",
+        changed: "video.vram_changes",
         fm: "fm.writes",
         batches: "fm.batches",
         samples: "fm.samples",
@@ -80,8 +83,31 @@ pub(crate) fn select(family: Family) {
     });
 }
 
+// One bit per physical four-byte pattern row, independent of palette,
+// interlace and orientation. Initially cold for each observed step.
 thread_local! {
+    static READ_ROWS: [Cell<u64>; 256] = const { [const { Cell::new(0) }; 256] };
     pub(crate) static WORK: Work = Work::default();
+}
+
+pub(crate) fn pattern_read(row: usize) {
+    READ_ROWS.with(|rows| {
+        let bits = &rows[row / 64];
+        let bit = 1 << (row % 64);
+        if bits.get() & bit != 0 {
+            count!(reused);
+        }
+        bits.set(bits.get() | bit);
+    });
+}
+
+pub(crate) fn pattern_changed(word: usize) {
+    count!(changed);
+    READ_ROWS.with(|rows| {
+        let row = word / 2;
+        let bits = &rows[row / 64];
+        bits.set(bits.get() & !(1 << (row % 64)));
+    });
 }
 
 pub(crate) fn bar_step(reverse: bool) {

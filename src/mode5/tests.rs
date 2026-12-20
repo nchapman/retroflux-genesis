@@ -1,7 +1,7 @@
 use super::{FRAME, LINE, Vdp};
 use retroflux_state::{State, decode, encode};
 
-fn setup() -> Vdp {
+pub(super) fn setup() -> Vdp {
     let mut v = Vdp::default();
     for command in [0x8004, 0x8114, 0x8f02] {
         v.write_control(command);
@@ -12,13 +12,13 @@ fn command(v: &mut Vdp, code: u16, addr: u16) {
     v.write_control((code << 14) | (addr & 0x3fff));
     v.write_control(((code & 0x3c) << 2) | (addr >> 14));
 }
-fn put(v: &mut Vdp, code: u16, addr: u16, words: &[u16]) {
+pub(super) fn put(v: &mut Vdp, code: u16, addr: u16, words: &[u16]) {
     command(v, code, addr);
     for &word in words {
         v.write_data(word);
     }
 }
-fn checkpoint(v: &Vdp) -> Vdp {
+pub(super) fn checkpoint(v: &Vdp) -> Vdp {
     let mut bytes = vec![0; Vdp::SIZE];
     encode(v, &mut bytes).unwrap();
     decode(&bytes).unwrap()
@@ -125,10 +125,10 @@ fn external_dma_wraps_in_source_bank_and_resumes_on_next_line() {
     }
     assert_eq!(v.dma_address(), None);
     assert_eq!(v.stall(), LINE + 855);
-    assert_eq!(&v.vram.0[7..10], &[8, 0, 0]);
+    assert_eq!(&v.vram.words()[7..10], &[8, 0, 0]);
     let mut v = checkpoint(&v);
     v.advance(71 * LINE);
-    assert_eq!(&v.vram.0[7..10], &[8, 9, 10]);
+    assert_eq!(&v.vram.words()[7..10], &[8, 9, 10]);
     assert_eq!(&v.reg[19..23], &[0, 0, 9, 0]);
 }
 
@@ -141,7 +141,7 @@ fn fill_seed_copy_and_busy_deadline() {
     command(&mut v, 33, 0);
     assert_eq!(v.read_status() & 2, 2);
     v.write_data(0xabcd);
-    assert_eq!(&v.vram.0[..2], &[0xabcd, 0xabab]);
+    assert_eq!(&v.vram.words()[..2], &[0xabcd, 0xabab]);
     v.advance(100);
     assert_eq!(v.read_status() & 2, 2);
     v.advance(101);
@@ -150,7 +150,7 @@ fn fill_seed_copy_and_busy_deadline() {
         v.write_control(command);
     }
     command(&mut v, 49, 16);
-    assert_eq!(&v.vram.0[8..10], &[0xabcd, 0xabab]);
+    assert_eq!(&v.vram.words()[8..10], &[0xabcd, 0xabab]);
     assert_eq!(v.stall(), 0);
 }
 
@@ -198,8 +198,8 @@ fn control_half_after_dma_is_held_until_bus_release() {
     v.advance(71 * LINE);
     v.write_control(0);
     v.write_data(10);
-    assert_eq!(v.vram.0[8], 9);
-    assert_eq!(v.vram.0[32], 10);
+    assert_eq!(v.vram.words()[8], 9);
+    assert_eq!(v.vram.words()[32], 10);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn byte_fill_only_updates_one_lane_of_the_cached_sat() {
     command(&mut v, 33, 0x1000);
     v.write_data(0x5500);
     assert_eq!(v.sat[1], 0x1255);
-    assert_eq!(v.vram.0[0x801], 0x55);
+    assert_eq!(v.vram.words()[0x801], 0x55);
 }
 
 #[test]
@@ -232,8 +232,8 @@ fn large_dma_zero_length_carries_across_frame_checkpoints() {
     v.advance(end);
     restored.advance(end);
     assert_eq!(restored.dma_left, 0);
-    assert_eq!(restored.vram.0[32767], 65535);
-    assert_eq!(restored.vram.0, v.vram.0);
+    assert_eq!(restored.vram.words()[32767], 65535);
+    assert_eq!(restored.vram.words(), v.vram.words());
     assert_eq!(restored.pixels(), v.pixels());
 }
 
@@ -333,7 +333,7 @@ fn fill_seed_spilling_past_line_executes_batch_and_frame_clears_busy() {
     v.advance(FRAME - 120);
     command(&mut v, 33, 0);
     v.write_data(0xaaaa);
-    assert_eq!(v.vram.0[2047], 0xaaaa);
+    assert_eq!(v.vram.words()[2047], 0xaaaa);
     assert_eq!(v.read_status() & 2, 2);
     v.advance(FRAME);
     assert_eq!(v.read_status() & 2, 0);

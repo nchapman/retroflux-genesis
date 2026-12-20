@@ -1,6 +1,10 @@
 //! Mode 5 rasterizer, ported from GX vdp_render.c (notice in mode5.rs).
 use super::{LINE, Vdp};
 
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;
+
 impl Vdp {
     fn tile_height(&self) -> usize {
         if self.interlace == 6 { 16 } else { 8 }
@@ -12,17 +16,20 @@ impl Vdp {
             y as usize
         }
     }
-    // Decode a pattern row directly from VRAM. As in GX, keep priority and
-    // palette bits even on transparent pixels until the layers have merged.
+    // Keep priority and palette bits even on transparent pixels until layer merge.
     fn tile(&self, attr: u16, row: usize) -> [u8; 8] {
         count!(tiles);
         let mask = self.tile_height() - 1;
         let y = (row & mask) ^ if attr & 0x1000 != 0 { mask } else { 0 };
-        let offset = (((attr as usize & 2047) * (mask + 1) + y) * 2) & 32767;
-        let data = (u32::from(self.vram.0[offset]) << 16) | u32::from(self.vram.0[offset + 1]);
+        let offset = ((attr as usize & 2047) * (mask + 1) + y) & 16383;
+        let colors = self.vram.pattern(offset);
         let pal = (attr >> 9) as u8 & 0x70;
-        let flip = if attr & 0x800 == 0 { 7 } else { 0 };
-        std::array::from_fn(|i| pal | ((data >> ((i ^ flip) * 4)) as u8 & 15))
+        let pixels = colors | u64::from_ne_bytes([pal; 8]);
+        if attr & 0x800 == 0 {
+            pixels.to_be_bytes()
+        } else {
+            pixels.to_le_bytes()
+        }
     }
     fn window(&self, y: u16) -> (usize, usize) {
         let v = self.reg[18];
@@ -47,7 +54,7 @@ impl Vdp {
             let table = ((self.reg[3] as usize) << 9) & if self.wide() { 0x7800 } else { 0x7c00 };
             let names = table | ((line / tile_height) * stride);
             for x in (left..right).step_by(8) {
-                let attr = self.vram.0[(names + x / 8) & 32767];
+                let attr = self.vram.words()[(names + x / 8) & 32767];
                 pixels[x..x + 8].copy_from_slice(&self.tile(attr, line));
             }
             if left == 0 {
@@ -61,38 +68,58 @@ impl Vdp {
         };
         let hmask = [0, 7, 248, 255][self.reg[11] as usize & 3];
         let table = (self.reg[13] as usize & 63) << 9;
-        let scroll = self.vram.0[table + 2 * (y as usize & hmask) + plane] as usize;
+        let scroll = self.vram.words()[table + 2 * (y as usize & hmask) + plane] as usize;
         let size = self.reg[16] as usize;
         let shift = [6, 7, 0, 8][size & 3];
         let col_mask = [31, 63, 31, 127][size & 3];
         let row_mask = (((size >> 4) & 3) + 1) * 32 * tile_height - 1;
         let fine = scroll & 15;
-        let mut x = start;
-        while x < end {
-            let partial = x < start + fine;
-            let dy = if self.reg[11] & 4 == 0 {
-                self.vsram[plane]
-            } else if partial {
-                if self.wide() {
-                    self.vsram[38] & self.vsram[39]
-                } else {
-                    0
-                }
-            } else {
-                self.vsram[((x - fine) / 16) * 2 + plane]
-            };
+        // Mode 5 scrolls a pair of tiles per column. Share the vertical
+        // lookup and use fixed-width copies except at the two clipped edges.
+        let by_column = self.reg[11] & 4 != 0;
+        let column = |x: usize, dy: u16| {
             let sy = (line + dy as usize) & row_mask;
             let names = base + (((sy / tile_height) << shift) & 0x1fc0) / 2;
-            // The column clipped by a left-side window repeats the next pair.
-            let sx = x
-                .wrapping_sub(scroll)
-                .wrapping_add(if partial && start != 0 { 16 } else { 0 });
-            let attr = self.vram.0[names + ((sx >> 3) & col_mask)];
-            let tile = self.tile(attr, sy);
-            let offset = sx & 7;
-            let n = (8 - offset).min(end - x);
-            pixels[x..x + n].copy_from_slice(&tile[offset..offset + n]);
-            x += n;
+            let index = names + ((x.wrapping_sub(scroll) >> 3) & col_mask);
+            let mut pair = [0; 16];
+            pair[..8].copy_from_slice(&self.tile(self.vram.words()[index], sy));
+            pair[8..].copy_from_slice(&self.tile(self.vram.words()[index + 1], sy));
+            pair
+        };
+        if start == end {
+            return pixels;
+        }
+        if fine != 0 {
+            let dy = if !by_column {
+                self.vsram[plane]
+            } else if self.wide() {
+                self.vsram[38] & self.vsram[39]
+            } else {
+                0
+            };
+            // A left window repeats the next column instead of its predecessor.
+            let x = if start == 0 {
+                fine.wrapping_sub(16)
+            } else {
+                start + fine
+            };
+            pixels[start..start + fine].copy_from_slice(&column(x, dy)[16 - fine..]);
+        }
+        let (whole, tail) = pixels[start + fine..end].as_chunks_mut::<16>();
+        let draw = |i: usize| {
+            let x = start + i * 16;
+            let dy = if by_column {
+                self.vsram[x / 8 + plane]
+            } else {
+                self.vsram[plane]
+            };
+            column(x + fine, dy)
+        };
+        for (i, dst) in whole.iter_mut().enumerate() {
+            *dst = draw(i);
+        }
+        if !tail.is_empty() {
+            tail.copy_from_slice(&draw(whole.len())[..tail.len()]);
         }
         pixels
     }
@@ -114,8 +141,8 @@ impl Vdp {
                     self.flags |= 64;
                     break;
                 }
-                let attr = self.vram.0[(base + link + 2) & 32767];
-                let x = self.vram.0[(base + link + 3) & 32767] & 511;
+                let attr = self.vram.words()[(base + link + 2) & 32767];
+                let x = self.vram.words()[(base + link + 3) & 32767] & 511;
                 self.sprites[bank][count] = [attr, x, row as u16, size];
                 count += 1;
             }

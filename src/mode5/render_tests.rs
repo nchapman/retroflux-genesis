@@ -1,0 +1,166 @@
+use super::Vdp;
+use crate::mode5::tests::{checkpoint, put, setup};
+
+// Look up one nibble at a time, independent of the packed row layout.
+fn pixel(v: &Vdp, attr: u16, y: usize, x: usize) -> u8 {
+    let height = v.tile_height();
+    let row = if attr & 0x1000 == 0 {
+        y % height
+    } else {
+        height - 1 - y % height
+    };
+    let column = if attr & 0x800 == 0 { x } else { 7 - x };
+    let address = (usize::from(attr & 2047) * height + row) * 4 + column / 2;
+    let byte = v.byte(address);
+    let color = if column & 1 == 0 {
+        byte >> 4
+    } else {
+        byte & 15
+    };
+    color | ((attr >> 9) as u8 & 0x70)
+}
+
+fn check_row(v: &Vdp, attr: u16, row: usize) {
+    assert_eq!(
+        v.tile(attr, row),
+        std::array::from_fn(|x| pixel(v, attr, row, x)),
+        "{attr:04x} row {row}"
+    );
+}
+
+// Independent per-pixel scroll and window addressing for both planes.
+fn plane_pixel(v: &Vdp, plane: usize, y: u16, x: usize) -> u8 {
+    let line = v.field_y(y);
+    let height = v.tile_height();
+    let (left, right) = if plane == 0 { v.window(y) } else { (0, 0) };
+    if (left..right).contains(&x) {
+        let stride = if v.wide() { 64 } else { 32 };
+        let index = line / height * stride + x / 8; // Window table at zero.
+        return pixel(v, v.vram.words()[index], line, x % 8);
+    }
+    let scroll = usize::from(v.vram.words()[0x7e00 + plane]);
+    let fine = scroll % 16;
+    let start = if left == 0 { right } else { 0 };
+    let partial = x < start + fine;
+    let dy = if v.reg[11] & 4 == 0 {
+        v.vsram[plane]
+    } else if partial {
+        if v.wide() {
+            v.vsram[38] & v.vsram[39]
+        } else {
+            0
+        }
+    } else {
+        v.vsram[2 * ((x - fine) / 16) + plane]
+    };
+    let sx = (x + 65536 - scroll) + usize::from(partial && start != 0) * 16;
+    let sy = (line + usize::from(dy)) & ((32 * (1 + (v.reg[16] as usize >> 4)) * height) - 1);
+    let (stride, width) = [(32, 32), (64, 64), (0, 32), (128, 128)][v.reg[16] as usize & 3];
+    let row = if stride == 0 {
+        (sy / height / 64) * 32
+    } else {
+        (sy / height * stride) % 4096
+    };
+    let index = [0x2000, 0x4000][plane] + row + sx / 8 % width;
+    pixel(v, v.vram.words()[index], sy, sx % 8)
+}
+
+#[test]
+fn fine_scroll_matches_scalar_pixels_across_window_and_column_boundaries() {
+    let mut v = setup();
+    let mut seed = 1u32;
+    for i in 0..32768 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        v.store_vram(i, (seed >> 16) as u16);
+    }
+    v.reg[2] = 0x10;
+    v.reg[4] = 4;
+    v.reg[13] = 63;
+    v.vsram = std::array::from_fn(|i| (i * 61 + 27) as u16);
+    for mode in 0..8 {
+        v.reg[12] = mode & 1;
+        v.cols = if mode & 1 == 0 { 256 } else { 320 };
+        v.interlace = if mode & 2 == 0 { 0 } else { 6 };
+        v.reg[11] = mode & 4;
+        for fine in 0..16 {
+            v.reg[16] = (fine & 3) | ((fine >> 2) << 4);
+            v.odd = fine & 1 == 0;
+            for plane in 0..2 {
+                v.store_vram(0x7e00 + plane, 0x370 + u16::from(fine));
+                for window in [0, 1, 15, 20, 0x80, 0x83, 0x8f] {
+                    v.reg[17] = window;
+                    let y = u16::from(fine) * 13 + 16;
+                    let actual = v.plane(y, plane);
+                    for (x, &p) in actual[..usize::from(v.cols)].iter().enumerate() {
+                        assert_eq!(
+                            p,
+                            plane_pixel(&v, plane, y, x),
+                            "mode {mode} plane {plane} window {window} fine {fine} x {x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_pattern_word_flip_and_palette_matches_live_vram() {
+    let mut v = setup();
+    for word in 0..=u16::MAX {
+        let index = usize::from(word & 32767);
+        v.store_vram(index, word.wrapping_mul(40503));
+        v.interlace = if word & 0x8000 == 0 { 0 } else { 6 };
+        let tile = (index / 2 / v.tile_height()) as u16;
+        let row = index / 2 % v.tile_height();
+        let palette = (word & 7) << 13;
+        check_row(&v, tile | palette, row);
+        check_row(&v, tile | palette | 0x1800, v.tile_height() - 1 - row);
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn reuse_is_physical_and_stops_at_a_changed_word_or_frame_drain() {
+    use crate::profile::{self, Family};
+    let mut v = setup();
+    profile::reset();
+    profile::select(Family::Genesis);
+    v.tile(0, 0);
+    v.tile(0xf800, 7); // Both flips, different attributes, same physical row.
+    v.store_vram(0, 0);
+    v.tile(0, 0);
+    v.store_vram(1, 0x0123);
+    v.tile(0, 0);
+    let counts: std::collections::BTreeMap<_, _> = profile::take().into_iter().collect();
+    assert_eq!(counts["video.tile_rows"], 4);
+    assert_eq!(counts["video.row_reuse"], 2);
+    assert_eq!(counts["video.vram_changes"], 1);
+    profile::select(Family::Genesis);
+    v.tile(0, 0);
+    assert!(profile::take().contains(&("video.row_reuse", 0)));
+}
+
+#[test]
+fn pattern_reads_follow_odd_writes_dma_remapping_and_restore() {
+    let mut v = setup();
+    put(&mut v, 1, 1, &[0x0123, 0x4567]);
+    check_row(&v, 0, 0);
+    v.write_control(0x8f01);
+    v.write_control(0x9305);
+    v.write_control(0x9780);
+    put(&mut v, 33, 1, &[0xabcd]);
+    v.advance(super::LINE);
+    check_row(&v, 0, 0);
+    v.write_control(0x8110);
+    v.write_data(0x9abc);
+    v.write_control(0x8114);
+    let restored = checkpoint(&v);
+    for name in 0..512 {
+        for row in 0..8 {
+            check_row(&v, name, row);
+            check_row(&restored, name, row);
+            assert_eq!(v.tile(name, row), restored.tile(name, row));
+        }
+    }
+}

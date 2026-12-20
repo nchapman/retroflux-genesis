@@ -103,7 +103,11 @@ for confidence intervals, missing data and limits on combined inputs.
   and pending bus waits in master clocks, not refresh or sound CPU waits.
 - `dist.video.rows` partitions scanline compositions by active/blank display,
   including redraws. Sprite rows are entries visited by the object renderer;
-  Genesis tile rows are eight-pixel decoder calls across planes and sprites.
+  Genesis tile rows are eight-pixel pattern reads across planes and sprites,
+  including the clipped parts of boundary columns. `video.row_reuse` counts
+  reads of the same physical row since its last change within this step,
+  independent of palette and orientation. `video.vram_changes` counts changed
+  VRAM words (including non-pattern data), not write attempts.
   Mapped pixels count RGB conversions, including remaps but excluding the GG
   crop exterior. VDP advance calls include no-ops. Data/control writes count
   port calls. External DMA counts supplied words; internal DMA counts transfer

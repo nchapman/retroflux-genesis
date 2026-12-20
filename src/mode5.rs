@@ -47,6 +47,7 @@ mod dma;
 mod render;
 #[cfg(test)]
 mod tests;
+mod vram;
 
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
@@ -110,7 +111,7 @@ macro_rules! device {
 
 device! {
     reg: [u8; 32] = { let mut reg = [0; 32]; reg[10] = 255; reg },
-    vram: Words<32768> = Words::default(),
+    vram: vram::Vram = vram::Vram::default(),
     sat: [u16; 512] = [0; 512],
     cram: [u16; 64] = [0; 64],
     vsram: [u16; 64] = [0; 64],
@@ -441,24 +442,6 @@ impl Vdp {
         }
     }
 
-    // Mode 4 and Mode 5 expose different address-line ordering within
-    // each 1 KiB block of the first 16 KiB of VRAM.
-    fn remap_vram(&mut self) {
-        let mode5 = self.mode5();
-        for chunk in self.vram.0[..8192].as_chunks_mut::<512>().0 {
-            let mut old = [0; 512];
-            old.copy_from_slice(chunk);
-            for (i, &word) in old.iter().enumerate() {
-                let index = if mode5 {
-                    ((i << 1) & 511) | (i >> 8)
-                } else {
-                    (i >> 1) | ((i & 1) << 8)
-                };
-                chunk[index] = word;
-            }
-        }
-    }
-
     fn register(&mut self, r: usize, value: u8) {
         if r > 10 && !self.mode5() {
             return;
@@ -470,7 +453,7 @@ impl Vdp {
             0 if changed & 2 != 0 && self.mode5() => self.frozen = self.live_hv(self.now),
             1 => {
                 if changed & 4 != 0 {
-                    self.remap_vram();
+                    self.vram.remap(self.mode5());
                     self.frozen = self.live_hv(self.now);
                 }
                 if changed & 64 != 0 && y < self.rows {
@@ -497,13 +480,13 @@ impl Vdp {
         let address = self.addr as usize;
         if !self.mode5() {
             self.addr = self.addr.wrapping_add(self.reg[15] as u16 + 1);
-            return self.vram.0[(address >> 1) & 8191];
+            return self.vram.words()[(address >> 1) & 8191];
         }
         let open = self.fifo[self.slot as usize];
         let index = (address >> 1) & 63;
         self.increment();
         match self.code & 31 {
-            0 => self.vram.0[address >> 1],
+            0 => self.vram.words()[address >> 1],
             4 => (self.vsram[if index < 40 { index } else { 0 }] & 0x7ff) | (open & !0x7ff),
             8 => self.cram[index] | (open & !0xeee),
             12 => u16::from(self.byte(address ^ 1)) | (open & 0xff00),
@@ -514,7 +497,7 @@ impl Vdp {
         self.addr = self.addr.wrapping_add(self.reg[15] as u16);
     }
     fn byte(&self, address: usize) -> u8 {
-        self.vram.0[(address & 65535) >> 1].to_be_bytes()[address & 1]
+        self.vram.words()[(address & 65535) >> 1].to_be_bytes()[address & 1]
     }
     fn sat_base(&self) -> usize {
         ((self.reg[5] as usize) << 8) & if self.wide() { 0x7e00 } else { 0x7f00 }
@@ -525,7 +508,7 @@ impl Vdp {
         (offset < size).then_some(offset)
     }
     fn store_vram(&mut self, index: usize, value: u16) {
-        self.vram.0[index] = value;
+        self.vram.write(index, value);
         if let Some(offset) = self.sat_index(index) {
             self.sat[offset] = value;
         }
@@ -558,11 +541,12 @@ impl Vdp {
                 self.cram[self.addr as usize & 31] =
                     ((value & 0xe00) | ((value & 0x38) << 2) | ((value & 7) << 1)) & 0xeee;
             } else {
-                self.vram.0[(self.addr as usize >> 1) & 8191] = if self.addr & 1 != 0 {
+                let word = if self.addr & 1 != 0 {
                     value.swap_bytes()
                 } else {
                     value
                 };
+                self.vram.write((self.addr as usize >> 1) & 8191, word);
             }
             self.addr = self.addr.wrapping_add(self.reg[15] as u16 + 1);
             return;

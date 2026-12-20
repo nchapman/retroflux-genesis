@@ -163,7 +163,9 @@ impl Vdp {
             bytes[lane] = value;
             *word = u16::from_be_bytes(bytes);
         };
-        update(&mut self.vram.0[i]);
+        let mut word = self.vram.words()[i];
+        update(&mut word);
+        self.vram.write(i, word);
         if let Some(offset) = self.sat_index(i) {
             update(&mut self.sat[offset]);
         }
