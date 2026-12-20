@@ -125,6 +125,23 @@ impl Vdp {
         }
         self.sprite_count[bank] = count as u8;
     }
+    // Earlier sprites win opaque overlaps, but both trigger collision.
+    fn plot_sprite_tile(pixels: &mut [u8], x: usize, tile: [u8; 8]) -> bool {
+        let mut collision = false;
+        for (dx, p) in tile.into_iter().enumerate() {
+            let pos = (x + dx).wrapping_sub(128);
+            if pos >= pixels.len() || p & 15 == 0 {
+                continue;
+            }
+            if pixels[pos] == 0 {
+                pixels[pos] = p;
+            } else {
+                collision = true;
+            }
+        }
+        collision
+    }
+
     fn objects(&mut self, y: u16, limit: u16) -> [u8; 320] {
         let mut pixels = [0; 320];
         let bank = y as usize & 1;
@@ -155,15 +172,9 @@ impl Vdp {
                     };
                     let name = attr.wrapping_add(tx * rows).wrapping_add(ty) & 2047;
                     let tile = self.tile((attr & !2047) | name, row as usize);
-                    for (dx, p) in tile.into_iter().enumerate() {
-                        let pos = (x as usize + col as usize * 8 + dx).wrapping_sub(128);
-                        if pos < self.cols as usize && p & 15 != 0 {
-                            if pixels[pos] != 0 {
-                                self.flags |= 32;
-                            } else {
-                                pixels[pos] = p;
-                            }
-                        }
+                    let left = x as usize + col as usize * 8;
+                    if Self::plot_sprite_tile(&mut pixels[..self.cols as usize], left, tile) {
+                        self.flags |= 32;
                     }
                 }
                 used += 8;

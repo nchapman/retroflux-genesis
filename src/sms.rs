@@ -238,6 +238,45 @@ mod tests {
     }
 
     #[test]
+    fn instruction_stepping_matches_frame_batches_across_input_branches() {
+        let mut rom = vec![0; 0x8000];
+        // Sample the pad and raster, drive PSG attenuation and acknowledge VDP status.
+        let program = [
+            0xdb, 0xdc, 0xe6, 15, 0xf6, 0x90, 0xd3, 0x7f, 0xdb, 0x7e, 0x32, 0, 0xc0, 0xdb, 0xbf,
+            0x18, 0xef,
+        ];
+        rom[..program.len()].copy_from_slice(&program);
+        for gear in [false, true] {
+            let mut batched = Sms::new(&rom, gear);
+            batched.frame([0; 2], &mut Vec::new());
+            let checkpoint = snapshot(&batched);
+            let mut stepped = Sms::new(&rom, gear);
+            let mut previous = None;
+            for pad in [0, 1, 8] {
+                for machine in [&mut batched, &mut stepped] {
+                    machine.restore(&mut Reader::new(&checkpoint)).unwrap();
+                }
+                let mut expected = Vec::new();
+                batched.frame([pad, 0], &mut expected);
+                stepped.bus.pads = [pad, 0];
+                stepped.deadline += FRAME;
+                while stepped.cpu.ticks < stepped.deadline {
+                    stepped.run_until(stepped.cpu.ticks + 1);
+                }
+                stepped.bus.video.advance(stepped.cpu.ticks);
+                let mut actual = Vec::new();
+                stepped.bus.sound.end_frame(stepped.deadline, &mut actual);
+                assert_eq!(expected, actual);
+                assert_eq!(batched.bus.video.pixels(), stepped.bus.video.pixels());
+                let state = snapshot(&batched);
+                assert!(state == snapshot(&stepped));
+                assert!(previous.as_ref() != Some(&state), "guest ignored pad input");
+                previous = Some(state);
+            }
+        }
+    }
+
+    #[test]
     fn soft_reset_restarts_execution_without_power_cycling_devices() {
         for gear in [false, true] {
             let mut rom = vec![0; 65536];

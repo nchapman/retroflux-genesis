@@ -24,6 +24,10 @@ publish.workspace = true
 [lib]
 name = "native_retroflux_genesis"
 
+[[example]]
+name = "bench"
+test = true
+
 [features]
 diagnostics = ["dep:retroflux-trace"]
 profile = []
@@ -36,6 +40,7 @@ retroflux-sdk.workspace = true
 
 [dev-dependencies]
 retroflux-core.workspace = true
+retroflux-libretro = { git = "https://github.com/nchapman/retroflux.git", rev = "b7f3b5d229bfaa876a7c912f379677645ccb850d" }
 retroflux-test-host.workspace = true
 serde_json = "1"
 

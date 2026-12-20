@@ -457,6 +457,59 @@ mod tests {
     use crate::m68k::Bus as _;
 
     #[test]
+    fn splitting_main_cpu_slices_around_raster_events_preserves_continuation() {
+        let mut rom = vec![0; 512];
+        rom[7] = 8;
+        // Read port A, set PSG attenuation, and save HV in work RAM. No bus
+        // contention: a competing Z80 would make the slice order observable.
+        let program = [
+            0x10, 0x39, 0, 0xa1, 0, 3, 0x02, 0, 0, 15, 0, 0, 0, 0x90, 0x13, 0xc0, 0, 0xc0, 0, 0x11,
+            0x33, 0xf9, 0, 0xc0, 0, 8, 0, 0xff, 0, 0, 0x60, 0xe0,
+        ];
+        rom[8..8 + program.len()].copy_from_slice(&program);
+        let snapshot = |md: &Genesis| {
+            let mut bytes = vec![0; Genesis::SIZE];
+            let mut writer = Writer::new(&mut bytes);
+            md.encode(&mut writer).unwrap();
+            writer.finish().unwrap();
+            bytes
+        };
+        let mut batched = Genesis::new(&rom, false);
+        let mut split = Genesis::new(&rom, false);
+        batched.frame([0; 2], &mut Vec::new());
+        let checkpoint = snapshot(&batched);
+        let mut previous = None;
+        for pad in [0, 1, 8] {
+            for machine in [&mut batched, &mut split] {
+                machine.restore(&mut Reader::new(&checkpoint)).unwrap();
+            }
+            let mut expected = Vec::new();
+            batched.frame([pad, 0], &mut expected);
+            split.bus.input = [pad, 0];
+            split.deadline += FRAME;
+            for line in 0..FRAME / LINE {
+                let start = FRAME + line * LINE;
+                let vint = split.bus.video.vint_delay();
+                for offset in [1, vint - 1, vint, vint + 1, LINE - 1, LINE] {
+                    split.run_until(start + offset);
+                }
+            }
+            let mut actual = Vec::new();
+            let b = &mut split.bus;
+            for (at, sample) in b.fm.finish_frame(split.deadline) {
+                b.sound.fm(at, sample);
+            }
+            b.sound.end_frame(split.deadline, &mut actual);
+            assert_eq!(expected, actual);
+            assert_eq!(b.video.pixels(), batched.bus.video.pixels());
+            let state = snapshot(&batched);
+            assert!(state == snapshot(&split));
+            assert!(previous.as_ref() != Some(&state), "guest ignored pad input");
+            previous = Some(state);
+        }
+    }
+
+    #[test]
     fn soft_reset_preserves_ports_and_rephases_both_cpus() {
         let mut md = Genesis::new(&[0; 512], false);
         md.bus.io[4] = 0x40;

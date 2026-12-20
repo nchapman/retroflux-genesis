@@ -439,6 +439,24 @@ impl Vdp {
         }
     }
 
+    // Mode 4 and Mode 5 expose different address-line ordering within
+    // each 1 KiB block of the first 16 KiB of VRAM.
+    fn remap_vram(&mut self) {
+        let mode5 = self.mode5();
+        for chunk in self.vram.0[..8192].as_chunks_mut::<512>().0 {
+            let mut old = [0; 512];
+            old.copy_from_slice(chunk);
+            for (i, &word) in old.iter().enumerate() {
+                let index = if mode5 {
+                    ((i << 1) & 511) | (i >> 8)
+                } else {
+                    (i >> 1) | ((i & 1) << 8)
+                };
+                chunk[index] = word;
+            }
+        }
+    }
+
     fn register(&mut self, r: usize, value: u8) {
         if r > 10 && !self.mode5() {
             return;
@@ -450,19 +468,7 @@ impl Vdp {
             0 if changed & 2 != 0 && self.mode5() => self.frozen = self.live_hv(self.now),
             1 => {
                 if changed & 4 != 0 {
-                    let mode5 = self.mode5();
-                    for chunk in self.vram.0[..8192].as_chunks_mut::<512>().0 {
-                        let mut old = [0; 512];
-                        old.copy_from_slice(chunk);
-                        for (i, &word) in old.iter().enumerate() {
-                            let index = if mode5 {
-                                ((i << 1) & 511) | (i >> 8)
-                            } else {
-                                (i >> 1) | ((i & 1) << 8)
-                            };
-                            chunk[index] = word;
-                        }
-                    }
+                    self.remap_vram();
                     self.frozen = self.live_hv(self.now);
                 }
                 if changed & 64 != 0 && y < self.rows {

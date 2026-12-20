@@ -1,9 +1,10 @@
 # Checking retroflux-genesis
 
-The starter machine in `src/machine.rs` generates a moving bar. The SDK
-adapter in `src/lib.rs` owns host callbacks; `libretro/` exports it. Replace
-the fixture and the no-content benchmark together. Document the CPU, bus,
-clock, cartridge, state codec and option owners as you add them.
+The SDK adapter in [src/lib.rs](../src/lib.rs) owns callbacks, startup
+options and the state envelope. It dispatches to [SMS/GG](../src/sms.rs)
+or [Genesis](../src/genesis.rs). Each machine schedules its own CPUs and
+devices, and [cartridge.rs](../src/cartridge.rs) maps the guest address.
+The moving bar in `src/machine.rs` exercises the no-content path separately.
 
 ## Public checks
 
@@ -39,8 +40,9 @@ The [driver](../tools/bench_compare.py) builds the same current
 [probe](../examples/bench.rs) against the selected commit and worktree
 in separate release directories. It alternates order and reports the median
 paired change (negative is faster). Each process warms up for 30 steps and
-times 600 more with counting sinks. A fresh, untimed pass digests AV
-configuration, frames, audio, final machine state and persistent memory.
+times 600 more with counting sinks for each of the bar, SMS, GG and Genesis.
+A fresh, untimed pass digests AV configuration, frames, audio, final machine
+state and persistent memory.
 Case order, step counts and digests must agree across trials. Check p95,
 p99 and the slowest 60-step window as well as throughput. Profile a slow
 window before optimizing; compare the optimized path with a simple stepper
@@ -82,7 +84,18 @@ comparisons, keep captures private, and treat work counts as leads, not time.
   one real store per step. For a CPU, observe at the bus, resolve physical
   aliases at access time, and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
-- The no-content probe rejects cartridge inputs. When the core can load a
-  cartridge, add `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/docs/native-workloads.md).
-  Supply a bounded ZIP resolver matching Lab. Use `bench:suite` on frozen,
-  verified routes for gameplay timing. Never commit workload JSON.
+
+## Timing a frozen recording
+
+Use the private workspace described in [gameplay verification](../suites/gameplay/README.md).
+The native benchmark uses the pinned SDK's bounded workload reader and
+Lab's single-member ZIP resolver. Pipe the workload directly: it contains
+private paths. The second command times the release export.
+
+```sh
+mise run lab -- --local retroflux.local.toml suite workload --suite genesis --case sonic-md --json \
+  | mise exec -- cargo run --release --locked --example bench -- --workload
+mise run bench:suite -- --suite genesis --case sonic-md
+```
+
+Timing and digest stability are not substitutes for `mise run verify`.
