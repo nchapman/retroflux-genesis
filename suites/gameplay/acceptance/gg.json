@@ -1,0 +1,648 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=game gear",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "sonic-gg",
+      "content": "roms/Sonic The Hedgehog (Japan, Europe, Brazil) (En) (Rev 1).zip",
+      "recording": "recordings/sonic-gg.rfr",
+      "goal": "Play Sonic The Hedgehog (Japan, Europe, Brazil) (En) (Rev 1). Use Start with idle between presses to start. Once in the stage run right and jump with A or B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true,
+      "milestones": [
+        {
+          "frame": 780,
+          "label": "Sonic jumps across the gap in Green Hill with four rings."
+        }
+      ]
+    },
+    {
+      "id": "streets-2-gg",
+      "content": "roms/Streets of Rage 2 (World).zip",
+      "recording": "recordings/streets-2-gg.rfr",
+      "goal": "Play Streets of Rage 2. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Choose Axel and walk right into combat, punch enemies with either button. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1620,
+          "label": "Axel is airborne above the street gang in Stage 1 as the timer reaches 90."
+        }
+      ]
+    },
+    {
+      "id": "ninja-gaiden-gg",
+      "content": "roms/Ninja Gaiden (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/ninja-gaiden-gg.rfr",
+      "goal": "Play Ninja Gaiden. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Skip story with Start, advance right and slash the first foes. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1620,
+          "label": "Ryu has cleared the first ledge in Assault and stands below a floating orb with 289 on the timer."
+        }
+      ]
+    },
+    {
+      "id": "shinobi-gg",
+      "content": "roms/Shinobi (World) (Rev A).zip",
+      "recording": "recordings/shinobi-gg.rfr",
+      "goal": "Play Shinobi. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Choose the first stage on map. Move right and jump or slash enemies. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1020,
+          "label": "The white ninja rides a log across the Valley waterfall with a red guard on the bank."
+        }
+      ]
+    },
+    {
+      "id": "aleste-gg",
+      "content": "roms/GG Aleste (Japan) (En).zip",
+      "recording": "recordings/aleste-gg.rfr",
+      "goal": "Play GG Aleste. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Fly into the first wave and shoot enemies while moving left and right. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "left+b",
+        "right+a"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1260,
+          "label": "The fighter has moved to the right edge of the green terrain as red shots cross the screen beside two orange enemies."
+        }
+      ]
+    },
+    {
+      "id": "power-rangers-gg",
+      "content": "roms/Mighty Morphin Power Rangers (USA, Europe).zip",
+      "recording": "recordings/power-rangers-gg.rfr",
+      "goal": "Play Mighty Morphin Power Rangers. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Choose story and first ranger, strike the first opponent with action buttons. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "The Black Ranger lands a high kick that sends the Putty Patrol opponent airborne in fight 1-1."
+        }
+      ]
+    },
+    {
+      "id": "shinobi-2-gg",
+      "content": "roms/Shinobi II - The Silent Fury (World).zip",
+      "recording": "recordings/shinobi-2-gg.rfr",
+      "goal": "Play Shinobi II - The Silent Fury. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Skip story, select a stage and advance right, jumping and attacking foes. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "The red ninja closes to striking distance of the first soldier on the lower factory walkway."
+        }
+      ]
+    },
+    {
+      "id": "legend-illusion-gg",
+      "content": "roms/Legend of Illusion Starring Mickey Mouse (USA, Europe).zip",
+      "recording": "recordings/legend-illusion-gg.rfr",
+      "goal": "Play Legend of Illusion Starring Mickey Mouse. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Skip story with Start then advance right as Mickey and jump obstacles. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 44,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1440,
+          "label": "Mickey collides with the gray enemy outside the snowy houses and the health display falls from three dots to two."
+        }
+      ]
+    },
+    {
+      "id": "mega-man-gg",
+      "content": "roms/Mega Man (USA).zip",
+      "recording": "recordings/mega-man-gg.rfr",
+      "goal": "Play Mega Man. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Confirm default boss and enter stage. Walk right, fire and jump. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 44,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1980,
+          "label": "Mega Man has landed on the steel walkway at the start of Stone Man's stage, facing a yellow enemy to the right."
+        }
+      ]
+    },
+    {
+      "id": "popils-gg",
+      "content": "roms/Magical Puzzle Popils (World) (En,Ja).zip",
+      "recording": "recordings/popils-gg.rfr",
+      "goal": "Play Magical Puzzle Popils. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Begin first puzzle, move prince toward princess, break blocks with action buttons. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "left",
+        "down",
+        "up"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "The prince breaks the bottom middle block under the princess in Round 1, showing a green 02."
+        }
+      ]
+    },
+    {
+      "id": "drift-gg",
+      "content": "roms/Sonic Drift (Japan) (En).zip",
+      "recording": "recordings/drift-gg.rfr",
+      "goal": "Play Sonic Drift. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Choose Chaos GP, first driver and circuit and accelerate with A or B. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "right+a",
+        "left+b"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1860,
+          "label": "Sonic has driven onto the grass to the left of the first right-hand bend."
+        }
+      ]
+    },
+    {
+      "id": "factory-panic-gg",
+      "content": "roms/Factory Panic (Europe, Brazil) (En).zip",
+      "recording": "recordings/factory-panic-gg.rfr",
+      "goal": "Play Factory Panic. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Start first factory shift, move worker around conveyors and switch routes. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "left",
+        "up",
+        "down"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "The worker reaches the right side of the conveyor belt as the guard swings his sword at the left wall."
+        }
+      ]
+    },
+    {
+      "id": "sonic-2-gg",
+      "content": "roms/Sonic The Hedgehog 2 (World).zip",
+      "recording": "recordings/sonic-2-gg.rfr",
+      "goal": "Sonic 2 has a very long opening. Keep trying Start separated by idle to get past the story, especially once Sonic appears with the title. Once Under Ground Zone starts, run right and jump with either button; do not pause.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 78,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3180,
+          "label": "Sonic has picked up eight rings and is running down the slope below the tunnel ceiling in Under Ground Zone Act 1."
+        }
+      ]
+    },
+    {
+      "id": "ristar-gg",
+      "content": "roms/Ristar (World).zip",
+      "recording": "recordings/ristar-gg.rfr",
+      "goal": "Ristar has a long opening animation. Keep trying Start with idle between attempts even through cutscenes and confirm game start with Start at title. Once Planet Flora begins, run right and grab a foe with an action button. Do not pause.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 85,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2460,
+          "label": "Ristar jumps against the tall orange wall above the blue enemy on Planet Flora."
+        }
+      ]
+    },
+    {
+      "id": "power-strike-2-gg",
+      "content": "roms/Power Strike II (Japan, Europe) (En).zip",
+      "recording": "recordings/power-strike-2-gg.rfr",
+      "goal": "Power Strike II: press Start with idle between presses on title, then MUST press Start again to exit SELECT WEAPONS which is just a menu preview. Confirm default weapons quickly. Fly into battle and fire while weaving sideways. Never pause in actual gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "left+b",
+        "right+a"
+      ],
+      "decisions": 44,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2160,
+          "label": "Explosions fill the industrial passage above the fighter in Stage 1 and the score has reached 3960."
+        }
+      ]
+    },
+    {
+      "id": "triple-trouble-gg",
+      "content": "roms/Sonic The Hedgehog - Triple Trouble (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/triple-trouble-gg.rfr",
+      "goal": "Sonic Triple Trouble: skip intro and start game with Start separated by idle. Confirm Sonic and run right and jump to get rings in Great Turquoise. Never pause once playing.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 54,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2580,
+          "label": "Sonic curls into a ball inside the first loop in Great Turquoise Act 1 with three lives showing."
+        }
+      ]
+    },
+    {
+      "id": "super-columns-gg",
+      "content": "roms/Super Columns (USA, Europe).zip",
+      "recording": "recordings/super-columns-gg.rfr",
+      "goal": "Play Super Columns. Use Start then idle repeatedly to confirm 1 PLAYER and ENDLESS (avoid story and directions in menus). Choose default difficulty. After blocks begin falling shift them sideways and drop with down; do not pause.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "down",
+        "up"
+      ],
+      "decisions": 48,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1200,
+          "label": "The jewels have stacked in one tall column in Endless Mode and the score has climbed to 540."
+        }
+      ]
+    },
+    {
+      "id": "arena-gg",
+      "content": "roms/Arena (USA, Europe).zip",
+      "recording": "recordings/arena-gg.rfr",
+      "goal": "Arena: press Start with idle between attempts. Skip briefing by pressing A or B. When GET READY ends move the soldier to the right, shoot enemies and seek the blue sector. Do not pause.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+a",
+        "right+b",
+        "down"
+      ],
+      "decisions": 58,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2640,
+          "label": "The soldier has emerged from the doorway onto the raised walkway above a large robot."
+        }
+      ]
+    },
+    {
+      "id": "ax-battler-gg",
+      "content": "roms/Ax Battler - A Legend of Golden Axe (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/ax-battler-gg.rfr",
+      "goal": "Ax Battler: press Start to confirm NEW GAME (top item), NEVER press down on menu as Continue requires a password. Skip intro and dialogue using A and B alternately. Move right across the map and explore, avoid pausing.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "left",
+        "up",
+        "down"
+      ],
+      "decisions": 58,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2580,
+          "label": "Ax has walked east off the red carpet to the wall separating the throne room from the tables."
+        }
+      ]
+    },
+    {
+      "id": "defenders-oasis-gg",
+      "content": "roms/Defenders of Oasis (USA, Europe).zip",
+      "recording": "recordings/defenders-oasis-gg.rfr",
+      "goal": "Defenders of Oasis has a long opening. Use Start to skip and choose new game. Advance Chapter 1 dialogue with A and B alternating until the Prince can move freely. Walk out of the palace or explore town using directions, avoid menus.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "left",
+        "up",
+        "down"
+      ],
+      "decisions": 105,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3960,
+          "label": "After walking to the right of the throne, the Prince speaks to the Tutor about the ship."
+        }
+      ]
+    },
+    {
+      "id": "sonic-chaos-gg",
+      "content": "roms/Sonic Chaos (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/sonic-chaos-gg.rfr",
+      "goal": "Play Sonic Chaos. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Press Start when PRESS START BUTTON shows after opening cartoon. Pick Sonic with A on Player Select, run right and jump in Turquoise Hill. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 66,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3180,
+          "label": "Tails races toward the tunnel exit with three rings and 0:16 on the timer."
+        }
+      ]
+    },
+    {
+      "id": "baku-baku-gg",
+      "content": "roms/Baku Baku (USA).zip",
+      "recording": "recordings/baku-baku-gg.rfr",
+      "goal": "Play Baku Baku Animal. Press Start on title, idle between presses. Confirm defaults with A or B. Choose one player with A and skip dialogue. Shift falling blocks then drop a pair with down. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "down",
+        "up"
+      ],
+      "decisions": 68,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3120,
+          "label": "A banana and animal pair has landed atop the central stack as two bones appear in the NEXT display."
+        }
+      ]
+    },
+    {
+      "id": "panzer-dragoon-mini-gg",
+      "content": "roms/Panzer Dragoon Mini (Japan).zip",
+      "recording": "recordings/panzer-dragoon-mini-gg.rfr",
+      "goal": "Play Panzer Dragoon Mini. Press Start at title, idle between presses. Confirm defaults with A, B or Start. Fly and shoot at enemy targets with action buttons. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "decisions": 56,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2700,
+          "label": "A dark burst hangs above the clouds to the left of the dragon as an orange projectile approaches in Stage 1."
+        }
+      ]
+    },
+    {
+      "id": "drift-2-gg",
+      "content": "roms/Sonic Drift 2 (World).zip",
+      "recording": "recordings/drift-2-gg.rfr",
+      "goal": "Play Sonic Drift 2. Press Start on title, idle between presses. Confirm defaults with A, B or Start. Choose Chaos GP, first driver and course, hold accelerator A or B to race. Do not pause during gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "right+b",
+        "left+a"
+      ],
+      "decisions": 88,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4380,
+          "label": "Tails has accelerated to 066 in third place just behind Sonic on the Emerald Hill straight."
+        }
+      ]
+    },
+    {
+      "id": "gunstar-heroes-gg",
+      "content": "roms/Gunstar Heroes (Japan).zip",
+      "recording": "recordings/gunstar-heroes-gg.rfr",
+      "goal": "Gunstar Heroes: Japanese text and soldiers running down halls are an intro MOVIE, use Start with idle between presses to skip it and reach the title. Start the game, confirm defaults with A or B. Once you see a health counter move right and fire. Do not pause.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 80,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2160,
+          "label": "The red gunner fires a stream of blue shots to the right below a soldier on a raised grassy platform."
+        }
+      ]
+    }
+  ]
+}
