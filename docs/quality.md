@@ -68,7 +68,13 @@ mise run lab -- profile report --input target/capture.json --output target/repor
 ```
 
 Open the HTML locally. This single synthetic trial demonstrates the format,
-not a performance claim. For a real core, keep a small set of counters at
+not a performance claim. The [native profiling guide](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/profiling.md)
+explains how to query `capture.json` offline. `profile opportunities` ranks
+shared leads by game and by time exposed, not predicted savings. `profile
+contrast` finds windows with similar work counts but different timings.
+This port's example only counts bar direction, not cartridge work.
+
+For cartridge profiling, keep a small set of counters at
 actual CPU, video, audio and scheduling events. Count zeroes and drain once
 per host step; keep the hooks and storage behind `#[cfg(feature = "profile")]`.
 Normal exports must not enable `profile`. Use frozen routes for performance
