@@ -55,6 +55,9 @@ pub struct Core {
     hardware: Hardware,
     image: [u8; 32],
     profile: u8,
+    // Host negotiation is not guest state. Reset and restore must retain
+    // this mode until the next frame can call configure.
+    configured: AvInfo,
     audio: Vec<[i16; 2]>,
 }
 
@@ -66,9 +69,9 @@ fn buttons(pad: Joypad) -> u16 {
         .fold(0, |bits, (i, b)| bits | (u16::from(pad.pressed(b)) << i))
 }
 
-impl Core {
+impl Hardware {
     fn mode(&self) -> AvInfo {
-        let (w, h) = match &self.hardware {
+        let (w, h) = match self {
             Hardware::Fixture(_) => {
                 return AvInfo {
                     geometry: Geometry {
@@ -80,7 +83,7 @@ impl Core {
                     sample_rate_hz: 48000.,
                 };
             }
-            Hardware::Eight(_) if self.profile == 2 => (160, 144),
+            Hardware::Eight(m) if m.bus.video.is_gear() => (160, 144),
             Hardware::Eight(_) => (256, 192),
             Hardware::Sixteen(md) => (md.bus.video.width(), md.bus.video.height()),
         };
@@ -165,6 +168,7 @@ impl Emulator for Core {
             }
         };
         Ok(Self {
+            configured: hardware.mode(),
             hardware,
             profile,
             image,
@@ -172,7 +176,7 @@ impl Emulator for Core {
         })
     }
     fn av_info(&self) -> AvInfo {
-        self.mode()
+        self.configured
     }
     fn system_ram(&self) -> &[u8] {
         match &self.hardware {
@@ -264,7 +268,6 @@ impl Emulator for Core {
             frame.write_audio(&samples)?;
             return Ok(Step::Continue);
         }
-        let old = self.mode();
         let pads = [0, 1].map(|port| buttons(frame.joypad(port)));
         match &mut self.hardware {
             Hardware::Eight(m) => {
@@ -279,9 +282,12 @@ impl Emulator for Core {
             }
             Hardware::Fixture(_) => unreachable!(),
         }
-        let mode = self.mode();
-        if mode != old && !frame.configure(mode) {
-            return Err("host rejected Sega video mode".into());
+        let mode = self.hardware.mode();
+        if mode != self.configured {
+            if !frame.configure(mode) {
+                return Err("host rejected Sega video mode".into());
+            }
+            self.configured = mode;
         }
         let pixels = match &self.hardware {
             Hardware::Eight(m) => m.bus.video.pixels(),

@@ -67,7 +67,7 @@ impl State for Vdp {
         vdp.collision = r.read()?;
         vdp.sprites = r.read()?;
         vdp.counts = r.read()?;
-        if !matches!(vdp.height, 192 | 224 | 240)
+        if !(vdp.height == 192 || vdp.gg && matches!(vdp.height, 224 | 240))
             || vdp.addr >= 0x4000
             || vdp.code > 3
             || vdp.counts.iter().any(|&count| count > 8)

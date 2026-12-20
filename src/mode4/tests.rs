@@ -141,7 +141,8 @@ fn last_cpu_cycle_misses_scroll_latch_and_vertical_scroll_waits_for_next_frame()
 
 #[test]
 fn extended_height_is_applied_at_frame_boundary() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(true);
+    command(&mut v, 0x8006);
     command(&mut v, 0x8110);
     assert_eq!(v.v_counter(), 192);
     v.advance(FRAME);

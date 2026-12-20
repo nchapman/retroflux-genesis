@@ -131,7 +131,7 @@ impl Sms {
             || !sound.at_boundary(deadline, b.gear)
             || !(deadline..=deadline + FRAME).contains(&cpu.ticks)
             || (b.board.save.is_empty() && registers != [0, 0, 1, 2])
-            || video.pixels().len() != b.video.pixels().len()
+            || video.is_gear() != b.gear
         {
             return Err("inconsistent Sega 8-bit state".into());
         }

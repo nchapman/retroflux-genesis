@@ -153,7 +153,16 @@ impl Vdp {
         }
     }
 
+    pub(crate) fn is_gear(&self) -> bool {
+        self.gg
+    }
+
     fn mode_height(&self) -> u16 {
+        // GX vdp_sms_ctrl_w gates extended modes on VDP revisions
+        // newer than the original Master System selected for this core.
+        if !self.gg {
+            return 192;
+        }
         match (self.reg[0] & 6) | (self.reg[1] & 0x18) {
             0x0e => 240,
             0x16 => 224,
