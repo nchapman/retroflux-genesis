@@ -4,8 +4,9 @@ use crate::{
     FRAME, POWER_ON,
     cartridge::Linear,
     m68k::{self, M68k},
-    mode5::Vdp,
+    mode5::{LINE, Vdp},
     pad::Pad,
+    reset::ResetClock,
     sound::Sound,
     ym2612::Ym2612,
     z80::{self, Z80},
@@ -17,6 +18,7 @@ pub(crate) struct Genesis {
     sub: Z80,
     pub bus: Bus,
     deadline: u64,
+    reset_clock: ResetClock,
 }
 
 pub(crate) struct Bus {
@@ -29,6 +31,8 @@ pub(crate) struct Bus {
     released: bool,
     restart: bool,
     zirq: bool,
+    zhold: bool,
+    zphase: u64,
     wait: u64,
     dispatch: u64,
     duration: u64,
@@ -54,6 +58,8 @@ impl Genesis {
             released: false,
             restart: false,
             zirq: false,
+            zhold: false,
+            zphase: 0,
             wait: 0,
             dispatch: 0,
             duration: 0,
@@ -72,13 +78,16 @@ impl Genesis {
             sub: Z80::default(),
             bus,
             deadline: 0,
+            reset_clock: ResetClock::NEW,
         }
     }
 
     pub fn reset(&mut self) {
         let b = &mut self.bus;
-        b.io = IO;
-        b.pads = [Pad::default(); 2];
+        let phase = self.reset_clock.next();
+        self.main.ticks = self.deadline + phase;
+        self.sub.ticks = self.deadline + phase / 15 * 15;
+        self.sub.reset();
         b.request = false;
         b.released = false;
         b.fm.reset(self.deadline);
@@ -88,46 +97,66 @@ impl Genesis {
 
     pub fn frame(&mut self, input: [u16; 2], audio: &mut Vec<[i16; 2]>) {
         self.deadline += FRAME;
-        let b = &mut self.bus;
-        b.input = input;
-        loop {
-            // A coincident bus grant wins over the next Z80 instruction.
-            let run_z = b.running()
-                && self.sub.ticks < self.main.dispatch_time()
-                && self.sub.ticks < self.deadline;
-            let now = if run_z {
-                self.sub.ticks
-            } else {
-                self.main.ticks
-            };
-            if now >= self.deadline {
-                break;
-            }
-            b.video.advance(now.min(self.main.ticks));
-            if run_z {
-                let delay = if b.video.width() == 320 { 788 } else { 770 };
-                b.zirq = now >= FRAME && (delay..3420).contains(&(now % FRAME));
-                self.sub.step(b);
-                self.sub.ticks += std::mem::take(&mut b.wait);
-            } else {
-                let was_running = b.running();
-                self.main.step(b);
-                if std::mem::take(&mut b.restart) {
-                    self.sub.reset();
-                }
-                if !was_running && b.running() {
-                    self.sub.ticks = b.dispatch.div_ceil(15) * 15;
-                }
-                self.main.ticks +=
-                    b.video.stall_after(self.main.ticks) + std::mem::take(&mut b.wait);
-                b.duration = 0;
-            }
+        self.bus.input = input;
+        // GX runs the 68000 first in each scanline (split at VINT). Even
+        // an earlier bank access in that slice sees the resulting DMA end.
+        let start = self.deadline - FRAME;
+        if start != 0 {
+            self.run_until(start + self.bus.video.vint_delay());
+            self.bus.zirq = true;
         }
-        b.video.advance(self.deadline);
+        for line in 1..=FRAME / LINE {
+            self.run_until(start + line * LINE);
+            self.bus.zirq = false;
+        }
+        let b = &mut self.bus;
         for (at, sample) in b.fm.finish_frame(self.deadline) {
             b.sound.fm(at, sample);
         }
         b.sound.end_frame(self.deadline, audio);
+    }
+
+    fn run_until(&mut self, end: u64) {
+        while self.main.ticks < end {
+            let b = &mut self.bus;
+            b.video.advance(self.main.ticks);
+            let was_running = b.running();
+            self.main.step(b);
+            self.main.ticks += b.video.stall_after(self.main.ticks) + std::mem::take(&mut b.wait);
+            b.duration = 0;
+            if std::mem::take(&mut b.restart) {
+                self.sub.reset();
+            }
+            if !was_running && b.running() {
+                self.sub.ticks = b.dispatch.div_ceil(15) * 15;
+            } else if was_running && !b.running() {
+                // A bus grant or reset is a synchronization point. A grant
+                // exactly on an instruction boundary wins the tie.
+                let dispatch = b.dispatch;
+                self.run_sub(dispatch);
+                if !self.bus.released {
+                    self.bus.fm.reset(dispatch);
+                }
+            }
+        }
+        if self.bus.running() {
+            self.run_sub(end);
+        }
+        self.bus.video.advance(end);
+    }
+
+    fn run_sub(&mut self, end: u64) {
+        let b = &mut self.bus;
+        while self.sub.ticks < end {
+            self.sub.step(b);
+            b.zphase = 0;
+            self.sub.ticks += std::mem::take(&mut b.wait);
+            if std::mem::take(&mut b.zhold) {
+                // Both CPUs resume together at the precomputed release of
+                // an external DMA spanning multiple VDP batches.
+                self.sub.ticks = self.main.ticks;
+            }
+        }
     }
 
     pub const SIZE: usize = M68k::SIZE
@@ -141,7 +170,8 @@ impl Genesis {
         + 4
         + 3
         + 16
-        + 2 * Pad::SIZE;
+        + 2 * Pad::SIZE
+        + ResetClock::SIZE;
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         let b = &self.bus;
         w.write(&self.main)?;
@@ -157,7 +187,8 @@ impl Genesis {
         w.write(&b.released)?;
         w.write(&b.board.control)?;
         w.bytes(&b.io)?;
-        w.write(&b.pads)
+        w.write(&b.pads)?;
+        w.write(&self.reset_clock)
     }
     pub fn restore(&mut self, r: &mut Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let main: M68k = r.read()?;
@@ -174,6 +205,7 @@ impl Genesis {
         let control = r.read()?;
         let io = r.read()?;
         let pads = r.read()?;
+        let reset_clock = r.read()?;
         if !deadline.is_multiple_of(FRAME)
             || deadline > u64::MAX / 2
             || video.time() != deadline
@@ -181,13 +213,17 @@ impl Genesis {
             || !fm.at_boundary(deadline)
             || !(deadline..=deadline + 32 * FRAME).contains(&main.ticks)
             || bank & !0xff8000 != 0
-            || (released && !request && !(deadline..=deadline + FRAME).contains(&sub.ticks))
+            || (released
+                && !request
+                && !(deadline..=deadline + FRAME).contains(&sub.ticks)
+                && !(sub.ticks == main.ticks && video.external_dma_until(sub.ticks)))
         {
             return Err("inconsistent Genesis state".into());
         }
         self.main = main;
         self.sub = sub;
         self.deadline = deadline;
+        self.reset_clock = reset_clock;
         let b = &mut self.bus;
         b.video = video;
         b.sound = sound;
@@ -205,6 +241,19 @@ impl Genesis {
 }
 
 impl Bus {
+    fn main_address(&self, a: u16) -> u32 {
+        if a < 0x8000 {
+            0xc00000 | u32::from(a & 0xff)
+        } else {
+            self.bank | u32::from(a & 0x7fff)
+        }
+    }
+    fn request_main_bus(&mut self, at: u64) -> u64 {
+        let (delay, continuing) = self.video.z80_dma_wait(at + self.wait);
+        self.zhold |= continuing;
+        self.wait += delay + 45;
+        at + self.wait
+    }
     fn running(&self) -> bool {
         self.released && !self.request
     }
@@ -244,14 +293,14 @@ impl Bus {
     fn data_word(&self, a: u32) -> u16 {
         u16::from_be_bytes([self.physical(a), self.physical(a + 1)])
     }
-    fn vdp_read(&mut self, a: u32) -> u16 {
+    fn vdp_read(&mut self, at: u64, a: u32) -> u16 {
         match a & 0x1c {
             0 => self.video.read_data(),
             4 if self.duration != 0 => self
                 .video
                 .read_status_after(self.duration + self.dispatch.saturating_sub(self.video.time())),
             4 => self.video.read_status(),
-            8 | 12 => self.video.hv(),
+            8 | 12 => self.video.hv(at),
             _ => 0xffff,
         }
     }
@@ -266,7 +315,7 @@ impl Bus {
             4 => {
                 self.video.write_control(value);
                 while let Some(addr) = self.video.dma_address() {
-                    self.video.dma_word(self.data_word(addr));
+                    self.video.external_word(at, self.data_word(addr));
                 }
             }
             16 | 20 => self.sound.write(at, value as u8),
@@ -310,7 +359,9 @@ impl m68k::Bus for Bus {
             }
             0xa10000..=0xa1001f => self.io_read(at, (a as usize >> 1) & 15),
             0xa11100..=0xa111ff if a & 1 == 0 => u8::from(!self.granted()),
-            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(a).to_be_bytes()[a as usize & 1],
+            0xc00000..=0xdfffff if a & 0xe0 == 0 => {
+                self.vdp_read(at, a).to_be_bytes()[a as usize & 1]
+            }
             _ => self.physical(a),
         }
     }
@@ -319,7 +370,7 @@ impl m68k::Bus for Bus {
         match a {
             0xa00000..=0xa1001f => u16::from(self.read8(at, a)) * 0x101,
             0xa11100..=0xa111ff => u16::from(!self.granted()) << 8,
-            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(a),
+            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a),
             _ => self.data_word(a),
         }
     }
@@ -335,7 +386,7 @@ impl m68k::Bus for Bus {
             0xa11100..=0xa111ff if a & 1 == 0 => self.request = v & 1 != 0,
             0xa11200..=0xa112ff if a & 1 == 0 => {
                 let released = v & 1 != 0;
-                if !released || !self.released {
+                if !self.running() && (!released || !self.released) {
                     self.fm.reset(at);
                 }
                 self.restart |= released && !self.released;
@@ -363,6 +414,15 @@ impl m68k::Bus for Bus {
 }
 
 impl z80::Bus for Bus {
+    fn data_phase(&mut self, at: u64) {
+        self.zphase = at;
+    }
+
+    // GX's opcode and immediate-byte map mirrors ZRAM over the entire PC
+    // space. Only data transfers decode the bank and hardware windows.
+    fn fetch(&mut self, _at: u64, addr: u16) -> u8 {
+        self.zram[usize::from(addr & 8191)]
+    }
     fn irq(&self) -> bool {
         self.zirq
     }
@@ -371,29 +431,23 @@ impl z80::Bus for Bus {
     }
     fn output(&mut self, _at: u64, _port: u16, _value: u8) {}
     fn read(&mut self, at: u64, a: u16) -> u8 {
+        let at = at.max(self.zphase);
         if a < 0x7f00 {
-            return self.local_read(at, a);
+            return self.local_read(at + self.wait, a);
         }
-        self.wait += 45;
-        let addr = if a < 0x8000 {
-            0xc00000 | u32::from(a & 31)
-        } else {
-            self.bank | u32::from(a & 0x7fff)
-        };
-        m68k::Bus::read8(self, at + self.wait, addr)
+        let at = self.request_main_bus(at);
+        let addr = self.main_address(a);
+        m68k::Bus::read8(self, at, addr)
     }
     fn write(&mut self, at: u64, a: u16, v: u8) {
+        let at = at.max(self.zphase);
         if a < 0x7f00 {
-            self.local_write(at, a, v);
+            self.local_write(at + self.wait, a, v);
             return;
         }
-        self.wait += 45;
-        let addr = if a < 0x8000 {
-            0xc00000 | u32::from(a & 31)
-        } else {
-            self.bank | u32::from(a & 0x7fff)
-        };
-        m68k::Bus::write8(self, at + self.wait, addr, v);
+        let at = self.request_main_bus(at);
+        let addr = self.main_address(a);
+        m68k::Bus::write8(self, at, addr, v);
     }
 }
 
@@ -401,6 +455,152 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::m68k::Bus as _;
+
+    #[test]
+    fn soft_reset_preserves_ports_and_rephases_both_cpus() {
+        let mut md = Genesis::new(&[0; 512], false);
+        md.bus.io[4] = 0x40;
+        md.bus.bank = 0xff8000;
+        md.bus.request = true;
+        md.bus.released = true;
+        for (m, z) in [(287, 0), (118139, 117855), (677327, 677040)] {
+            md.reset();
+            assert_eq!((md.main.ticks, md.sub.ticks), (m, z));
+            assert_eq!(md.bus.io[4], 0x40);
+            assert_eq!(md.bus.bank, 0);
+            assert!(!md.bus.released && !md.bus.request);
+        }
+    }
+
+    fn dma_machine(words: u16) -> Genesis {
+        let mut md = Genesis::new(&[0x55; 512], false);
+        let b = &mut md.bus;
+        for value in [0x8004, 0x8154, 0x8f02] {
+            b.write16(0, 0xc00004, value);
+        }
+        let start = 70 * LINE;
+        b.video.advance(start);
+        for value in [0x9300 | words, 0x4000, 0x0080] {
+            b.write16(start, 0xc00004, value);
+        }
+        md.main.ticks = start + 84 + b.video.stall_after(start + 84);
+        md.sub.ticks = start;
+        md
+    }
+
+    #[test]
+    fn long_external_dma_preserves_a_waiting_z80_across_checkpoints() {
+        let mut md = dma_machine(0); // zero encodes 65536 words
+        md.bus.released = true;
+        md.bus.zram[..3].copy_from_slice(&[0x3a, 0, 0x80]);
+        md.frame([0; 2], &mut Vec::new());
+        assert!(md.main.ticks > 2 * FRAME);
+        assert_eq!(md.sub.ticks, md.main.ticks);
+        let mut state = vec![0; Genesis::SIZE];
+        md.encode(&mut Writer::new(&mut state[..])).unwrap();
+        let mut restored = Genesis::new(&[0x55; 512], false);
+        restored.restore(&mut Reader::new(&state[..])).unwrap();
+        assert_eq!(restored.sub.ticks, md.main.ticks);
+        assert_eq!(
+            restored.bus.video.z80_dma_wait(FRAME),
+            md.bus.video.z80_dma_wait(FRAME)
+        );
+
+        // Equal clocks alone do not authorize skipping several frames.
+        md.main.ticks += 15;
+        md.sub.ticks += 15;
+        md.encode(&mut Writer::new(&mut state[..])).unwrap();
+        assert!(restored.restore(&mut Reader::new(&state[..])).is_err());
+    }
+
+    #[test]
+    fn dma_overlapping_block_transfer_waits_at_t16_before_repeat_penalty() {
+        let mut md = dma_machine(4);
+        let start = 70 * LINE;
+        md.bus.zram[..5].copy_from_slice(&[0x21, 0, 0x80, 0xed, 0xb0]); // LD HL,$8000; LDIR
+        md.run_sub(start + 10 * 15 + 1);
+        assert_eq!(md.sub.ticks, start + 4 * LINE / 8 + 45 + 5 * 15);
+    }
+
+    #[test]
+    fn continuation_replaces_wait_states_until_the_last_dma_batch() {
+        let mut md = dma_machine(9);
+        let start = 70 * LINE;
+        md.bus.zram[..3].copy_from_slice(&[0x3a, 0, 0x80]); // LD A,($8000)
+        assert_eq!(md.main.ticks, start + LINE + LINE / 8);
+        md.run_sub(start + LINE);
+        assert_eq!(md.sub.ticks, md.main.ticks);
+    }
+
+    #[test]
+    fn both_bytes_of_a_banked_load_request_the_bus_at_opcode_completion() {
+        let mut md = dma_machine(4);
+        let start = 70 * LINE;
+        md.bus.zram[..3].copy_from_slice(&[0x2a, 0, 0x80]); // LD HL,($8000)
+        md.run_sub(start + 1);
+        assert_eq!(md.sub.ticks, start + 4 * LINE / 8 + 2 * 45);
+    }
+
+    #[test]
+    fn bank_access_waits_for_external_dma_but_not_the_triggering_instruction() {
+        let mut b = dma_machine(4).bus;
+        let start = 70 * LINE;
+        let end = start + 4 * LINE / 8;
+        assert_eq!(z80::Bus::read(&mut b, start + 100, 0), 0);
+        assert_eq!(b.wait, 0);
+        assert_eq!(z80::Bus::read(&mut b, start + 100, 0x8000), 0x55);
+        assert_eq!(start + 100 + b.wait, end + 45);
+        b.wait = 0;
+        z80::Bus::write(&mut b, end, 0x7f11, 0x90);
+        assert_eq!(b.wait, 45);
+    }
+
+    #[test]
+    fn instruction_stream_uses_zram_mirrors_not_the_data_bank() {
+        let mut md = Genesis::new(&[0x55; 512], false);
+        md.bus.zram[..3].copy_from_slice(&[0xc3, 0x03, 0x80]); // JP $8003
+        md.bus.zram[3] = 0x00; // NOP
+        md.sub.step(&mut md.bus);
+        md.sub.step(&mut md.bus);
+        assert_eq!(md.bus.wait, 0);
+        assert_eq!(md.sub.ticks, 14 * 15);
+    }
+
+    #[test]
+    fn hv_reads_sample_after_refresh_without_advancing_the_raster() {
+        let mut b = Genesis::new(&[0; 512], false).bus;
+        b.write16(0, 0xc00004, 0x8104);
+        b.write16(0, 0xc00004, 0x8c81);
+        // H40 wraps from $ff to $00 at tick 780.
+        let line = 70 * LINE;
+        b.video.advance(line + 770);
+        b.instruction(line + 784, 112);
+        assert_eq!(b.read16(line + 784, 0xc00008), 0x0000);
+
+        let next = line + LINE;
+        b.video.advance(next - 10);
+        b.instruction(next + 4, 112);
+        assert_eq!(b.read8(next + 4, 0xc00008), 1);
+        assert_eq!(b.read8(next + 4, 0xc00009), 0xa5);
+        assert_eq!(b.video.time(), next - 10);
+    }
+
+    #[test]
+    fn refresh_crossing_a_scanline_starts_dma_at_the_delayed_bus_cycle() {
+        let mut md = Genesis::new(&[0; 512], false);
+        let b = &mut md.bus;
+        let fetch = 80 * LINE - 6;
+        b.video.advance(fetch);
+        for word in [0x8004, 0x8114, 0x8c81, 0x8f02, 0x9310, 0x4000] {
+            b.write16(fetch, 0xc00004, word);
+        }
+        let dispatch = fetch + 14;
+        b.instruction(dispatch, 168);
+        b.write16(dispatch, 0xc00004, 0x80);
+        let duration = 16 * LINE / 102;
+        assert_eq!(b.video.stall_after(dispatch + 168), duration);
+        assert_eq!(b.video.z80_dma_wait(dispatch), (duration, false));
+    }
 
     #[test]
     fn refresh_before_display_enable_shifts_the_first_visible_pixel() {

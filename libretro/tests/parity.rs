@@ -25,6 +25,19 @@ fn eight_bit(header: u8) -> Vec<u8> {
     rom
 }
 
+fn battery_cart(header: u8) -> Vec<u8> {
+    let mut rom = eight_bit(header);
+    rom.resize(65536, 0);
+    let program = [
+        0x3e, 8, 0x32, 0xfc, 0xff, // Map SRAM at $8000.
+        0x3e, 0x5a, 0x32, 0, 0x80, // Write the guest marker.
+        0x3a, 3, 0x80, 0x32, 4, 0xc0, // Copy host marker into work RAM.
+        0x18, 0xfe,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    rom
+}
+
 fn genesis() -> Vec<u8> {
     let mut rom = vec![0; 0x8000];
     rom[..4].copy_from_slice(&0x00ff_ff00u32.to_be_bytes());
@@ -32,8 +45,9 @@ fn genesis() -> Vec<u8> {
     rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
     // Four odd-lane SRAM cells at $200001..$200007.
     rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");
-    rom[0x200..0x20a].copy_from_slice(&[
+    rom[0x200..0x214].copy_from_slice(&[
         0x13, 0xfc, 0, 0x5a, 0, 0x20, 0, 1, // MOVE.B #$5a,$200001
+        0x13, 0xf9, 0, 0x20, 0, 7, 0, 0xff, 0, 4, // MOVE.B $200007,$ff0004
         0x60, 0xfe, // BRA.S to self
     ]);
     rom
@@ -122,7 +136,7 @@ fn exercise(content: Content<'_>, save_len: usize) -> (Vec<u8>, Vec<u8>) {
     let mut save = native.save_ram().unwrap();
     if !save.is_empty() {
         assert_ne!(initial[0], 0x5a);
-        assert_eq!(save[0], 0x5a, "guest write to odd SRAM lane");
+        assert_eq!(save[0], 0x5a, "guest write to battery RAM");
         // The program rewrites cell zero on reset. A separate host marker
         // distinguishes persisted data from the boot program running again.
         save[3] = 0x37;
@@ -150,6 +164,8 @@ fn exercise(content: Content<'_>, save_len: usize) -> (Vec<u8>, Vec<u8>) {
 fn native_and_exported_lifecycles_match_across_system_switches() {
     let sms = eight_bit(0x4c); // Export SMS, 32 KiB
     let gg = eight_bit(0x6c); // Export Game Gear, 32 KiB
+    let sms_battery = battery_cart(0x4e);
+    let gg_battery = battery_cart(0x6e);
     let md = genesis();
     support::init();
     let cases = [
@@ -157,6 +173,8 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         (Content::Bytes(&sms), 0),
         (Content::Bytes(&gg), 0),
         (Content::Bytes(&md), 4),
+        (Content::Bytes(&sms_battery), 32768),
+        (Content::Bytes(&gg_battery), 32768),
     ];
     let baselines = cases.map(|(content, save_len)| exercise(content, save_len));
     for ((content, _), (cold, save)) in cases.into_iter().zip(baselines) {
@@ -176,6 +194,9 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         }
         step(&mut native);
         assert_eq!(native.save_ram().unwrap(), save);
+        if !save.is_empty() {
+            assert_eq!(native.session().system_ram()[4], 0x37, "guest cold read");
+        }
         support::unload();
     }
 

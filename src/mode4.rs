@@ -138,6 +138,13 @@ impl Vdp {
     pub(crate) fn time(&self) -> u64 {
         self.now
     }
+    // A soft reset replaces the Z80 cycle carry from the last instruction.
+    // Keep the line events already dispatched, but resume at the frame origin.
+    pub(crate) fn discard_overshoot(&mut self, deadline: u64) {
+        self.now = deadline;
+        self.hint_at = self.hint_at.min(deadline);
+    }
+
     pub(crate) fn pixels(&self) -> &[u16] {
         if self.gg {
             &self.screen[..160 * 144]

@@ -14,13 +14,14 @@ impl Vdp {
         self.fill_pending = self.dma_bank >> 6 == 2;
         self.dma_left = if self.fill_pending { 0 } else { self.length() };
         if self.dma_bank >> 6 == 3 {
-            self.dma_batch(false);
+            self.dma_batch(0);
         }
     }
     pub(super) fn start_fill(&mut self) {
         self.fill_pending = false;
         self.dma_left = self.length();
-        self.dma_batch(true);
+        let delay = self.stalls + 2 * (LINE / self.rate(self.blank()));
+        self.dma_batch(delay);
     }
     // The machine supplies the bus words synchronously, but the VDP can
     // consume them over several scanlines. A17..A23 do not carry from A16.
@@ -31,15 +32,19 @@ impl Vdp {
         let word = self.dma_source.wrapping_add(self.supplied as u16);
         Some(((self.dma_bank as u32) << 17) | ((word as u32) << 1))
     }
-    pub(crate) fn dma_word(&mut self, value: u16) {
+    #[cfg(test)]
+    pub(super) fn dma_word(&mut self, value: u16) {
+        self.external_word(self.now, value);
+    }
+    pub(super) fn supply_word(&mut self, value: u16, delay: u64) {
         if self.dma_address().is_none() {
             return;
         }
         self.dma_input.0[self.supplied as usize] = value;
         self.supplied += 1;
         if self.supplied == self.dma_left {
-            self.stalls += self.bus_time();
-            self.dma_batch(false);
+            self.stalls += self.bus_time(delay);
+            self.dma_batch(delay);
         }
     }
     fn rate(&self, blank: bool) -> u64 {
@@ -61,23 +66,18 @@ impl Vdp {
     }
     // GX batches all blanking lines except line 261; active lines have
     // separate integer budgets. Do not carry fractional slots between them.
-    fn budget(&self, at: u64, rows: u16, remaining: u32, fill: bool) -> (u32, u64) {
+    fn budget(&self, at: u64, rows: u16, remaining: u32, delay: u64) -> (u32, u64) {
         let blank_end = (261 - rows as u64) * LINE;
         let phase = at % FRAME;
         let blank = phase < blank_end;
         let rate = self.rate(blank);
-        let delay = if fill {
-            self.stalls + 2 * (LINE / rate)
-        } else {
-            0
-        };
         let duration = if blank {
             blank_end - phase
         } else {
             LINE - at % LINE
         };
         // GX multiplies the signed cycle budget by an unsigned rate. If
-        // the fill seed runs past the line, that wraps to more slots than
+        // a fill seed or refreshed dispatch runs past the line, that wraps to more slots than
         // any transfer can use: commit the whole batch, but keep it busy.
         let slots = duration.saturating_sub(delay) * rate / LINE;
         if delay > duration || u64::from(remaining) < slots {
@@ -86,26 +86,27 @@ impl Vdp {
             (slots as u32, duration)
         }
     }
-    fn bus_time(&self) -> u64 {
+    fn bus_time(&self, delay: u64) -> u64 {
         let mut at = self.now;
         let mut left = self.dma_left;
         let mut rows = self.rows;
         while left != 0 {
-            let (count, ticks) = self.budget(at, rows, left, false);
+            let (count, ticks) =
+                self.budget(at, rows, left, if at == self.now { delay } else { 0 });
             at += ticks;
             left -= count;
             if at.is_multiple_of(FRAME) {
                 rows = self.next_height();
             }
         }
-        at - self.now
+        at - self.now - delay
     }
-    pub(super) fn dma_batch(&mut self, fill: bool) {
+    pub(super) fn dma_batch(&mut self, delay: u64) {
         let external = self.dma_bank & 128 == 0;
         if self.dma_left == 0 || (external && self.supplied - self.consumed < self.dma_left) {
             return;
         }
-        let (count, ticks) = self.budget(self.now, self.rows, self.dma_left, fill);
+        let (count, ticks) = self.budget(self.now, self.rows, self.dma_left, delay);
         if external {
             for _ in 0..count {
                 let i = self.consumed as usize;

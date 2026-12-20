@@ -236,12 +236,26 @@ fn interrupt_enabled_by_word_move_allows_one_more_instruction() {
     bus.words(28 * 4, &[0, 0x500]);
     cpu.step(&mut bus);
     cpu.step(&mut bus);
-    assert_eq!((cpu.r[0], cpu.pc, bus.level), (1, 0x104, 4));
-    assert_eq!(cpu.ticks, 52 * CLOCK);
+    // GX samples the E-clock at cycle 48, then charges MOVEQ after IACK.
+    assert_eq!(bus.word(0x7fe), 0x104);
     assert_eq!(cpu.refresh, 48 * CLOCK);
-    cpu.step(&mut bus);
     assert_eq!((cpu.r[0], cpu.pc, bus.level), (1, 0x500, 0));
-    assert_eq!(cpu.ticks, 110 * CLOCK);
+    assert_eq!(cpu.ticks, (48 + 52 + 4) * CLOCK);
+}
+
+#[test]
+fn delayed_irq_samples_e_clock_before_jsr_base_cycles() {
+    let (mut cpu, mut bus) = setup(&[0x3080, 0x4eba, 0x0010]); // MOVE.W D0,(A0); JSR d16(PC)
+    cpu.r[8] = 0x400;
+    cpu.set_sr(S);
+    bus.irq_on_write = Some((0x400, 4));
+    bus.words(28 * 4, &[0, 0x500]);
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.pc, 0x500);
+    assert_eq!(bus.word(0x7fe), 0x106); // JSR return address
+    assert_eq!(bus.word(0x7fa), 0x114); // IRQ resumes at the JSR target
+    assert_eq!(cpu.ticks, (48 + 52 + 18) * CLOCK);
 }
 
 #[test]

@@ -50,7 +50,7 @@ mod tests;
 
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
-const LINE: u64 = 3420;
+pub(crate) const LINE: u64 = 3420;
 const FRAME: u64 = 262 * LINE;
 const H32: &[u64] = &[
     230, 510, 810, 970, 1130, 1450, 1610, 1770, 2090, 2250, 2410, 2730, 2890, 3050, 3350, 3370,
@@ -163,6 +163,7 @@ impl Vdp {
             && matches!(self.interlace, 0 | 2 | 4 | 6)
             && self.flags & !0x60 == 0
             && self.stalls <= FRAME * 32
+            && self.dma_end <= self.now.saturating_add(FRAME * 32)
             && self.sprite_count.iter().all(|&n| n <= 20)
             && self.consumed <= self.supplied
             && self.dma_left <= 65536
@@ -197,6 +198,41 @@ impl Vdp {
             wait
         }
     }
+    // Preserve the end of the actual bus transfer, not the 68000's next
+    // dispatch (which can include the tail of the triggering instruction).
+    pub(crate) fn external_word(&mut self, at: u64, value: u16) {
+        let before = self.stalls;
+        self.supply_word(value, at.saturating_sub(self.now));
+        if self.stalls != before {
+            self.dma_end = at.max(self.now) + (self.stalls - before);
+        }
+    }
+
+    pub(crate) fn external_dma_until(&self, end: u64) -> bool {
+        self.dma_bank & 128 == 0 && self.dma_left != 0 && self.dma_end == end
+    }
+
+    // GX memz80.c compares against the current DMA batch. If the transfer
+    // continues, vdp_dma_update replaces the waiting CPU's clock on each
+    // following batch, including the last, dropping trailing wait states.
+    pub(crate) fn z80_dma_wait(&self, at: u64) -> (u64, bool) {
+        if self.dma_bank & 128 != 0 || at >= self.dma_end {
+            return (0, false);
+        }
+        if self.dma_left == 0 {
+            return (self.dma_end - at, false);
+        }
+        let end = if self.blank() {
+            self.now - self.now % FRAME + (261 - u64::from(self.rows)) * LINE
+        } else {
+            self.now - self.now % LINE + LINE
+        };
+        (end.saturating_sub(at), at < end)
+    }
+
+    pub(crate) fn vint_delay(&self) -> u64 {
+        if self.wide() { 788 } else { 770 }
+    }
     fn wide(&self) -> bool {
         self.reg[12] & 1 != 0
     }
@@ -226,7 +262,7 @@ impl Vdp {
     pub(crate) fn advance(&mut self, at: u64) {
         while self.now < at {
             let phase = self.now % FRAME;
-            let vint = if self.wide() { 788 } else { 770 };
+            let vint = self.vint_delay();
             // On reset GX already has v_counter == viewport.h; no first VINT.
             if self.now >= FRAME && phase < vint && at - self.now >= vint - phase {
                 self.vint = true;
@@ -252,14 +288,16 @@ impl Vdp {
             self.odd = mode & 2 != 0 && self.interlace & 2 != 0 && !self.odd;
             self.interlace = mode;
             self.drained = [0; 4];
-            self.dma_end = 0;
+            if self.dma_bank & 128 != 0 {
+                self.dma_end = 0;
+            }
             self.hint |= self.h_counter == 0;
         }
         let y = self.line();
         if y > self.rows && y < 261 {
             return;
         }
-        self.dma_batch(false);
+        self.dma_batch(0);
         if y == 261 {
             self.h_counter = self.reg[10];
             if self.enabled() {
@@ -303,8 +341,7 @@ impl Vdp {
         self.pending = false;
         let mut result = std::mem::take(&mut self.flags);
         if self.fill_pending
-            || (self.dma_bank & 128 != 0 && self.dma_left != 0)
-            || self.dma_end > sample
+            || (self.dma_bank & 128 != 0 && (self.dma_left != 0 || self.dma_end > sample))
         {
             result |= 2;
         }
@@ -318,7 +355,7 @@ impl Vdp {
         if self.odd {
             result |= 16;
         }
-        let vint = if self.wide() { 788 } else { 770 };
+        let vint = self.vint_delay();
         if self.vint || (self.now % FRAME < vint && self.now % FRAME + cycles >= vint) {
             result |= 128;
         }
@@ -330,14 +367,19 @@ impl Vdp {
         result
     }
 
-    pub(crate) fn hv(&self) -> u16 {
+    pub(crate) fn hv(&self, at: u64) -> u16 {
         if self.mode5() && self.reg[0] & 2 != 0 {
             return self.frozen;
         }
-        self.live_hv()
+        self.live_hv(at)
     }
-    fn live_hv(&self) -> u16 {
+    fn live_hv(&self, at: u64) -> u16 {
+        // GX vdp_hvc_r samples the bus clock, which can cross a line during
+        // refresh before the scheduler advances the raster.
         let mut v = self.line();
+        if at / LINE > self.now / LINE {
+            v = (v + 1) % 262;
+        }
         let max = match self.next_height() {
             224 => 0xea,
             240 => 0x106,
@@ -350,7 +392,7 @@ impl Vdp {
             v <<= u16::from(self.interlace == 6);
             v = (v & !1) | ((v >> 8) & 1);
         }
-        let tick = (self.now % LINE) as u16;
+        let tick = (at % LINE) as u16;
         let h = if !self.mode5() {
             self.frozen & 255
         } else if self.wide() {
@@ -405,7 +447,7 @@ impl Vdp {
         self.reg[r] = value;
         let y = self.line();
         match r {
-            0 if changed & 2 != 0 && self.mode5() => self.frozen = self.live_hv(),
+            0 if changed & 2 != 0 && self.mode5() => self.frozen = self.live_hv(self.now),
             1 => {
                 if changed & 4 != 0 {
                     let mode5 = self.mode5();
@@ -421,7 +463,7 @@ impl Vdp {
                             chunk[index] = word;
                         }
                     }
-                    self.frozen = self.live_hv();
+                    self.frozen = self.live_hv(self.now);
                 }
                 if changed & 64 != 0 && y < self.rows {
                     self.display_change(y);

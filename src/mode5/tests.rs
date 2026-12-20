@@ -35,7 +35,7 @@ fn cold_start_and_interrupt_priority() {
     assert_eq!(v.read_status() & 12, 12);
     v.advance(69 * LINE);
     assert_eq!(v.read_status() & 8, 0);
-    assert_eq!(v.hv(), 0xff85);
+    assert_eq!(v.hv(v.time()), 0xff85);
     v.advance(70 * LINE);
     assert_eq!(v.irq(), 4);
     v.advance(FRAME + 769);
@@ -58,14 +58,14 @@ fn h40_counter_sync_latch_and_vint_edge() {
     v.write_control(0x8c81);
     v.write_control(0x8124);
     v.advance(FRAME + 279);
-    assert_eq!(v.hv(), 0xe0b6);
+    assert_eq!(v.hv(v.time()), 0xe0b6);
     v.advance(FRAME + 280);
     v.write_control(0x8006);
     v.advance(FRAME + 787);
-    assert_eq!(v.hv(), 0xe0e4);
+    assert_eq!(v.hv(v.time()), 0xe0e4);
     assert_eq!(v.irq(), 0);
     v.write_control(0x8004);
-    assert_eq!(v.hv(), 0xe000);
+    assert_eq!(v.hv(v.time()), 0xe000);
     v.advance(FRAME + 788);
     assert_eq!(v.irq(), 6);
 }

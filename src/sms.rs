@@ -3,6 +3,7 @@ use crate::{
     FRAME, POWER_ON,
     cartridge::Sega8,
     mode4::Vdp,
+    reset::ResetClock,
     sound::Sound,
     z80::{self, Z80},
 };
@@ -13,6 +14,7 @@ pub(crate) struct Sms {
     pub bus: Bus,
     deadline: u64,
     pause: bool,
+    reset_clock: ResetClock,
 }
 
 pub(crate) struct Bus {
@@ -36,6 +38,7 @@ impl Sms {
             cpu,
             deadline: 0,
             pause: false,
+            reset_clock: ResetClock::NEW,
             bus: Bus {
                 board: Sega8::new(rom, gear),
                 video: Vdp::new(gear),
@@ -75,22 +78,22 @@ impl Sms {
     }
 
     pub fn reset(&mut self) {
-        self.cpu = Z80::default();
-        self.cpu.set_stack(0xdff0);
-        self.bus.board.registers = [0, 0, 1, 2];
-        self.bus.board.pages = [0, 1, 2];
-        self.bus.video = Vdp::new(self.bus.gear);
-        self.bus.sound = Sound::new(self.bus.gear);
-        self.deadline = 0;
-        self.cpu.ticks = POWER_ON / 15 * 15;
-        self.pause = false;
-        self.bus.serial = [0xc0, 0, 0xff, 0, 0xff, 0];
-        self.bus.memory = if self.bus.gear { 0 } else { 0xa8 };
-        self.bus.control = 0xff;
-        self.bus.h_latch = 0;
+        self.cpu.reset();
+        self.cpu.ticks = self.deadline + self.reset_clock.next() / 15 * 15;
+        self.bus.video.discard_overshoot(self.deadline);
+
+        // sms_cart_reset restores paging and the BIOS-less SMS RAM marker,
+        // not the I/O registers, pause edge detector or audiovisual devices.
+        let board = &mut self.bus.board;
+        board.registers = [0, 0, 1, 2];
+        board.pages = [0, 1, 2];
+        if !self.bus.gear {
+            board.ram[0] = 0xa8;
+        }
     }
 
-    pub const SIZE: usize = Z80::SIZE + Vdp::SIZE + Sound::SIZE + 8 + 1 + 7 + 8192 + 6 + 3;
+    pub const SIZE: usize =
+        Z80::SIZE + Vdp::SIZE + Sound::SIZE + 8 + 1 + 7 + 8192 + 6 + 3 + ResetClock::SIZE;
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         let b = &self.bus;
         w.write(&self.cpu)?;
@@ -102,7 +105,8 @@ impl Sms {
         w.bytes(&b.board.pages)?;
         w.bytes(&b.board.ram)?;
         w.bytes(&b.serial)?;
-        w.bytes(&[b.memory, b.control, b.h_latch])
+        w.bytes(&[b.memory, b.control, b.h_latch])?;
+        w.write(&self.reset_clock)
     }
     pub fn restore(&mut self, r: &mut Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let cpu: Z80 = r.read()?;
@@ -115,10 +119,15 @@ impl Sms {
         let ram = r.bytes(8192)?;
         let serial = r.read()?;
         let [memory, control, h_latch]: [u8; 3] = r.read()?;
+        let reset_clock: ResetClock = r.read()?;
         let b = &mut self.bus;
+        // Before the first instruction after reset, video has not yet
+        // advanced from the frame boundary to the new CPU phase.
+        let awaiting_reset = video.time() == deadline
+            && cpu.ticks.checked_sub(deadline) == Some(reset_clock.phase() / 15 * 15);
         if !deadline.is_multiple_of(FRAME)
             || deadline > u64::MAX / 2
-            || video.time() != if deadline == 0 { 0 } else { cpu.ticks }
+            || (!awaiting_reset && video.time() != if deadline == 0 { 0 } else { cpu.ticks })
             || !sound.at_boundary(deadline, b.gear)
             || !(deadline..=deadline + FRAME).contains(&cpu.ticks)
             || (b.board.save.is_empty() && registers != [0, 0, 1, 2])
@@ -129,6 +138,7 @@ impl Sms {
         self.cpu = cpu;
         self.deadline = deadline;
         self.pause = pause;
+        self.reset_clock = reset_clock;
         b.board.registers = registers;
         b.board.pages = pages;
         b.board.ram.copy_from_slice(ram);
@@ -219,6 +229,82 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::z80::Bus as _;
+    fn snapshot(m: &Sms) -> Vec<u8> {
+        let mut bytes = vec![0; Sms::SIZE];
+        let mut w = Writer::new(&mut bytes);
+        m.encode(&mut w).unwrap();
+        w.finish().unwrap();
+        bytes
+    }
+
+    #[test]
+    fn soft_reset_restarts_execution_without_power_cycling_devices() {
+        for gear in [false, true] {
+            let mut rom = vec![0; 65536];
+            // Store the incoming SP and A before changing them and halting.
+            rom[..13].copy_from_slice(&[
+                0xed, 0x73, 1, 0xc0, 0x32, 3, 0xc0, 0x31, 0x23, 0xd1, 0x3e, 0x56, 0x76,
+            ]);
+            let mut m = Sms::new(&rom, gear);
+            m.bus.output(0, 0x7f, 0x90);
+            m.bus.output(0, 0xbf, 0x34);
+            m.bus.output(0, 0xbf, 0x40);
+            m.bus.output(0, 0xbe, 0xab);
+            m.frame([0; 2], &mut Vec::new());
+            m.bus.board.write(0xfffe, 3);
+            m.bus.board.write(0xfffc, 8);
+            m.bus.board.write(0x8000, 0x44);
+            m.bus.board.ram[0] = 0x55;
+            m.bus.serial[3] = 4;
+            m.bus.memory = 1;
+            m.bus.control = 2;
+            m.bus.h_latch = 3;
+            m.pause = true;
+            let before = snapshot(&m);
+            m.reset();
+            assert_eq!(m.deadline, FRAME);
+            assert_eq!(m.cpu.ticks, FRAME);
+            assert!(m.pause);
+            let b = &m.bus;
+            assert_eq!(b.board.registers, [0, 0, 1, 2]);
+            assert_eq!(b.board.pages, [0, 1, 2]);
+            assert_eq!(b.board.save[0], 0x44);
+            assert_eq!(b.board.ram[0], if gear { 0x55 } else { 0xa8 });
+            assert_eq!([b.memory, b.control, b.h_latch, b.serial[3]], [1, 2, 3, 4]);
+            let sound = Z80::SIZE + Vdp::SIZE;
+            assert_eq!(
+                snapshot(&m)[sound..sound + Sound::SIZE],
+                before[sound..sound + Sound::SIZE]
+            );
+            m.frame([0; 2], &mut Vec::new());
+            assert_eq!(m.bus.board.ram[1..4], [0x23, 0xd1, 0x56]);
+            let at = m.cpu.ticks;
+            m.bus.output(at, 0xbf, 0x34);
+            m.bus.output(at, 0xbf, 0);
+            assert_eq!(m.bus.input(at, 0xbe), 0xab);
+        }
+    }
+
+    #[test]
+    fn soft_reset_phase_is_local_and_survives_restore() {
+        let mut a = Sms::new(&[0x76; 8192], true);
+        let mut b = Sms::new(&[0x76; 8192], true);
+        a.frame([0; 2], &mut Vec::new());
+        // Z80 cycles read immediately after retro_reset in the pinned macOS GX.
+        for phase in [0, 117855, 677040, 410955, 477375, 196185, 42135] {
+            b.reset();
+            b.restore(&mut Reader::new(&snapshot(&a))).unwrap();
+            a.reset();
+            b.reset();
+            assert_eq!(a.cpu.ticks, FRAME + phase);
+            assert_eq!(b.cpu.ticks, a.cpu.ticks);
+        }
+        let mut invalid = snapshot(&a);
+        for value in [0, i32::MAX as u32] {
+            invalid[Sms::SIZE - u32::SIZE..].copy_from_slice(&value.to_le_bytes());
+            assert!(b.restore(&mut Reader::new(&invalid)).is_err());
+        }
+    }
 
     #[test]
     fn status_read_crossing_a_scanline_acknowledges_only_the_old_line_interrupt() {

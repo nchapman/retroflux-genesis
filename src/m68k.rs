@@ -145,7 +145,7 @@ impl M68k {
         self.r[SP] = self.immediate(bus, Long);
         self.pc = self.immediate(bus, Long);
         self.ticks += 40 * CLOCK;
-        self.refresh = self.ticks / REFRESH * REFRESH + REFRESH;
+        self.refresh = self.ticks + REFRESH - (self.ticks % crate::FRAME) % REFRESH;
     }
 
     /// Earliest data access of the next instruction, including DRAM refresh.
@@ -163,10 +163,7 @@ impl M68k {
         let dispatch = self.dispatch_time();
         let delayed = std::mem::take(&mut self.delayed_irq);
         if !self.halted && level != delayed && self.accepts(level) {
-            if self.interrupt(bus, level).is_err() {
-                self.halted = true;
-                self.ticks += 4 * CLOCK;
-            }
+            self.service_irq(bus, level);
             return;
         }
         if self.stopped || self.halted {
@@ -185,6 +182,11 @@ impl M68k {
         bus.instruction(self.ticks, u64::from(base) * CLOCK);
         match self.execute(bus, op) {
             Ok(()) => {
+                // GX checks the delayed IRQ inside m68k_set_irq_delay, before
+                // the outer dispatcher charges the latency slot's base cycles.
+                if delayed == level && self.accepts(level) {
+                    self.service_irq(bus, level);
+                }
                 // GX delays an IRQ newly enabled by a VDP MOVE for one
                 // instruction, except for a long transfer (two writes).
                 if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 {
@@ -260,6 +262,13 @@ impl M68k {
             _ => negative == overflow && self.sr & Z == 0,
         };
         yes ^ (cc & 1 != 0)
+    }
+
+    fn service_irq(&mut self, bus: &mut impl Bus, level: u8) {
+        if self.interrupt(bus, level).is_err() {
+            self.halted = true;
+            self.ticks += 4 * CLOCK;
+        }
     }
 
     fn interrupt(&mut self, bus: &mut impl Bus, level: u8) -> Exec {

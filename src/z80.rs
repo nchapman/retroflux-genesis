@@ -188,6 +188,12 @@ const C: u8 = 1;
 
 /// Absolute master ticks at the completion of each transfer.
 pub(crate) trait Bus {
+    // Some boards arbitrate data transfers after the full opcode cost,
+    // rather than at the individual memory cycle. Does not include repeats.
+    fn data_phase(&mut self, _at: u64) {}
+    fn fetch(&mut self, at: u64, addr: u16) -> u8 {
+        self.read(at, addr)
+    }
     fn read(&mut self, at: u64, addr: u16) -> u8;
     fn write(&mut self, at: u64, addr: u16, value: u8);
     fn input(&mut self, at: u64, port: u16) -> u8;
@@ -354,7 +360,7 @@ impl Z80 {
         self.refresh();
         if self.halted {
             self.wait(4);
-            bus.read(self.ticks, self.pc.wrapping_sub(1));
+            bus.fetch(self.ticks, self.pc.wrapping_sub(1));
             return;
         }
         let start = self.pc;
@@ -377,6 +383,10 @@ impl Z80 {
             0xed => {
                 self.refresh();
                 let code = self.fetch(bus);
+                if code & 0xe6 == 0xa0 {
+                    // LDI/LDD and CPI/CPD: T16, before any repeat penalty.
+                    bus.data_phase(self.ticks.wrapping_add(8 * 15));
+                }
                 self.extended(bus, code);
             }
             0xcb if index == Index::Hl => {
@@ -430,7 +440,8 @@ impl Z80 {
     fn byte(&mut self, bus: &mut impl Bus) -> u8 {
         let addr = self.pc;
         self.pc = self.pc.wrapping_add(1);
-        self.read(bus, addr)
+        self.wait(3);
+        bus.fetch(self.ticks, addr)
     }
 
     fn word(&mut self, bus: &mut impl Bus) -> u16 {
@@ -448,10 +459,12 @@ impl Z80 {
     }
 
     fn read_word(&mut self, bus: &mut impl Bus, addr: u16) -> u16 {
+        bus.data_phase(self.ticks.wrapping_add(6 * 15));
         u16::from_le_bytes([self.read(bus, addr), self.read(bus, addr.wrapping_add(1))])
     }
 
     fn write_word(&mut self, bus: &mut impl Bus, addr: u16, value: u16) {
+        bus.data_phase(self.ticks.wrapping_add(6 * 15));
         let [lo, hi] = value.to_le_bytes();
         self.write(bus, addr, lo);
         self.write(bus, addr.wrapping_add(1), hi);

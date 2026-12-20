@@ -9,6 +9,7 @@ mod mode5;
 mod pad;
 #[cfg(feature = "profile")]
 pub mod profile;
+mod reset;
 mod sms;
 mod sound;
 #[cfg(test)]
@@ -210,7 +211,7 @@ impl Emulator for Core {
         let (body, hash) = bytes.split_at_mut(bytes.len() - DIGEST);
         let mut w = Writer::new(&mut *body);
         w.bytes(b"RFLXSEGA")?;
-        w.version(1)?;
+        w.version(2)?;
         w.bytes(&self.image)?;
         w.write(&self.profile)?;
         match &self.hardware {
@@ -241,7 +242,7 @@ impl Emulator for Core {
         if r.bytes(8)? != b"RFLXSEGA" {
             return Err("not a Sega state".into());
         }
-        r.version(1)?;
+        r.version(2)?;
         if r.bytes(32)? != self.image || r.read::<u8>()? != self.profile {
             return Err("wrong cartridge or profile".into());
         }
