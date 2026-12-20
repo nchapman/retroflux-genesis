@@ -434,6 +434,7 @@ impl Ym2612 {
         };
     }
     pub(crate) fn write(&mut self, at: u64, port: u8, value: u8) {
+        count!(fm);
         if port & 1 == 0 {
             self.chip.address = u16::from(value) | (u16::from(port & 2) << 7);
         } else {
@@ -459,10 +460,12 @@ impl Ym2612 {
         }
         // Key scaling latches at the next synthesis update, not on register write.
         let freqs = self.chip.frequencies();
+        count!(batches);
         let steps = std::array::from_fn(|i| {
             std::array::from_fn(|j| self.chip.channels[i].ops[j].refresh(freqs[i][j]))
         });
         while self.chip.next < at {
+            count!(samples);
             self.pending.push(self.chip.sample(&freqs, &steps));
             self.chip.next += SAMPLE;
         }

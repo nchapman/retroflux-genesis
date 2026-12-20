@@ -106,6 +106,8 @@ impl Genesis {
     }
 
     pub fn frame(&mut self, input: [u16; 2], audio: &mut Vec<[i16; 2]>) {
+        #[cfg(feature = "profile")]
+        crate::profile::select(crate::profile::Family::Genesis);
         self.deadline += FRAME;
         self.bus.input = input;
         // GX runs the 68000 first in each scanline (split at VINT). Even
@@ -142,6 +144,7 @@ impl Genesis {
             let was_running = b.running();
             self.main.step(b);
             let stall = b.video.stall_after(self.main.ticks);
+            count!(stall, stall + b.wait);
             #[cfg(feature = "diagnostics")]
             if stall != 0 {
                 b.probe.event(self.main.ticks, Action::Stall(stall));
@@ -544,12 +547,14 @@ impl m68k::Bus for Bus {
             .irq(self.video.time(), Owner::M68k, irq, self.video.irq());
     }
     fn read8(&mut self, at: u64, addr: u32) -> u8 {
+        count!(short_read);
         let v = self.read_byte(at, addr);
         #[cfg(feature = "diagnostics")]
         self.trace_read(at, addr & 0xffffff, Byte(v));
         v
     }
     fn read16(&mut self, at: u64, addr: u32) -> u16 {
+        count!(long_read);
         let a = addr & 0xffffff;
         let value = match a {
             0xa00000..=0xa1001f => u16::from(self.read_byte(at, a)) * 0x101,
@@ -562,6 +567,7 @@ impl m68k::Bus for Bus {
         value
     }
     fn write8(&mut self, at: u64, addr: u32, v: u8) {
+        count!(short_write);
         #[cfg(feature = "diagnostics")]
         self.probe.event(
             at,
@@ -570,6 +576,7 @@ impl m68k::Bus for Bus {
         self.write_byte(at, addr, v);
     }
     fn write16(&mut self, at: u64, addr: u32, v: u16) {
+        count!(long_write);
         let a = addr & 0xffffff;
         #[cfg(feature = "diagnostics")]
         self.probe

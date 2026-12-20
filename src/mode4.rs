@@ -175,6 +175,7 @@ impl Vdp {
     }
 
     pub(crate) fn advance(&mut self, at: u64) {
+        count!(video_sync);
         debug_assert!(at >= self.now);
         // The bus advances at instruction start and again at I/O completion.
         // Only a transfer spanning the boundary can precede GX's line loop.
@@ -302,6 +303,7 @@ impl Vdp {
     }
 
     pub(crate) fn write_data(&mut self, value: u8) {
+        count!(data);
         self.pending = false;
         self.buffer = value;
         let index = usize::from(self.addr);
@@ -332,6 +334,7 @@ impl Vdp {
     }
 
     pub(crate) fn write_control(&mut self, value: u8) {
+        count!(control);
         self.pending = !self.pending;
         if self.pending {
             self.addr = (self.addr & 0x3f00) | u16::from(value);

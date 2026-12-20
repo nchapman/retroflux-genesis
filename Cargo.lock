@@ -385,11 +385,13 @@ dependencies = [
  "blake3",
  "retroflux-core",
  "retroflux-libretro",
+ "retroflux-recording",
  "retroflux-sdk",
  "retroflux-state",
  "retroflux-test-host",
  "retroflux-trace",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

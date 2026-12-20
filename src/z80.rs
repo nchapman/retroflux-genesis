@@ -358,6 +358,7 @@ impl Z80 {
             #[cfg(feature = "diagnostics")]
             bus.trace_pc(None);
             self.interrupt(bus);
+            count!(interrupt);
             return;
         }
         #[cfg(feature = "diagnostics")]
@@ -366,12 +367,14 @@ impl Z80 {
         self.refresh();
         if self.halted {
             self.wait(4);
+            count!(halt);
             bus.fetch(self.ticks, self.pc.wrapping_sub(1));
             return;
         }
         let start = self.pc;
         let mut index = Index::Hl;
         let mut op = self.fetch(bus);
+        count!(z80);
         // GX increments R only once more for a chain of DD/FD prefixes.
         if matches!(op, 0xdd | 0xfd) {
             self.refresh();

@@ -37,6 +37,7 @@ impl Vdp {
         self.external_word(self.now, value);
     }
     pub(super) fn supply_word(&mut self, value: u16, delay: u64) {
+        count!(external);
         if self.dma_address().is_none() {
             return;
         }
@@ -135,6 +136,7 @@ impl Vdp {
         }
     }
     fn internal_transfer(&mut self) {
+        count!(internal);
         let i = (self.addr as usize >> 1) & 63;
         if self.dma_bank >> 6 == 3 {
             if self.code & 16 == 0 {

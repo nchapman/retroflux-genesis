@@ -260,6 +260,7 @@ impl Vdp {
     }
 
     pub(crate) fn advance(&mut self, at: u64) {
+        count!(video_sync);
         while self.now < at {
             let phase = self.now % FRAME;
             let vint = self.vint_delay();
@@ -415,6 +416,7 @@ impl Vdp {
     }
 
     pub(crate) fn write_control(&mut self, value: u16) {
+        count!(control);
         if !self.pending && self.dma_left != 0 && self.dma_bank & 128 == 0 {
             self.held_control = value;
             self.held = true;
@@ -548,6 +550,7 @@ impl Vdp {
         self.drained[i] = (start / LINE + (n / slots.len()) as u64) * LINE + slots[n % slots.len()];
     }
     pub(crate) fn write_data(&mut self, value: u16) {
+        count!(data);
         self.pending = false;
         self.queue();
         if !self.mode5() {

@@ -1,5 +1,16 @@
 //! Sega Master System, Game Gear and Genesis native SDK adapter.
 #![forbid(unsafe_code)]
+// The entire expression (including any work needed to compute the amount)
+// disappears from normal and timing builds.
+macro_rules! count {
+    ($field:ident) => {
+        count!($field, 1)
+    };
+    ($field:ident, $amount:expr) => {
+        #[cfg(feature = "profile")]
+        crate::profile::WORK.with(|work| work.$field.set(work.$field.get() + $amount))
+    };
+}
 mod cartridge;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;

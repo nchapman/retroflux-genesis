@@ -67,6 +67,8 @@ impl Sms {
     }
 
     pub fn frame(&mut self, pads: [u16; 2], audio: &mut Vec<[i16; 2]>) {
+        #[cfg(feature = "profile")]
+        crate::profile::select(crate::profile::Family::Eight);
         self.bus.pads = pads;
         // Pause is sampled at the beginning of the last line before active display.
         if !self.bus.gear {

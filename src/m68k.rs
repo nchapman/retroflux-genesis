@@ -171,6 +171,7 @@ impl M68k {
             return;
         }
         if self.stopped || self.halted {
+            count!(stopped);
             #[cfg(feature = "diagnostics")]
             bus.trace_pc(None);
             self.ticks += 4 * CLOCK;
@@ -179,6 +180,7 @@ impl M68k {
         #[cfg(feature = "diagnostics")]
         bus.trace_pc(Some(self.pc & ADDRESS));
         let op = self.fetch(bus);
+        count!(main);
         if dispatch != self.ticks {
             #[cfg(feature = "diagnostics")]
             bus.trace_refresh(self.ticks, dispatch - self.ticks);
@@ -275,6 +277,7 @@ impl M68k {
     }
 
     fn service_irq(&mut self, bus: &mut impl Bus, level: u8) {
+        count!(irq);
         if self.interrupt(bus, level).is_err() {
             self.halted = true;
             self.ticks += 4 * CLOCK;

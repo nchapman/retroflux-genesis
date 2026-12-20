@@ -50,35 +50,72 @@ at boundary cases. A matching digest is not a hardware correctness test.
 
 ## Profiling without release overhead
 
-The [synthetic profile example](../examples/profile.rs) uses separate
-release builds to time steps and count work. Generate a capture with no ROM:
+Use a trusted checkout with the private paths configured for Lab. The
+[driver](../tools/profile_run.py) obtains verified frozen inputs from
+`suite workload`. Choose a new private directory for each run. Do not
+commit captures, HTML, or raw samples.
 
 ```sh
-mise run lock
-umask 077
-mkdir -p target
-cargo run --release --locked --example profile > target/timing.json
-cargo run --release --locked --example profile --features profile -- target/timing.json > target/capture.json
+mise run profile -- --suite genesis --output target/profiles/md
+mise run profile -- --suite sms --output target/profiles/sms
+mise run profile -- --suite gg --output target/profiles/gg
+mise run profile -- --suite genesis --case sonic-md --first 1400 --frames 240 --sample --output target/profiles/window
+mise run profile:compare -- --base HEAD --suite genesis --case sonic-md --first 1400 --frames 240
 ```
 
-Render the capture with the pinned Lab:
+Open `index.html` locally. Timing is a release SDK step with counting sinks;
+load, one-based pre-roll, input decoding and a fresh **whole-route** digest
+are outside it. Three trials by default. A separate `profile` build replays
+the same frames and counts guest events. Each pass must agree on identity,
+order, frame range and digest. `--timing-only` omits counters. Sampling uses
+another optimized build with symbols and macOS `sample` or Linux `perf`.
+Only stacks rooted at `profile_window` count. Increase `--repeat` for short
+intervals. Zooming a chart does not narrow the sampled stacks.
+
+For comparisons, specify a **trusted** commit compatible with the current
+example and its SDK imports. Both revisions execute with their own lockfiles.
+Eight pairs by default, alternating order. Only candidate work is instrumented.
+Use an idle machine, check individual verdicts (negative is faster), rerun
+suspect windows and require frozen parity before accepting improvements.
+
+### Investigate a capture offline
 
 ```sh
-mise run lab -- profile report --input target/capture.json --output target/report.json --html target/profile.html
+map=target/profiles/md/capture.json
+mise run lab -- profile opportunities --input "$map"
+mise run lab -- profile breakdown --input "$map" --counter video.tile_rows
+mise run lab -- profile contrast --input "$map" --counter video.tile_rows --counter m68k.dispatch --frames 240 --tolerance-pct 5
+mise run lab -- profile explain --input "$map" --case genesis/sonic-md --first 1400 --frames 240 --counter video.tile_rows
 ```
 
-Open the HTML locally. This single synthetic trial demonstrates the format,
-not a performance claim. The [native profiling guide](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/profiling.md)
-explains how to query `capture.json` offline. `profile opportunities` ranks
-shared leads by game and by time exposed, not predicted savings. `profile
-contrast` finds windows with similar work counts but different timings.
-This port's example only counts bar direction, not cartridge work.
+Contrast matches windows by mean work, not scene. Explain both intervals
+it suggests, then sample each with its own `--case` (omit the suite prefix).
+Exposure is the time of whole routes exhibiting a signal, **not** expected
+savings. See the [profiling guide](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/profiling.md)
+for confidence intervals, missing data and limits on combined inputs.
 
-For cartridge profiling, keep a small set of counters at
-actual CPU, video, audio and scheduling events. Count zeroes and drain once
-per host step; keep the hooks and storage behind `#[cfg(feature = "profile")]`.
-Normal exports must not enable `profile`. Use frozen routes for performance
-comparisons, keep captures private, and treat work counts as leads, not time.
+### Counter semantics
+
+- CPU dispatch counts fetched instructions, not cycles. Z80 prefix chains
+  count once. Halt/idle steps and interrupt entries are separate. Genesis
+  `dist.bus.access` counts 68000 bus calls by width and direction, including
+  prefetch, not committed bytes. `m68k.wait_ticks` sums post-step VDP stalls
+  and pending bus waits in master clocks, not refresh or sound CPU waits.
+- `dist.video.rows` partitions scanline compositions by active/blank display,
+  including redraws. Sprite rows are entries visited by the object renderer;
+  Genesis tile rows are eight-pixel decoder calls across planes and sprites.
+  Mapped pixels count RGB conversions, including remaps but excluding the GG
+  crop exterior. VDP advance calls include no-ops. Data/control writes count
+  port calls. External DMA counts supplied words; internal DMA counts transfer
+  iterations, not bytes.
+- PSG writes exclude stereo routing. Transitions count explicit channel clock iterations, excluding silent tone
+  half-periods skipped in bulk.
+  FM writes count port writes, batches count advances producing samples,
+  and samples count native chip output before host resampling.
+- Absent devices are omitted, not measured zeros. No counters in default
+  builds. The ROM-free [bar example](../examples/profile_bar.rs) remains
+  available with `cargo run --release --locked --example profile_bar` and
+  its separate `--features profile -- TIMING_JSON` pass.
 
 ## Extending the fixture
 

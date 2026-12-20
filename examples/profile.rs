@@ -1,98 +1,272 @@
-//! Capture one synthetic route for offline Lab analysis. Not a hardware benchmark.
+//! Native Lab workload profiler. Implements the CLI and sampling protocol of
+//! Nick Chapman's retroflux-snes/examples/profile.rs (0bbe1f6, GPL-2.0-only).
+//! Supply a verified workload on stdin and select --mode time|instrument|summary|sample.
+
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Read, Write};
+use std::ops::Range;
+use std::time::Instant;
+
 use native_retroflux_genesis::Core;
-use retroflux_sdk::{Content, CoreError, Step};
-use retroflux_test_host::{TestHost, bench};
-use serde_json::{Value, json};
-use std::io::Read;
+use retroflux_core::{Host, Session};
+use retroflux_sdk::{Content, CoreError, NativeSession, Step};
+use retroflux_test_host::{
+    AudioCount, LatestAv, VideoCount, bench,
+    conformance::Frame,
+    workload::{self, Limits, Route},
+};
+use serde_json::json;
 
-const FRAMES: usize = 120;
+const LIMITS: Limits = Limits {
+    max_json: 256 << 10,
+    max_file: 64 << 20,
+    max_content: 4 << 20,
+    max_frames: 500_000,
+};
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
-fn main() -> Result<(), CoreError> {
-    let mut args = std::env::args_os().skip(1);
-    let mut host = TestHost::<Core>::load_counting(Content::None)?;
-    // The public SDK pin provides the verification replay through bench::run.
-    // Discard its aggregate timing; only the separate timing build supplies trials.
-    let digest = bench::run::<Core>(
-        "bar",
-        Content::None,
-        bench::Inputs::Synthetic {
-            warmup: 0,
-            frames: FRAMES,
-        },
-    )?
-    .digest;
-    let mut capture = json!({
-        "schema": "retroflux.profile.v1",
-        "project": env!("CARGO_PKG_NAME"),
-        "revision": env!("CARGO_PKG_VERSION"),
-        "toolchain": "synthetic demo",
-        "cases": [{
-            "name": "synthetic/bar",
-            "content_id": "0".repeat(64), // No cartridge.
-            "recording_checksum": "0".repeat(64), // No recording.
-            "digest": digest,
-            "first": 1,
-        }],
-    });
-    if cfg!(feature = "profile") {
-        let path = args
-            .next()
-            .ok_or("expected the uninstrumented timing capture path")?;
-        if args.next().is_some() {
-            return Err("expected only the timing capture path".into());
+enum Mode {
+    Time,
+    #[cfg(feature = "profile")]
+    Counters,
+    Sample(usize),
+}
+
+struct Options {
+    mode: Mode,
+    first: usize,
+    frames: Option<usize>,
+}
+
+fn count(value: String) -> Result<usize, CoreError> {
+    let n = value.parse::<u64>()?;
+    if !(1..=LIMITS.max_frames).contains(&n) {
+        return Err("profile count outside frame budget".into());
+    }
+    Ok(n as usize)
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, CoreError> {
+        let mut flags = BTreeMap::new();
+        while let Some(key) = args.next() {
+            if flags
+                .insert(key, args.next().ok_or("missing profile option value")?)
+                .is_some()
+            {
+                return Err("duplicate profile option".into());
+            }
         }
-        const MAX_TIMING_BYTES: u64 = 16 * 1024;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_TIMING_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_TIMING_BYTES {
-            return Err("synthetic timing capture exceeds 16 KiB".into());
+        let first = flags.remove("--first").map(count).transpose()?.unwrap_or(1);
+        let frames = flags.remove("--frames").map(count).transpose()?;
+        let repeat = flags
+            .remove("--repeat")
+            .map(count)
+            .transpose()?
+            .unwrap_or(1);
+        let mode = match flags.remove("--mode").as_deref() {
+            Some("sample") => Mode::Sample(repeat),
+            _ if repeat != 1 => return Err("only sampling can repeat a window".into()),
+            Some("time") => Mode::Time,
+            // Genesis has no separate per-opcode series.
+            #[cfg(feature = "profile")]
+            Some("instrument" | "summary") => Mode::Counters,
+            #[cfg(not(feature = "profile"))]
+            Some("instrument" | "summary") => {
+                return Err("counters require --features profile".into());
+            }
+            _ => return Err("expected --mode time|instrument|summary|sample".into()),
+        };
+        if !flags.is_empty() {
+            return Err("unknown profile option".into());
         }
-        let mut timing: Value = serde_json::from_slice(&bytes)?;
-        let trials = timing
-            .get_mut("cases")
-            .and_then(|cases| cases.get_mut(0))
-            .and_then(Value::as_object_mut)
-            .and_then(|case| case.remove("trials"))
-            .ok_or("missing timing trials")?;
-        // Verify the replay and fixed fixture metadata before mixing the passes.
-        if timing != capture || trials[0].as_array().map(Vec::len) != Some(FRAMES) {
-            return Err("timing capture does not match the synthetic replay".into());
+        Ok(Self {
+            mode,
+            first,
+            frames,
+        })
+    }
+
+    fn range(&self, total: usize) -> Result<Range<usize>, CoreError> {
+        let start = self.first - 1;
+        let end = self.frames.map_or(total, |n| start + n);
+        if start >= end || end > total {
+            return Err("requested window outside recorded frames".into());
         }
-        capture["cases"][0]["trials"] = trials;
-    } else if args.next().is_some() {
-        return Err("the timing build takes no arguments".into());
+        Ok(start..end)
+    }
+
+    fn routes(&self, input: &mut impl BufRead) -> Result<Vec<Route>, CoreError> {
+        let project = env!("CARGO_PKG_NAME");
+        let routes = if matches!(self.mode, Mode::Sample(_)) {
+            // Leave stdin open for the sampler's start signal.
+            let mut line = Vec::new();
+            input
+                .take(LIMITS.max_json + 1)
+                .read_until(b'\n', &mut line)?;
+            if line.pop() != Some(b'\n') {
+                return Err("sampling needs one bounded newline-terminated workload".into());
+            }
+            let routes = workload::read(&line[..], project, LIMITS)?;
+            if routes.len() != 1 {
+                return Err("sampling needs a single case".into());
+            }
+            routes
+        } else {
+            workload::read(input, project, LIMITS)?
+        };
+        for route in &routes {
+            if route.group != "acceptance"
+                || route.suite != route.mode
+                || !matches!(route.mode.as_str(), "sms" | "gg" | "genesis")
+            {
+                return Err("unexpected acceptance suite or mode".into());
+            }
+            self.range(route.frames as usize)?;
+        }
+        Ok(routes)
+    }
+}
+
+struct Replay {
+    core: NativeSession<Core>,
+    video: VideoCount,
+    audio: AudioCount,
+    av: LatestAv,
+}
+
+impl Replay {
+    fn preroll(content: Content<'_>, prefix: &[Frame]) -> Result<Self, CoreError> {
+        let mut replay = Self {
+            core: NativeSession::load(content)?,
+            video: VideoCount::default(),
+            audio: AudioCount::default(),
+            av: LatestAv::default(),
+        };
+        for &frame in prefix {
+            replay.step::<false>(frame)?;
+        }
+        Ok(replay)
+    }
+
+    fn step<const TIME: bool>(&mut self, mut frame: Frame) -> Result<u64, CoreError> {
+        // Match the pinned test host's bench::run timing boundary and sinks.
+        let mut host = std::hint::black_box(Host {
+            input: &mut frame,
+            video: &mut self.video,
+            audio: &mut self.audio,
+            av: &mut self.av,
+        });
+        let clock = TIME.then(Instant::now);
+        let status = self.core.step(&mut host)?;
+        let elapsed = clock.map(|start| start.elapsed().as_nanos());
+        if status != Step::Continue {
+            return Err("core stopped during replay".into());
+        }
+        match elapsed {
+            None => Ok(0),
+            Some(ns) if ns <= u128::from(MAX_SAFE_INTEGER) => Ok(ns.max(1) as u64),
+            _ => Err("unsafe JSON step duration".into()),
+        }
     }
 
     #[cfg(feature = "profile")]
-    let mut counters = std::collections::BTreeMap::<_, Vec<_>>::new();
-    #[cfg(feature = "profile")]
-    native_retroflux_genesis::profile::take(); // Discard the benchmark and verification passes.
-    #[cfg(not(feature = "profile"))]
-    let mut times = Vec::new();
-    for _ in 0..FRAMES {
-        #[cfg(not(feature = "profile"))]
-        let start = std::time::Instant::now();
-        let step = host.run_frames(1)?;
-        #[cfg(not(feature = "profile"))]
-        times.push(start.elapsed().as_nanos().max(1));
-        if step != Step::Continue {
-            return Err("unexpected shutdown in synthetic replay".into());
+    fn counters(&mut self, frames: &[Frame]) -> Result<serde_json::Value, CoreError> {
+        use native_retroflux_genesis::profile;
+        let mut series = BTreeMap::new();
+        profile::reset();
+        for &frame in frames {
+            self.step::<false>(frame)?;
+            let counts = profile::take();
+            if counts.len().saturating_mul(frames.len()) > 8 << 20 {
+                return Err("counter capture too large; shorten --frames".into());
+            }
+            for (key, value) in counts {
+                if value > MAX_SAFE_INTEGER {
+                    return Err("unsafe JSON counter value".into());
+                }
+                series
+                    .entry(key)
+                    .or_insert_with(|| Vec::with_capacity(frames.len()))
+                    .push(value);
+            }
         }
-        #[cfg(feature = "profile")]
-        for (name, count) in native_retroflux_genesis::profile::take() {
-            counters.entry(name).or_default().push(count);
-        }
+        Ok(serde_json::to_value(series)?)
     }
-    #[cfg(feature = "profile")]
-    {
-        capture["cases"][0]["counters"] = json!(counters);
+}
+
+// profile_sample.py filters stacks by this symbol. Keep setup and preroll outside.
+#[inline(never)]
+fn profile_window(replay: &mut Replay, window: &[Frame]) -> Result<(), CoreError> {
+    for &frame in window {
+        replay.step::<false>(frame)?;
     }
-    #[cfg(not(feature = "profile"))]
-    {
-        capture["cases"][0]["trials"] = json!([times]);
-    }
-    println!("{capture}");
     Ok(())
 }
+
+fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Result<(), CoreError> {
+    for route in options.routes(&mut input)? {
+        let (rom, script) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+        let content = Content::Bytes(&rom);
+        let range = options.range(script.len())?;
+        let prefix = &script[..range.start];
+        let window = &script[range];
+        let mut replay = Replay::preroll(content, prefix)?;
+        let name = format!("{}/{}", route.suite, route.id);
+        let mut row = json!({
+            "name": name, "first": options.first,
+            "content_id": route.content_id, "recording_checksum": route.recording_checksum,
+        });
+        match options.mode {
+            Mode::Sample(repeat) => {
+                output.write_all(b"READY\n")?;
+                output.flush()?;
+                let mut signal = [0];
+                input.read_exact(&mut signal)?;
+                if signal != *b"\n" {
+                    return Err("sampler must send a newline".into());
+                }
+                for pass in 0..repeat {
+                    if pass != 0 {
+                        drop(replay);
+                        replay = Replay::preroll(content, prefix)?;
+                    }
+                    profile_window(&mut replay, window)?;
+                }
+                output.write_all(b"DONE\n")?;
+                output.flush()?;
+                return Ok(());
+            }
+            Mode::Time => {
+                let times = window
+                    .iter()
+                    .map(|&frame| replay.step::<true>(frame))
+                    .collect::<Result<Vec<_>, _>>()?;
+                row["ns"] = times.into();
+            }
+            #[cfg(feature = "profile")]
+            Mode::Counters => row["counters"] = replay.counters(window)?,
+        }
+        drop(replay);
+        row["digest"] = bench::replay_digest::<Core>(&name, content, &script)?.into();
+        serde_json::to_writer(&mut output, &row)?;
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), CoreError> {
+    run(
+        Options::parse(
+            std::env::args_os()
+                .skip(1)
+                .map(|s| s.to_string_lossy().into_owned()),
+        )?,
+        io::stdin().lock(),
+        io::stdout().lock(),
+    )
+}
+
+#[cfg(test)]
+#[path = "profile/tests.rs"]
+mod tests;

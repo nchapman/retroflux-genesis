@@ -15,6 +15,7 @@ impl Vdp {
     // Decode a pattern row directly from VRAM. As in GX, keep priority and
     // palette bits even on transparent pixels until the layers have merged.
     fn tile(&self, attr: u16, row: usize) -> [u8; 8] {
+        count!(tiles);
         let mask = self.tile_height() - 1;
         let y = (row & mask) ^ if attr & 0x1000 != 0 { mask } else { 0 };
         let offset = (((attr as usize & 2047) * (mask + 1) + y) * 2) & 32767;
@@ -150,6 +151,7 @@ impl Vdp {
         self.pixel_limit = false;
         let mut masked = false;
         for &[attr, x, row, size] in &self.sprites[bank][..self.sprite_count[bank] as usize] {
+            count!(sprites);
             if x == 0 {
                 masked |= nonzero;
             } else {
@@ -189,6 +191,7 @@ impl Vdp {
     pub(super) fn render(&mut self, y: u16, limit: u16) {
         if self.enabled() && self.mode5() {
             let a = self.plane(y, 0);
+            count!(active);
             let b = self.plane(y, 1);
             let sprites = self.objects(y, limit);
             for i in 0..self.cols as usize {
@@ -202,6 +205,7 @@ impl Vdp {
             }
         } else {
             self.indices.fill(64);
+            count!(blank);
         }
         self.remap(y);
     }
@@ -223,6 +227,7 @@ impl Vdp {
         }
     }
     pub(super) fn remap(&mut self, y: u16) {
+        count!(mapped, u64::from(self.cols));
         let width = self.cols as usize;
         let start = y as usize * width;
         for (out, &p) in self.image.0[start..start + width]

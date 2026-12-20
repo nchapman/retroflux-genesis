@@ -156,6 +156,7 @@ impl Sound {
     }
 
     pub(crate) fn write(&mut self, at: u64, value: u8) {
+        count!(psg);
         self.advance(at);
         let latch = value & 0x80 != 0;
         if latch {
@@ -200,6 +201,7 @@ impl Sound {
     }
 
     fn transition(&mut self, ch: usize) -> i32 {
+        count!(edges);
         self.positive[ch] = !self.positive[ch];
         if ch != 3 {
             return if self.positive[ch] { 1 } else { -1 };

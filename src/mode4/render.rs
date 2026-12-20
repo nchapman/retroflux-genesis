@@ -22,12 +22,14 @@ impl Vdp {
     pub(super) fn compose(&mut self, y: u16, vscroll: u8) {
         if self.reg[1] & 0x40 != 0 {
             self.background(usize::from(y), vscroll);
+            count!(active);
             self.objects(y);
             if self.reg[0] & 0x20 != 0 {
                 self.row[..8].fill(BACKDROP);
             }
         } else {
             self.row.fill(BACKDROP);
+            count!(blank);
         }
     }
 
@@ -40,6 +42,7 @@ impl Vdp {
             return;
         }
         let start = (y - top) * width;
+        count!(mapped, width as u64);
         let dst = &mut self.screen[start..start + width];
         let border = 16 + usize::from(self.reg[7] & 15);
         for (pixel, &index) in dst.iter_mut().zip(&self.row[left..]) {
@@ -126,6 +129,7 @@ impl Vdp {
         let zoom = self.reg[1] & 1;
         let width = 8 << zoom;
         for &[x, tile, row] in &self.sprites[bank][..usize::from(self.counts[bank])] {
+            count!(sprites);
             let tile = usize::from(tile) | (usize::from(self.reg[6] & 4) << 6);
             let pattern = tile * 8 + usize::from(row);
             let x = i16::from(x) - i16::from(self.reg[0] & 8);
