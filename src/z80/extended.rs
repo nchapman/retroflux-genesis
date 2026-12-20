@@ -5,6 +5,8 @@ use super::*;
 
 impl Z80 {
     pub(super) fn extended(&mut self, bus: &mut impl Bus, op: u8) {
+        #[cfg(all(test, feature = "cpu-toolkit"))]
+        bus.stock_decode();
         if op & 0xe4 == 0xa0 {
             self.block(bus, op);
             return;
@@ -16,22 +18,7 @@ impl Z80 {
         let y = (op >> 3) & 7;
         let odd = y & 1 != 0;
         match op & 7 {
-            0 | 1 => {
-                self.wait(4);
-                if y == 7 {
-                    self.wz = self.bc.wrapping_add(1);
-                }
-                if op & 1 == 0 {
-                    let value = bus.input(self.ticks, self.bc);
-                    self.f = (self.f & C) | szp(value);
-                    if y != 6 {
-                        self.set_reg(y, Index::Hl, value);
-                    }
-                } else {
-                    let value = if y == 6 { 0 } else { self.reg(y, Index::Hl) };
-                    bus.output(self.ticks, self.bc, value);
-                }
-            }
+            0 | 1 => self.register_port(bus, y, op & 1 != 0),
             2 => {
                 self.wait(7);
                 let rhs = *self.pair_mut(y >> 1, Index::Hl);
@@ -51,6 +38,41 @@ impl Z80 {
         }
     }
 
+    pub(super) fn register_port(&mut self, bus: &mut impl Bus, reg: u8, output: bool) {
+        self.wait(4);
+        if reg == 7 {
+            self.wz = self.bc.wrapping_add(1);
+        }
+        if !output {
+            let value = bus.input(self.ticks, self.bc);
+            self.f = (self.f & C) | szp(value);
+            if reg != 6 {
+                self.set_reg(reg, Index::Hl, value);
+            }
+        } else {
+            let value = if reg == 6 {
+                0
+            } else {
+                self.reg(reg, Index::Hl)
+            };
+            bus.output(self.ticks, self.bc, value);
+        }
+    }
+
+    pub(super) fn rotate_digits(&mut self, bus: &mut impl Bus, left: bool) {
+        let old = self.read(bus, self.hl);
+        self.wz = self.hl.wrapping_add(1);
+        let (mem, low) = if !left {
+            ((old >> 4) | (self.a << 4), old & 15)
+        } else {
+            ((old << 4) | (self.a & 15), old >> 4)
+        };
+        self.wait(4);
+        self.write(bus, self.hl, mem);
+        self.a = (self.a & 0xf0) | low;
+        self.f = (self.f & C) | szp(self.a);
+    }
+
     fn special(&mut self, bus: &mut impl Bus, y: u8) {
         if y < 4 {
             self.wait(1);
@@ -62,19 +84,7 @@ impl Z80 {
                 self.a = if y == 2 { self.i } else { self.r };
                 self.f = (self.f & C) | sz(self.a) | if self.iff2 { PV } else { 0 };
             }
-            4 | 5 => {
-                let old = self.read(bus, self.hl);
-                self.wz = self.hl.wrapping_add(1);
-                let (mem, low) = if y == 4 {
-                    ((old >> 4) | (self.a << 4), old & 15)
-                } else {
-                    ((old << 4) | (self.a & 15), old >> 4)
-                };
-                self.wait(4);
-                self.write(bus, self.hl, mem);
-                self.a = (self.a & 0xf0) | low;
-                self.f = (self.f & C) | szp(self.a);
-            }
+            4 | 5 => self.rotate_digits(bus, y == 5),
             _ => (),
         }
     }
@@ -97,7 +107,7 @@ impl Z80 {
         }
     }
 
-    fn block_memory(&mut self, bus: &mut impl Bus, delta: i16, compare: bool) -> bool {
+    pub(super) fn block_memory(&mut self, bus: &mut impl Bus, delta: i16, compare: bool) -> bool {
         let value = self.read(bus, self.hl);
         self.bc = self.bc.wrapping_sub(1);
         let bits = if compare {
@@ -121,7 +131,7 @@ impl Z80 {
         self.bc != 0 && (!compare || self.f & Z == 0)
     }
 
-    fn block_io(&mut self, bus: &mut impl Bus, delta: i16, output: bool) -> bool {
+    pub(super) fn block_io(&mut self, bus: &mut impl Bus, delta: i16, output: bool) -> bool {
         let next_bc = self.bc.wrapping_sub(0x100);
         let (value, addend) = if output {
             self.wait(1);

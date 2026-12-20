@@ -6,7 +6,7 @@ needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and
 Sega CD are outside the [acceptance scope](ROADMAP.md).
 
 [The 8-bit machines](src/sms.rs) and [Genesis](src/genesis.rs) share one
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/cfabb3361fd1290c7b9dca87a47558fff5119ec8/CORE_SDK.md),
 adapter in `src/lib.rs`. [The libretro export](libretro/) uses the same
 machines. With no content, the core runs a moving bar and stereo tone for
 ROM-free checks.
@@ -71,6 +71,38 @@ and review every path before authorizing it. After `build:export`, run
 Keep binaries, firmware, content, saves, recordings and credentials private.
 Loading a core runs native code; use only trusted libraries.
 See [gameplay verification](suites/gameplay/README.md) for project commands.
+
+## Opt-in Z80 interpreter
+
+Stock remains the default. The `cpu-toolkit` feature selects the
+[checked Z80 decoder](src/z80/toolkit.rs) for the main CPU on Master System
+and Game Gear and the secondary CPU on Genesis. It does not change the 68000.
+Both builds use the same registers, state format, timed bus and interrupt and
+prefix handling. The toolkit build never falls back to stock instruction
+dispatch.
+
+The base map covers unprefixed, DD and FD instructions. Only that map uses
+`specialize`: the macro generates literal dispatch from the encodings so
+register and ALU selectors can be folded at build time. CB, DDCB and FDCB
+share a smaller map; indexed results may update both memory and a register.
+The ED map includes block repeats, aliases and undefined two-fetch operations.
+The [arithmetic](src/z80/toolkit/arithmetic.rs) uses the same carry and borrow
+operations for bytes and pairs. The recorder runs only in tests.
+
+```sh
+mise run test:cpu
+cargo build --locked --release -p retroflux-genesis-libretro --features cpu-toolkit --target-dir target/pilot
+```
+
+For frozen verification, point a separate trusted local configuration at the
+export under `target/pilot/release` and pass it to `mise run lab -- --local
+<config> verify`. `mise run verify` rebuilds the default export instead.
+The [differential tests](src/z80/toolkit/tests.rs) compare every byte in all
+seven opcode spaces, including the exact order and time of bus events.
+See the [Z80 comparison](docs/z80-toolkit.md) for frozen replay coverage,
+release timings and implementation costs.
+
+## License
 
 The [upstream terms](LICENSE-Genesis-Plus-GX.txt) restrict commercial use
 and redistribution. See [port provenance](NOTICE-Genesis-Plus-GX.md) for

@@ -177,6 +177,8 @@ mod base;
 mod extended;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "cpu-toolkit")]
+mod toolkit;
 
 const S: u8 = 0x80;
 const Z: u8 = 0x40;
@@ -188,6 +190,8 @@ const C: u8 = 1;
 
 /// Absolute master ticks at the completion of each transfer.
 pub(crate) trait Bus {
+    #[cfg(all(test, feature = "cpu-toolkit"))]
+    fn stock_decode(&mut self) {}
     #[cfg(feature = "diagnostics")]
     fn trace_pc(&mut self, _pc: Option<u16>) {}
     // Some boards arbitrate data transfers after the full opcode cost,
@@ -354,6 +358,12 @@ impl Z80 {
 
     /// One instruction, one iteration of a repeating instruction, or interrupt entry.
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
+        self.step_with::<{ cfg!(feature = "cpu-toolkit") }>(bus);
+    }
+
+    // Prefixes are timed bus transactions, not lookahead into a byte slice.
+    // Both decoders receive exactly the bytes fetched by this machine.
+    fn step_with<const TOOLKIT: bool>(&mut self, bus: &mut impl Bus) {
         if self.pending_nmi || (self.iff1 && !self.after_ei && bus.irq()) {
             #[cfg(feature = "diagnostics")]
             bus.trace_pc(None);
@@ -396,20 +406,35 @@ impl Z80 {
                     // LDI/LDD and CPI/CPD: T16, before any repeat penalty.
                     bus.data_phase(self.ticks.wrapping_add(8 * 15));
                 }
+                #[cfg(feature = "cpu-toolkit")]
+                if TOOLKIT {
+                    return self.toolkit_ed(bus, code);
+                }
                 self.extended(bus, code);
             }
-            0xcb if index == Index::Hl => {
-                self.refresh();
-                let code = self.fetch(bus);
-                self.bit_op(bus, code, None);
-            }
             0xcb => {
-                let addr = self.displaced(bus, index);
-                let code = self.byte(bus);
-                self.wait(2);
-                self.bit_op(bus, code, Some(addr));
+                let (code, indexed) = if index == Index::Hl {
+                    self.refresh();
+                    (self.fetch(bus), None)
+                } else {
+                    let addr = self.displaced(bus, index);
+                    let code = self.byte(bus);
+                    self.wait(2);
+                    (code, Some(addr))
+                };
+                #[cfg(feature = "cpu-toolkit")]
+                if TOOLKIT {
+                    return self.toolkit_cb(bus, code, indexed);
+                }
+                self.bit_op(bus, code, indexed);
             }
-            _ => self.base(bus, op, index),
+            _ => {
+                #[cfg(feature = "cpu-toolkit")]
+                if TOOLKIT {
+                    return self.toolkit_base(bus, op, index);
+                }
+                self.base(bus, op, index);
+            }
         }
     }
 

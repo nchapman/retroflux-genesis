@@ -5,6 +5,8 @@ use std::mem::swap;
 
 impl Z80 {
     pub(super) fn base(&mut self, bus: &mut impl Bus, op: u8, index: Index) {
+        #[cfg(all(test, feature = "cpu-toolkit"))]
+        bus.stock_decode();
         let y = (op >> 3) & 7;
         let z = op & 7;
         match op {
@@ -39,13 +41,13 @@ impl Z80 {
     }
 
     // GX charges an additional T-state for operations on IXH/IXL/IYH/IYL.
-    fn index_half_delay(&mut self, index: Index, dst: u8, src: u8) {
+    pub(super) fn index_half_delay(&mut self, index: Index, dst: u8, src: u8) {
         if index != Index::Hl && (matches!(dst, 4 | 5) || matches!(src, 4 | 5)) {
             self.wait(1);
         }
     }
 
-    fn operand_addr(&mut self, bus: &mut impl Bus, index: Index, delay: u64) -> u16 {
+    pub(super) fn operand_addr(&mut self, bus: &mut impl Bus, index: Index, delay: u64) -> u16 {
         if index == Index::Hl {
             return self.hl;
         }
@@ -73,13 +75,7 @@ impl Z80 {
                     1 => self.de,
                     _ => self.word(bus),
                 };
-                if odd {
-                    self.a = self.read(bus, addr);
-                    self.wz = addr.wrapping_add(1);
-                } else {
-                    self.write(bus, addr, self.a);
-                    self.wz = u16::from_be_bytes([self.a, (addr as u8).wrapping_add(1)]);
-                }
+                self.transfer_a(bus, addr, odd);
             }
             3 => {
                 self.wait(2);
@@ -121,7 +117,7 @@ impl Z80 {
         }
     }
 
-    fn condition(&self, code: u8) -> bool {
+    pub(super) fn condition(&self, code: u8) -> bool {
         let flag = [Z, C, PV, S][usize::from(code >> 1)];
         (self.f & flag != 0) == (code & 1 != 0)
     }
@@ -219,24 +215,36 @@ impl Z80 {
         self.wz = self.pc;
     }
 
+    pub(super) fn transfer_a(&mut self, bus: &mut impl Bus, addr: u16, load: bool) {
+        if load {
+            self.a = self.read(bus, addr);
+            self.wz = addr.wrapping_add(1);
+        } else {
+            self.write(bus, addr, self.a);
+            self.wz = u16::from_be_bytes([self.a, (addr as u8).wrapping_add(1)]);
+        }
+    }
+
+    pub(super) fn immediate_port(&mut self, bus: &mut impl Bus, input: bool) {
+        let low = self.byte(bus);
+        let port = u16::from_be_bytes([self.a, low]);
+        self.wait(4);
+        if !input {
+            bus.output(self.ticks, port, self.a);
+            self.wz = u16::from_be_bytes([self.a, low.wrapping_add(1)]);
+        } else {
+            self.a = bus.input(self.ticks, port);
+            self.wz = port.wrapping_add(1);
+        }
+    }
+
     fn misc(&mut self, bus: &mut impl Bus, index: Index, y: u8) {
         match y {
             0 => {
                 self.pc = self.word(bus);
                 self.wz = self.pc;
             }
-            2 | 3 => {
-                let low = self.byte(bus);
-                let port = u16::from_be_bytes([self.a, low]);
-                self.wait(4);
-                if y == 2 {
-                    bus.output(self.ticks, port, self.a);
-                    self.wz = u16::from_be_bytes([self.a, low.wrapping_add(1)]);
-                } else {
-                    self.a = bus.input(self.ticks, port);
-                    self.wz = port.wrapping_add(1);
-                }
-            }
+            2 | 3 => self.immediate_port(bus, y == 3),
             4 => {
                 self.wz = self.pop(bus);
                 self.wait(1);

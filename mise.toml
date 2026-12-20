@@ -45,6 +45,10 @@ description = "Build the release candidate and replay all acceptance suites with
 depends = ["build:export"]
 run = "sh tools/lab.sh --local retroflux.local.toml verify"
 
+[tasks."test:cpu"]
+description = "Compare the complete opt-in Z80 to stock, including timed bus events"
+run = "cargo test --release --locked --lib --features cpu-toolkit z80::"
+
 [tasks.test]
 depends = ["lock"]
 run = "cargo test --locked --workspace --all-features"

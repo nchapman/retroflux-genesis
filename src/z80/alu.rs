@@ -125,7 +125,7 @@ impl Z80 {
         }
     }
 
-    fn rotate(&mut self, op: u8, value: u8) -> u8 {
+    pub(super) fn rotate(&mut self, op: u8, value: u8) -> u8 {
         let carry = if op & 1 == 0 { value >> 7 } else { value & C };
         let result = match op {
             0 => value.rotate_left(1),
@@ -142,6 +142,8 @@ impl Z80 {
     }
 
     pub(super) fn bit_op(&mut self, bus: &mut impl Bus, op: u8, indexed: Option<u16>) {
+        #[cfg(all(test, feature = "cpu-toolkit"))]
+        bus.stock_decode();
         let reg = op & 7;
         let bit = (op >> 3) & 7;
         let addr = indexed.or_else(|| (reg == 6).then_some(self.hl));
