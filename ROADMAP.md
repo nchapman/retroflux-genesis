@@ -1,30 +1,53 @@
-# Roadmap
+# Acceptance contract
 
-**L0 — starter (current).** Synthetic bar and tone only. No reference pin,
-reviewed pilots or candidate parity yet. The [plan](PLAN.md) defines scope.
+[Architecture](PLAN.md) · [Replay and collection guide](suites/gameplay/README.md)
 
-1. **Pin and prove the workflow.** Document build provenance, licensing and
-   per-system modes. Review and freeze an SMS, GG and Genesis pilot, one at a
-   time. Require all three offline handoffs and a known-mismatch check before
-   scaling or implementing devices. Validate configured pins with
-   `mise run doctor:public`.
-2. **SMS vertical slice.** Define the load, timing, input, save and A/V contracts
-   for all three profiles. Replace the fixture with SMS execution. Match the
-   pilot from reset through its final frame and pass the lifecycle checks.
-3. **GG adaptation.** Match the GG pilot and lifecycle checks. Rerun SMS to
-   catch regressions in shared devices.
-4. **Genesis integration.** Match the Genesis pilot and lifecycle checks.
-   Verify both pad protocols, including six-button timeout and extra inputs.
-   Rerun both eight-bit pilots through the same export.
-5. **Full acceptance.** After the pilot gate, expand reviewed routes in small
-   batches to 25 SMS, 25 GG and 50 Genesis games. Include save-capable titles.
-   Keep a fast subset of the same locks for iteration. Run `mise run check`,
-   `mise run build:export`, `mise run doctor` and `mise run verify`. Require
-   every frozen case to match every agreed channel through the final frame,
-   plus separate native/export and lifecycle passes. Missing coverage blocks
-   completion.
+**Reference pilots reproduced; candidate synthetic.** Implement one core and
+one export. Use only public hardware/API documentation, original probes and
+black-box observations of the pinned Genesis Plus GX. No upstream source,
+disassembly, game-specific output patches or recorded-state shortcuts.
 
-Report candidate and reference revisions, build and lock digests, and matched,
-differing and blocked counts per system. For each failure include the first
-mismatch or blocker and a single-case replay command. Only then consider
-separate coverage for exotic mappers and SMS FM; do not change baseline pins.
+## Scope
+
+| NTSC, no BIOS | Distinct games | First reviewed landmark |
+| --- | ---: | --- |
+| Master System | 25 | Alex Kidd descending at 900 |
+| Game Gear | 25 | Sonic jumping at 780 |
+| Genesis | 50 | Sonic on the bridge at 1,440 |
+
+Standard cartridges and saves, stock timing, no SMS FM, **with** Genesis FM.
+Defer PAL, exotic boards, Sega CD and other peripherals. Count each title once
+per system, not once per route or controller. Missing coverage is blocked.
+
+## Evidence required, in any implementation order
+
+- **Load and isolation.** Pilot preflight succeeded but the starter failed
+  before frame 0 (`no matching ZIP member`). Advertise actual cartridge
+  extensions including `sms`, `gg`, `md` in the SDK and export metadata.
+  Prove identical extracted bytes and profile in native and exported runs.
+  Switch systems on reload without leaking options, buffers or saves.
+- **Exact output.** From cold power-on with empty storage compare `video,audio,av`
+  through the last recorded step. No startup grace period. The three pilots
+  each matched 1,920 frames independently on the reference. Enabling borders
+  only on the comparison side differed at frame 0 in all three. Neither is
+  candidate evidence. Use a simple tone and timed register writes to isolate
+  first sample, phase, gain, filtering and stereo order before diagnosing a
+  long audio mismatch. Preserve exact sample comparisons even if difficult.
+- **Controls.** Prove SMS Pause NMI, GG Start and both Genesis pad protocols.
+  Joypad Auto and a passing Sonic route do not prove six-button input. Verify
+  the effective device on both sides, TH sequence, timeout and observable
+  extra-button effects. If subclass selection cannot reach the SDK, report a
+  host blocker. Do not count a button name alone as coverage.
+- **Lifecycle.** Require native/export equivalence and cross-restore, repeated
+  cold load, soft reset, unload/reload and independent instances. Branch at
+  load and during play, including pending DMA and partial sound work. Compare
+  every output and continuation state with an uninterrupted run. Test real
+  save writes, cold persistence, state-only ownership, full-context restore
+  and no-save boards separately. Skips are not passes.
+
+Keep the synthetic regression intent when replacing the starter, benchmarks
+and metadata. Run `mise run check`, public and private doctor, `mise run verify`
+and the [lifecycle checks](suites/gameplay/README.md#verify). Report revisions,
+build and lock digests and matched/differing/blocked counts per system. For
+each failure include the last match, first differing frame, channel, values
+and a single-case command. Reduce it to a device test; never change the pins.

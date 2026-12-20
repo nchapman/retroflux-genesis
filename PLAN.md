@@ -1,89 +1,102 @@
-# Cartridge port plan
+# One Sega core, two machine families
 
-Build one deterministic Rust machine with a native Retroflux SDK adapter and
-**one libretro export** for all three systems. Match the observable behavior
-of one pinned [ekeeke/Genesis-Plus-GX](https://github.com/ekeeke/Genesis-Plus-GX)
-libretro build, including quirks. This is route parity, not a hardware claim.
-See the [roadmap](ROADMAP.md) for gates and current status.
+Build one deterministic Rust core and one libretro export for Master System,
+Game Gear and Genesis. **Share devices where the hardware agrees, not an
+entire motherboard because two systems contain a Z80.** The [roadmap](ROADMAP.md)
+defines acceptance; the [suite guide](suites/gameplay/README.md) owns replay
+commands. This document defines the design constraints, not a build order.
 
-## Acceptance contract
+## Where the boundaries belong
 
-| System | Distinct games | Input coverage |
-| --- | ---: | --- |
-| Master System (SMS) | 25 | Two-button pad, console Pause |
-| Game Gear (GG) | 25 | Built-in controls and Start |
-| Genesis / Mega Drive | 50 | Both three- and six-button pads |
-
-Use NTSC timing, no optional BIOS, standard cartridge mappings and cartridge
-saves. Start gameplay from cold power-on with empty storage. Test persistence
-separately. Pin the exact region, effective core options, A/V settings, port
-assignments and button mapping for each mode; exercise the extra buttons in a
-six-button case. A second route or pad mode does not add a game. Defer exotic
-mappers and the optional SMS FM expansion. Genesis FM is required. Sega CD,
-other systems, PAL and additional peripherals are out of scope.
-
-Treat the reference as a black box. Record revision, platform, build flags,
-binary SHA-256, license and notices. Use public hardware and API documentation,
-original probes and public-interface observations only. Do not inspect or
-translate emulator source or reverse engineer binaries. Keep private assets,
-recordings, credentials and local configuration out of Git, including raw
-`.md` cartridges that look like Markdown.
-
-## Machine boundaries
-
-Select and validate a system profile at load; reject ambiguous or unsupported
-content rather than silently choosing Genesis. Keep clocks, bus maps, video
-geometry, input wiring and save layout in the machine, not the adapters.
-Schedule devices on integer ticks with explicit event ordering. Preserve clock
-remainders, pending interrupts and audio phase across frame boundaries.
-
-- **SMS first:** implement Z80 execution, memory and I/O buses, bank switching,
-  RAM and save mapping. Connect Mode 4 VDP ports, scanlines, sprites and IRQs,
-  PSG audio, pad reads and Pause NMI.
-- **GG next:** reuse the SMS bus and devices where behavior agrees. Test GG
-  ports and Start, palette writes, the 160×144 viewport within the raster and
-  stereo PSG routing independently.
-- **Genesis last:** add the 68000 and its bus, Z80 sound bus arbitration,
-  reset and banking, Mode 5 VDP with DMA and interrupts, YM2612 plus PSG
-  mixing, cartridge saves and timed pad handshakes. Reuse Z80 and PSG logic,
-  not SMS clocks, address maps or video assumptions.
-
-## Verification loop
-
-Follow [gameplay verification](suites/gameplay/README.md). Freeze one reviewed
-pilot per system **before any batch or device work**. Use only the approved AI
-player for new routes; stop if unavailable. Watch each replay, record a gameplay
-event and frame, and reject menu-only attempts. Confirm offline reference
-self-replay, independent reproduction without saves or a player, and detection
-of a deliberate mismatch on a disposable fixture. Self-replay is not parity.
-
-For each system, build a path from reset to the first frame, then the pilot
-event and final frame. With trusted paths and pins configured, isolate a case:
-
-```sh
-mise run build:export
-mise run doctor
-mise run lab -- --local retroflux.local.toml suite run --suite NAME --case ID
+```text
+native SDK ─┬─ core: load, options, input and output translation
+libretro ───┘    └─ selected machine (one active instance)
+                    ├─ SMS / GG: Z80 + 8-bit bus + Mode 4 + PSG
+                    └─ Genesis: 68000 + Z80 + two buses + Mode 5 + FM + PSG
 ```
 
-1. Compare from power-on. Record the first differing frame and channel:
-   geometry or pixel coordinate, audio count or sample, timing or input poll.
-   Check configuration and the last matching frame before blaming a device.
-2. Narrow the interval with candidate-only traces of ticks, PC, bus accesses,
-   IRQs, scanline and audio writes. Use original diagnostic cartridges to
-   isolate observable behavior. Diagnostics never count as gameplay.
-3. Write a failing regression, fix the device, replay the case and rerun
-   affected systems. Never patch a title, relax a comparison or move the pins.
+Follow the Game Boy split (`src/machine.rs`, `src/sdk.rs`): the machine can
+run without callbacks, a filesystem or a frontend. Neither adapter schedules
+hardware, invents blank frames or owns a second copy of save RAM. Resolve a
+validated profile at load, dispatch at the outer boundary and use concrete
+devices inside each machine. No global current system, per-access profile
+switch across all three machines or generic plugin bus is needed.
 
-For each profile compare native and exported runs on identical inputs. Test
-repeatable cold boot, soft reset, unload/reload and cross-system isolation.
-Restore a candidate state mid-route and require an identical A/V suffix;
-reject corrupt or incompatible states without mutation. Verify save memory
-size, writes and persistence across a fresh load, plus no-save cartridges.
-Do not assume reference state files are portable.
+The host extracts a cartridge; the core gets bytes, not a reliable filename.
+Use validated headers and explicit startup options for ambiguous cases. Bind
+region, clock divisors, pad wiring, memory layout and cartridge board to that
+instance. Keep immutable image bytes separate from mutable bank registers
+and save storage. As in NES `src/board`, the board translates addresses and
+owns mapping side effects; CPU code must not know a game's identity. Keep
+stable physical RAM views even when a window is remapped.
 
-During hardware implementation, test repeated branching at cold power-on
-and mid-game. Try distinct inputs, restoring the same checkpoint after each
-branch, including the full cartridge save context. Require the chosen continuation
-to match an uninterrupted run exactly on every frame: video bytes, stereo
-samples, AV mode and changes, and subsequent machine and storage state.
+### Share the mechanism; put wiring in the machine
+
+| Reuse | Keep local |
+| --- | --- |
+| Z80 registers, decoding and timed bus operations | SMS I/O, Pause NMI and mapper versus Genesis bank window, sound-bus ownership and reset |
+| SMS/GG VDP timing and Mode 4 pipeline | GG paired palette writes, LCD viewport, Start port and stereo routing; crop output, not the simulated raster |
+| PSG counters, noise and volume logic where equivalent | Chip variant, clocks, stereo gates, mixing and filter history; Genesis also needs YM2612 |
+| Input snapshots and digital line primitives | SMS console edge, GG buttons and Genesis timed TH transitions, six-button phase and timeout |
+
+Treat Mode 5 as its own device. Extract common raster or sprite primitives
+only when tests show identical semantics. A shared renderer controlled by
+system flags makes apparently local changes invalidate all three machines.
+
+## Time is observable at the bus
+
+Each machine owns one integer timeline, not one loop per frame per CPU.
+Translate device clocks using exact divisors or retained remainders. Give
+each recurring event one authoritative next deadline. As in GBA
+`src/timeline.rs`, advance from the scheduled time, not the time an instruction
+finally returned. Specify tie order for observable edges in tests. Never
+borrow another core's frequencies, priorities or instruction granularity.
+
+Use the NES timestamped-access and SNES bus-deadline patterns. A CPU issues a
+timed operation; the machine advances affected devices to the access phase,
+arbitrates ownership and stalls, commits side effects once, then exposes the
+result and interrupt lines. Devices do not recursively run the other CPU.
+The Genesis sound CPU must not advance past an unresolved bus grant; a stalled
+68000 does not freeze the raster or sound. Test a grant concurrent with a Z80
+access, a FIFO write during DMA and a status read straddling an IRQ edge.
+A fast path may batch until the next observable edge, never across one.
+
+A display write finishes affected pixels under the **old** state before
+changing future pixels. Advance sound to each chip write before mutating it.
+Presentation drains the samples actually due and reports raster geometry,
+mode changes and repeat frames; it does not round a samples-per-frame constant
+or reset an oscillator. Keep host input sampling distinct from guest reads:
+multiple TH reads must not consume multiple recording steps.
+
+## State is part of the architecture
+
+Design state beside each device. A checkpoint must determine the next bus
+transaction, pixel and sample, not just restore CPU registers. Include pending
+arbitration, DMA and FIFO contents, partial VDP commands, palette latches,
+interrupt lines, pad phase, clocks, mixer history and any retained presentation
+data needed for a repeated frame. Distinguish first load, soft reset and
+unload. None silently replaces live cartridge bytes.
+
+Use a versioned layout bound to content and effective profile. Follow GB
+`docs/save-states.md` and SNES `src/state`: decode separately, validate
+cross-device constraints, rebuild derived caches, then commit atomically.
+Reject invalid lengths, impossible phases and incompatible images without
+changing the live machine or invalidating exposed RAM views. A normal state
+load preserves host-owned saves; a branch restores the captured save context
+as well. A warm tile cache and a cold reconstruction must be indistinguishable.
+
+## Keep correctness cheap to investigate
+
+Provide opt-in traces at transaction boundaries: time, bus owner, PC, logical
+address, resolved physical bank, access width, value, stalls and IRQ edges.
+Distinguish attempted writes from committed storage changes. Debug inspection
+must not acknowledge interrupts or consume ports. Use existing Retroflux
+trace, state and profiling services where applicable. Keep ordinary release
+execution allocation-free in steady-state hot loops; no formatting per access.
+
+Retain a simple stepping path for differential tests, not a second emulator.
+As in GBA's batched-versus-deadline tests, vary run chunk sizes around events,
+compare observable output **and** continuation state, then repeat from the same
+checkpoint with different inputs. Profile real workloads before specializing;
+rerun shared-device tests across both families. The cost of an optimization
+includes keeping its equivalence test.
