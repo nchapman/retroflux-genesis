@@ -2,7 +2,7 @@ version = 1
 
 [project]
 name = "retroflux-genesis"
-system = "Sega Genesis (Mega Drive)"
+system = "Sega Master System, Game Gear and Genesis (Mega Drive)"
 
 # Enable after selecting a trusted reference binary and reviewing its digest.
 # [reference]
