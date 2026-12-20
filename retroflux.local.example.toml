@@ -2,4 +2,5 @@
 [paths]
 reference = "/absolute/path/to/trusted_reference.dylib"
 candidate = "target/release/libretroflux_genesis_libretro.dylib"
+# Parent of MS/, GG/ and MD/ containing the individual cartridge archives.
 content = "/absolute/path/to/private/content"

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=mega drive / genesis",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "sonic-md",
+      "content": "roms/Sonic The Hedgehog (USA, Europe).zip",
+      "recording": "recordings/sonic-md.rfr",
+      "goal": "Play Sonic The Hedgehog (USA, Europe). Press Start at the title, release and let Green Hill Zone load. Run right, jump with B, collect rings and avoid enemies. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true
+    }
+  ]
+}

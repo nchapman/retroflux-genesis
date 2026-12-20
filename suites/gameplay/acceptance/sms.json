@@ -1,0 +1,698 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=master system",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "required_tags": [],
+  "cases": [
+    {
+      "id": "alex-kidd",
+      "recording": "recordings/alex-kidd.rfr",
+      "content": "roms/Alex Kidd in Miracle World (World) (Sega Ages).zip",
+      "goal": "Play Alex Kidd in Miracle World (World) (Sega Ages). Use B or A to begin, never Start (Pause). Descend the mountain by alternating left and right through gaps. Punch yellow blocks with B, jump with A. If stuck by a wall, turn back and move left; seek the lowest path. Release buttons to punch and jump again.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "left+b"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "Alex stands on the lower right ledge after breaking the blocks on it."
+        }
+      ]
+    },
+    {
+      "id": "sonic",
+      "content": "roms/Sonic The Hedgehog (USA, Europe, Brazil).zip",
+      "recording": "recordings/sonic.rfr",
+      "goal": "Play Sonic The Hedgehog (USA, Europe, Brazil) on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Run right in Green Hill Zone, jump with either button to collect rings and bounce on enemies. Keep moving.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 32,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1440,
+          "label": "Sonic is curled into a ball in midair above a gap, beside a ring and approaching the right ledge."
+        }
+      ]
+    },
+    {
+      "id": "fantasy-zone",
+      "content": "roms/Fantasy Zone (World) (Rev 1).zip",
+      "recording": "recordings/fantasy-zone.rfr",
+      "goal": "Play Fantasy Zone (World) on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Fly right and repeatedly fire at bases and incoming enemies, change altitude and bomb ground targets. Seek a score increase.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right+b",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+a"
+      ],
+      "decisions": 34,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 540,
+          "label": "The score has reached 1,000 as a burst of blue fragments spreads below the pink hovering base on Planet 1."
+        }
+      ]
+    },
+    {
+      "id": "enduro",
+      "content": "roms/Enduro Racer (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/enduro.rfr",
+      "goal": "Play Enduro Racer on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Race the bike down the track. Hold acceleration (try A or B, sustain whichever raises speed), steer clear of obstacles, hit ramps and pass other riders.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left+b",
+        "right+b",
+        "left+a",
+        "right+a",
+        "up+a"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "The rider is airborne beyond the left striped ramp, with a shadow on the track and a car ahead on the right."
+        }
+      ]
+    },
+    {
+      "id": "shinobi",
+      "content": "roms/Shinobi (USA, Europe, Brazil) (Rev 1).zip",
+      "recording": "recordings/shinobi.rfr",
+      "goal": "Play Shinobi (USA on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Move Joe right, repeatedly throw shuriken with B at enemies, jump with A and free hostages on the first street.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "A 10,000-point bonus appears at upper right as Joe passes the yellow doorway on the street."
+        }
+      ]
+    },
+    {
+      "id": "power-strike",
+      "content": "roms/Power Strike (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/power-strike.rfr",
+      "goal": "Play Power Strike (USA on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Start the first mission. Hold fire, sweep side to side shooting planes and collect weapon icons.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+b",
+        "up"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "An explosion covers the trees below the fighter as the Round 1 score reaches 1,830."
+        }
+      ]
+    },
+    {
+      "id": "out-run",
+      "content": "roms/OutRun (World).zip",
+      "recording": "recordings/out-run.rfr",
+      "goal": "Play OutRun (World) on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Confirm the default music selection. Accelerate by holding the button that raises speed, steer the Ferrari along the road and pass traffic.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left+b",
+        "right+b",
+        "left+a",
+        "right+a",
+        "up+a"
+      ],
+      "decisions": 38,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1140,
+          "label": "The red car has spun off the left side of the road onto the sand beside a palm tree."
+        }
+      ]
+    },
+    {
+      "id": "wonder-boy",
+      "content": "roms/Wonder Boy (USA, Europe, Brazil) (Rev 1).zip",
+      "recording": "recordings/wonder-boy.rfr",
+      "goal": "Play Wonder Boy (USA on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Run right and jump with A across rocks and gaps, break an egg for a weapon, collect fruit and attack snails.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1140,
+          "label": "Wonder Boy is airborne approaching a red ground obstacle under hanging fruit in the Round 1 forest."
+        }
+      ]
+    },
+    {
+      "id": "bomber-raid",
+      "content": "roms/Bomber Raid (World).zip",
+      "recording": "recordings/bomber-raid.rfr",
+      "goal": "Play Bomber Raid on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Take off, keep firing while weaving across the screen, attack aircraft and ground installations and collect powerups.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+b",
+        "up"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "Four bright red shots fan out ahead of the plane beside a ground explosion on the coast."
+        }
+      ]
+    },
+    {
+      "id": "double-dragon",
+      "content": "roms/Double Dragon (World).zip",
+      "recording": "recordings/double-dragon.rfr",
+      "goal": "Play Double Dragon on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Start one player, move right into the gang and use alternating attacks to knock enemies down. Align vertically with opponents.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "down",
+        "right+b"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "The player lands a high kick in front of the garage, bringing the score to 150."
+        }
+      ]
+    },
+    {
+      "id": "psycho-fox",
+      "content": "roms/Psycho Fox (USA, Europe, Brazil).zip",
+      "recording": "recordings/psycho-fox.rfr",
+      "goal": "Play Psycho Fox on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Build speed running right, jump across gaps, punch eggs and attack enemies. Collect the bird partner if possible.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 38,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 600,
+          "label": "The fox has run past the first white egg and reached the cluster of mushrooms on the right."
+        }
+      ]
+    },
+    {
+      "id": "r-type",
+      "content": "roms/R-Type (World).zip",
+      "recording": "recordings/r-type.rfr",
+      "goal": "Play R-Type on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Fly through the first stage firing at waves of enemies. Hold fire to charge and release the beam. Grab the Force orb.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right+b",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+a"
+      ],
+      "decisions": 36,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "A diagonal chain of orange explosions has replaced the lead wave of red ships above and ahead of the fighter."
+        }
+      ]
+    },
+    {
+      "id": "kenseiden",
+      "content": "roms/Kenseiden (USA, Europe, Brazil).zip",
+      "recording": "recordings/kenseiden.rfr",
+      "goal": "Play Kenseiden on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Advance the opening text and head right in the first region, repeatedly slash monsters and jump past obstacles.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 660,
+          "label": "The swordsman is mid-jump in front of the blue tiled wall in the bamboo grove."
+        }
+      ]
+    },
+    {
+      "id": "fz-two",
+      "content": "roms/Fantasy Zone II (USA, Europe, Brazil).zip",
+      "recording": "recordings/fz-two.rfr",
+      "goal": "Play Fantasy Zone II on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Fly right firing at enemies and bombing bases, collect dropped coins and dodge bullets.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right+b",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+a"
+      ],
+      "decisions": 38,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "The score has reached 200 as a blue ring of fragments spreads between two red bases in Pastaria."
+        }
+      ]
+    },
+    {
+      "id": "golden-axe",
+      "content": "roms/Golden Axe (USA, Europe, Brazil).zip",
+      "recording": "recordings/golden-axe.rfr",
+      "goal": "Play Golden Axe (USA on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Confirm the first hero, advance story and walk right. Line up with the first warriors and repeatedly strike them with your sword.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "down",
+        "right+b"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1200,
+          "label": "The sword-wielding hero stands to the right of a fallen enemy in the forest, with another warrior still upright between them."
+        }
+      ]
+    },
+    {
+      "id": "penguin",
+      "content": "roms/Penguin Land (USA, Europe).zip",
+      "recording": "recordings/penguin.rfr",
+      "goal": "Play Penguin Land on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Choose the first round. Get beside the egg and push it toward a drop. Dig through blocks with the action button to guide the egg down.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "down",
+        "right+b"
+      ],
+      "decisions": 38,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 480,
+          "label": "A new opening has been dug in the upper ice platform between the penguin and the white egg."
+        }
+      ]
+    },
+    {
+      "id": "action-fighter",
+      "content": "roms/Action Fighter (USA, Europe, Brazil) (Rev 1).zip",
+      "recording": "recordings/action-fighter.rfr",
+      "goal": "Play Action Fighter on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. If asked for a name, confirm quickly with the action buttons. Accelerate up the highway and shoot other vehicles while dodging traffic.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+b",
+        "up"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "The motorcycle has moved to the left of the center line just behind a white car, with a black car farther up the road."
+        }
+      ]
+    },
+    {
+      "id": "aztec",
+      "content": "roms/Aztec Adventure (World).zip",
+      "recording": "recordings/aztec.rfr",
+      "goal": "Play Aztec Adventure on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Start the first stage, explore paths with the directional pad and slash attacking creatures, collect money bags.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "down",
+        "right+b"
+      ],
+      "decisions": 40,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "The red-capped explorer has crossed the first clearing and reached the upper-right corner beside the vertical hedge."
+        }
+      ]
+    },
+    {
+      "id": "shinobi-world",
+      "content": "roms/Alex Kidd in Shinobi World (USA, Europe, Brazil).zip",
+      "recording": "recordings/shinobi-world.rfr",
+      "goal": "Play Alex Kidd in Shinobi World on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Skip the story and move right. Slash foes with the sword, jump up platforms and open treasure chests.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 44,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1140,
+          "label": "Alex is descending in the gap to the right of the raised chest, with red ninjas on both levels."
+        }
+      ]
+    },
+    {
+      "id": "monster-land",
+      "content": "roms/Wonder Boy in Monster Land (USA, Europe).zip",
+      "recording": "recordings/monster-land.rfr",
+      "goal": "Play Wonder Boy in Monster Land on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Head right to the first door, press Up to enter for equipment. Get the sword, then fight the first enemies and collect coins.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1140,
+          "label": "Wonder Boy is mid-jump against the first tall ledge, right of the closed door and below the red enemy."
+        }
+      ]
+    },
+    {
+      "id": "zillion-two",
+      "content": "roms/Zillion II - The Tri Formation (World).zip",
+      "recording": "recordings/zillion-two.rfr",
+      "goal": "Play Zillion II on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Advance the intro, ride the motorcycle right, fire at incoming enemies and jump obstacles during the ride.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "The rider has reached 1,200 points in Round 1, with a blue airborne enemy above and to the right of the motorcycle."
+        }
+      ]
+    },
+    {
+      "id": "lord",
+      "content": "roms/Lord of the Sword (USA, Europe, Brazil).zip",
+      "recording": "recordings/lord.rfr",
+      "goal": "Play Lord of the Sword on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Leave the opening area and walk right through the forest, fight enemies with sword or bow, jump across hazards.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left",
+        "right+a+b"
+      ],
+      "decisions": 42,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1320,
+          "label": "The hero has left the village and reached the grassy bank at the first water crossing beneath the mountains."
+        }
+      ]
+    },
+    {
+      "id": "the-ninja",
+      "content": "roms/Ninja, The (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/the-ninja.rfr",
+      "goal": "Play Ninja, The on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. The scrolling story lasts a long time. Try to skip the story with B and A. At the title, press a button to start. Move up the path firing knives continuously and dodge attackers.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up+b",
+        "down+b",
+        "left+b",
+        "right+b",
+        "up"
+      ],
+      "decisions": 80,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 2100,
+          "label": "The blue ninja has been knocked flat beside the first tree as the gray enemy stands over him."
+        }
+      ]
+    },
+    {
+      "id": "warrior",
+      "content": "roms/Golden Axe Warrior (USA, Europe, Brazil).zip",
+      "recording": "recordings/warrior.rfr",
+      "goal": "Play Golden Axe Warrior on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Choose new game. Enter a short name and select End to confirm quickly. Advance through dialogue, walk outside the village and fight monsters with the sword.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "down",
+        "right+b"
+      ],
+      "decisions": 56,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 1580,
+          "label": "The blue-armored hero thrusts the sword straight down across the lower arm of the flower cross in the cemetery."
+        }
+      ]
+    },
+    {
+      "id": "ys",
+      "content": "roms/Ys - The Vanished Omens (USA, Europe, Brazil) (En).zip",
+      "recording": "recordings/ys.rfr",
+      "goal": "Play Ys - The Vanished Omens on Master System. Tap B or A to begin, never Start (Pause). Release between presses; advance intro screens with fresh button presses. Choose New Game. Advance dialogue and explore the first town. Move down to leave the building, walk along roads and enter a shop or head into the fields and bump enemies off center.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "down",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [],
+      "milestones": [
+        {
+          "frame": 540,
+          "label": "The hero has approached a villager below the town gate and opened a conversation about the silver mine closing."
+        }
+      ]
+    }
+  ]
+}

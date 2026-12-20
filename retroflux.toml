@@ -4,17 +4,34 @@ version = 1
 name = "retroflux-genesis"
 system = "Sega Master System, Game Gear and Genesis (Mega Drive)"
 
-# Enable after selecting a trusted reference binary and reviewing its digest.
-# [reference]
-# name = "Genesis-Plus-GX"
-# sha256 = "<64 lowercase hex digits>"
+[transitions]
+host_owned_saves = true
+replay_memory = ["system"]
+replay_length = 60
 
-# [modes.default]
-# presets = "suites/gameplay/presets/default.json"
+[reference]
+name = "Genesis-Plus-GX"
+revision = "v1.7.4 51348f6"
+sha256 = "1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe"
 
-# [suites.default]
-# mode = "default"
-# group = "acceptance"
-# plan = "suites/gameplay/acceptance/default.json"
-# workspace = "gameplay/default"
-# pins = "suites/gameplay/acceptance/default.sha256"
+[modes.sms]
+content = "MS"
+presets = "suites/gameplay/presets/sms.json"
+player = "model"
+
+[modes.gg]
+content = "GG"
+presets = "suites/gameplay/presets/gg.json"
+player = "model"
+
+[modes.genesis]
+content = "MD"
+presets = "suites/gameplay/presets/genesis.json"
+player = "model"
+
+[suites.sms]
+mode = "sms"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/sms.json"
+pins = "suites/gameplay/acceptance/sms.sha256"
+workspace = "gameplay/sms"
