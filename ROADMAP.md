@@ -2,10 +2,12 @@
 
 [Architecture](PLAN.md) · [Replay and collection guide](suites/gameplay/README.md)
 
-**Reference pilots reproduced; candidate synthetic.** Implement one core and
-one export. Use only public hardware/API documentation, original probes and
-black-box observations of the pinned Genesis Plus GX. No upstream source,
-disassembly, game-specific output patches or recorded-state shortcuts.
+**Port Genesis Plus GX into Rust. This is not a clean-room project.** Read the
+[pinned upstream source](suites/gameplay/README.md) for device behavior,
+timing and quirks. Follow [the port policy](AGENTS.md) for provenance and
+licensing. Build the candidate now; use existing frozen inputs to find the
+first divergence and probe specific uncertainties. No game-specific output
+patches or recorded-state shortcuts.
 
 ## Scope
 

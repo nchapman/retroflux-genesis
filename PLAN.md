@@ -1,5 +1,9 @@
 # One Sega core, two machine families
 
+**This is a source-informed port of Genesis Plus GX, not a clean-room rewrite.**
+Read the pinned source alongside implementation. Use the reference binary to
+verify the Rust machine. See [port policy](AGENTS.md).
+
 Build one deterministic Rust core and one libretro export for Master System,
 Game Gear and Genesis. **Share devices where the hardware agrees, not an
 entire motherboard because two systems contain a Z80.** The [roadmap](ROADMAP.md)
