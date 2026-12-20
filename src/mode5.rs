@@ -1,0 +1,558 @@
+/***************************************************************************************
+ *  Genesis Plus
+ *  VDP (vdp_ctrl.c, vdp_render.c, system.c, hvc.h)
+ *  Copyright (C) 1998, 1999, 2000, 2001, 2002, 2003  Charles Mac Donald
+ *  Copyright (C) 2007-2013  Eke-Eke (Genesis Plus GX)
+ *  Copyright (C) 2007-2025  Eke-Eke (Genesis Plus GX)
+ *  Copyright (C) 2022  AlexKiri (enhanced vscroll mode rendering function)
+ *
+ *  Copyright (C) 1998-2003  Charles Mac Donald (original code)
+ *  Copyright (C) 2007-2026  Eke-Eke (Genesis Plus GX)
+ *
+ *  Redistribution and use of this code or any derivative works are permitted
+ *  provided that the following conditions are met:
+ *
+ *   - Redistributions may not be sold, nor may they be used in a commercial
+ *     product or activity.
+ *
+ *   - Redistributions that are modified from the original source must include the
+ *     complete source code, including the source code for all components used by a
+ *     binary built from the modified sources. However, as a special exception, the
+ *     source code distributed need not include anything that is normally distributed
+ *     (in either source or binary form) with the major components (compiler, kernel,
+ *     and so on) of the operating system on which the executable runs, unless that
+ *     component itself accompanies the executable.
+ *
+ *   - Redistributions must reproduce the above copyright notice, this list of
+ *     conditions and the following disclaimer in the documentation and/or other
+ *     materials provided with the distribution.
+ *
+ *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ *  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ *  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ *  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ *  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ *  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ *  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ *  POSSIBILITY OF SUCH DAMAGE.
+ *
+ ****************************************************************************************/
+
+// NTSC Genesis, no BIOS. Port of Genesis Plus GX 51348f65738b0c75f4b8b4488fbc67645e3769af.
+// The notice above also covers the submodules.
+mod dma;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
+
+const LINE: u64 = 3420;
+const FRAME: u64 = 262 * LINE;
+const H32: &[u64] = &[
+    230, 510, 810, 970, 1130, 1450, 1610, 1770, 2090, 2250, 2410, 2730, 2890, 3050, 3350, 3370,
+];
+const H40: &[u64] = &[
+    352, 820, 948, 1076, 1332, 1460, 1588, 1844, 1972, 2100, 2356, 2484, 2612, 2868, 2996, 3124,
+    3364, 3380,
+];
+
+// Heap allocation on both reset and restore: never materialize a frame on the stack.
+struct Words<const N: usize>(Box<[u16]>);
+impl<const N: usize> Default for Words<N> {
+    fn default() -> Self {
+        Self(vec![0; N].into_boxed_slice())
+    }
+}
+impl<const N: usize> State for Words<N> {
+    const SIZE: usize = 2 * N;
+    fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
+        for word in &self.0 {
+            w.write(word)?;
+        }
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let mut words = Self::default();
+        for word in &mut words.0 {
+            *word = r.read()?;
+        }
+        Ok(words)
+    }
+}
+
+// Keep reset values and the fixed snapshot layout together.
+macro_rules! device {
+    ($($field:ident: $ty:ty = $init:expr,)+) => {
+        pub(crate) struct Vdp { $($field: $ty,)+ }
+        impl Default for Vdp {
+            fn default() -> Self { Self { $($field: $init,)+ } }
+        }
+        impl State for Vdp {
+            const SIZE: usize = 0 $(+ <$ty>::SIZE)+;
+            fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
+                $(w.write(&self.$field)?;)+
+                Ok(())
+            }
+            fn decode(r: &mut Reader<'_>) -> Result<Self> {
+                let vdp = Self { $($field: r.read()?,)+ };
+                if !vdp.valid() {
+                    return Err(Error::new(r.position(), Kind::Invariant("invalid Mode 5 state")));
+                }
+                Ok(vdp)
+            }
+        }
+    };
+}
+
+device! {
+    reg: [u8; 32] = { let mut reg = [0; 32]; reg[10] = 255; reg },
+    vram: Words<32768> = Words::default(),
+    sat: [u16; 512] = [0; 512],
+    cram: [u16; 64] = [0; 64],
+    vsram: [u16; 64] = [0; 64],
+    addr: u16 = 0,
+    latch: u16 = 0,
+    code: u8 = 0,
+    pending: bool = false,
+    fifo: [u16; 4] = [0; 4],
+    slot: u8 = 0,
+    drained: [u64; 4] = [0; 4],
+    stalls: u64 = 0,
+    dma_bank: u8 = 0,
+    dma_source: u16 = 0,
+    held_control: u16 = 0,
+    held: bool = false,
+    dma_left: u32 = 0,
+    dma_end: u64 = 0,
+    fill_pending: bool = false,
+    dma_input: Words<65536> = Words::default(),
+    supplied: u32 = 0,
+    consumed: u32 = 0,
+    now: u64 = 0,
+    rows: u16 = 192,
+    cols: u16 = 256,
+    output_rows: u16 = 192,
+    output_cols: u16 = 256,
+    interlace: u8 = 0,
+    odd: bool = false,
+    frozen: u16 = 0,
+    h_counter: u8 = 255,
+    hint: bool = false,
+    vint: bool = false,
+    flags: u16 = 0,
+    sprites: [[[u16; 4]; 20]; 2] = [[[0; 4]; 20]; 2],
+    sprite_count: [u8; 2] = [0; 2],
+    pixel_limit: bool = false,
+    indices: [u8; 320] = [0; 320],
+    image: Words<{ 320 * 240 }> = Words::default(),
+}
+
+impl Vdp {
+    fn valid(&self) -> bool {
+        matches!(self.rows, 192 | 224 | 240)
+            && matches!(self.output_rows, 192 | 224 | 240)
+            && matches!(self.cols, 256 | 320)
+            && matches!(self.output_cols, 256 | 320)
+            && self.slot < 4
+            && self.code < 64
+            && self.latch & 0x3fff == 0
+            && matches!(self.interlace, 0 | 2 | 4 | 6)
+            && self.flags & !0x60 == 0
+            && self.stalls <= FRAME * 32
+            && self.sprite_count.iter().all(|&n| n <= 20)
+            && self.consumed <= self.supplied
+            && self.dma_left <= 65536
+            && self.consumed <= 65536 - self.dma_left
+            && self.supplied <= self.dma_left + self.consumed
+            && self.now <= u64::MAX - FRAME * 64
+            && self.drained.iter().all(|&t| t <= self.now + LINE * 2)
+    }
+    pub(crate) fn time(&self) -> u64 {
+        self.now
+    }
+    pub(crate) fn width(&self) -> usize {
+        self.output_cols.into()
+    }
+    pub(crate) fn height(&self) -> usize {
+        self.output_rows.into()
+    }
+    pub(crate) fn pixels(&self) -> &[u16] {
+        &self.image.0[..self.width() * self.height()]
+    }
+    #[cfg(test)]
+    pub(crate) fn stall(&mut self) -> u64 {
+        self.stall_after(self.now)
+    }
+    // GX sets m68k.cycles again on each following DMA batch. Only the first
+    // batch can incur the trailing cycles of the triggering instruction.
+    pub(crate) fn stall_after(&mut self, instruction_end: u64) -> u64 {
+        let wait = std::mem::take(&mut self.stalls);
+        if self.dma_left != 0 && self.dma_bank & 128 == 0 {
+            wait.saturating_sub(instruction_end.saturating_sub(self.now))
+        } else {
+            wait
+        }
+    }
+    fn wide(&self) -> bool {
+        self.reg[12] & 1 != 0
+    }
+    fn enabled(&self) -> bool {
+        self.reg[1] & 0x40 != 0
+    }
+    fn mode5(&self) -> bool {
+        self.reg[1] & 4 != 0
+    }
+    fn next_height(&self) -> u16 {
+        match self.reg[1] & 12 {
+            4 => 224,
+            12 => 240,
+            _ => 192,
+        }
+    }
+    fn line(&self) -> u16 {
+        ((self.now % FRAME / LINE) as u16 + self.rows) % 262
+    }
+    fn blank(&self) -> bool {
+        (self.rows..261).contains(&self.line())
+    }
+    fn early(&self) -> bool {
+        self.line() < self.rows && self.now % LINE <= 860
+    }
+
+    pub(crate) fn advance(&mut self, at: u64) {
+        while self.now < at {
+            let phase = self.now % FRAME;
+            let vint = if self.wide() { 788 } else { 770 };
+            // On reset GX already has v_counter == viewport.h; no first VINT.
+            if self.now >= FRAME && phase < vint && at - self.now >= vint - phase {
+                self.vint = true;
+            }
+            let left = LINE - self.now % LINE;
+            if at - self.now < left {
+                self.now = at;
+                break;
+            }
+            self.now += left;
+            self.start_line();
+        }
+    }
+
+    fn start_line(&mut self) {
+        if self.now.is_multiple_of(FRAME) {
+            // Expose the completed frame, not next frame's pending geometry.
+            self.output_cols = self.cols;
+            self.output_rows = self.rows;
+            self.cols = if self.wide() { 320 } else { 256 };
+            self.rows = self.next_height();
+            let mode = self.reg[12] & 6;
+            self.odd = mode & 2 != 0 && self.interlace & 2 != 0 && !self.odd;
+            self.interlace = mode;
+            self.drained = [0; 4];
+            self.dma_end = 0;
+            self.hint |= self.h_counter == 0;
+        }
+        let y = self.line();
+        if y > self.rows && y < 261 {
+            return;
+        }
+        self.dma_batch(false);
+        if y == 261 {
+            self.h_counter = self.reg[10];
+            if self.enabled() {
+                self.parse_sprites(0);
+            }
+        } else if y < self.rows {
+            self.render(y, self.cols);
+            if self.h_counter == 0 {
+                self.h_counter = self.reg[10];
+                self.hint = true;
+            } else {
+                self.h_counter -= 1;
+            }
+        }
+    }
+
+    pub(crate) fn irq(&self) -> u8 {
+        if self.vint && self.reg[1] & 32 != 0 {
+            6
+        } else if self.hint && self.reg[0] & 16 != 0 {
+            4
+        } else {
+            0
+        }
+    }
+    pub(crate) fn acknowledge(&mut self, level: u8) {
+        match level {
+            6 => self.vint = false,
+            4 => self.hint = false,
+            _ => {}
+        }
+    }
+    pub(crate) fn read_status(&mut self) -> u16 {
+        self.read_status_after(0)
+    }
+    // GX samples status at dispatch plus the opcode's base cost, without
+    // advancing the scanline or actually delivering a pending interrupt.
+    pub(crate) fn read_status_after(&mut self, cycles: u64) -> u16 {
+        let sample = self.now + cycles;
+        let phase = self.now % LINE + cycles;
+        self.pending = false;
+        let mut result = std::mem::take(&mut self.flags);
+        if self.fill_pending
+            || (self.dma_bank & 128 != 0 && self.dma_left != 0)
+            || self.dma_end > sample
+        {
+            result |= 2;
+        }
+        let hblank = if self.wide() { 228..872 } else { 280..860 };
+        if hblank.contains(&phase) {
+            result |= 4;
+        }
+        if self.blank() || !self.enabled() {
+            result |= 8;
+        }
+        if self.odd {
+            result |= 16;
+        }
+        let vint = if self.wide() { 788 } else { 770 };
+        if self.vint || (self.now % FRAME < vint && self.now % FRAME + cycles >= vint) {
+            result |= 128;
+        }
+        if self.drained[(self.slot as usize + 3) & 3] <= sample {
+            result |= 512;
+        } else if self.drained[self.slot as usize] > sample {
+            result |= 256;
+        }
+        result
+    }
+
+    pub(crate) fn hv(&self) -> u16 {
+        if self.mode5() && self.reg[0] & 2 != 0 {
+            return self.frozen;
+        }
+        self.live_hv()
+    }
+    fn live_hv(&self) -> u16 {
+        let mut v = self.line();
+        let max = match self.next_height() {
+            224 => 0xea,
+            240 => 0x106,
+            _ => 0xda,
+        };
+        if v > max {
+            v = v.wrapping_sub(262);
+        }
+        if self.interlace & 2 != 0 {
+            v <<= u16::from(self.interlace == 6);
+            v = (v & !1) | ((v >> 8) & 1);
+        }
+        let tick = (self.now % LINE) as u16;
+        let h = if !self.mode5() {
+            self.frozen & 255
+        } else if self.wide() {
+            // H40 switches dot clocks during sync; these are the edges in hvc.h.
+            const SYNC: [u16; 20] = [
+                288, 304, 321, 341, 361, 381, 399, 419, 439, 459, 478, 497, 517, 537, 557, 575,
+                595, 615, 635, 652,
+            ];
+            match tick {
+                0..280 => 0xa5 + tick / 16,
+                280..652 => 0xe4 + SYNC.partition_point(|&t| t <= tick) as u16,
+                _ => (0xf8 + (tick - 652) / 16) & 255,
+            }
+        } else if tick < 300 {
+            0x85 + tick / 20
+        } else {
+            (0xe9 + (tick - 300) / 20) & 255
+        };
+        (v << 8) | h
+    }
+
+    pub(crate) fn write_control(&mut self, value: u16) {
+        if !self.pending && self.dma_left != 0 && self.dma_bank & 128 == 0 {
+            self.held_control = value;
+            self.held = true;
+            return;
+        }
+        if self.pending {
+            self.pending = false;
+            self.latch = value << 14;
+            self.addr = self.latch | (self.addr & 0x3fff);
+            self.code = (self.code & 3) | ((value >> 2) as u8 & 0x3c);
+            if self.code & 32 != 0 && self.reg[1] & 16 != 0 {
+                self.begin_dma();
+            }
+        } else {
+            self.addr = self.latch | (value & 0x3fff);
+            self.code = (self.code & 0x3c) | (value >> 14) as u8;
+            if value >> 14 == 2 {
+                self.register((value >> 8) as usize & 31, value as u8);
+            } else {
+                self.pending = self.mode5();
+            }
+        }
+    }
+
+    fn register(&mut self, r: usize, value: u8) {
+        if r > 10 && !self.mode5() {
+            return;
+        }
+        let changed = self.reg[r] ^ value;
+        self.reg[r] = value;
+        let y = self.line();
+        match r {
+            0 if changed & 2 != 0 && self.mode5() => self.frozen = self.live_hv(),
+            1 => {
+                if changed & 4 != 0 {
+                    let mode5 = self.mode5();
+                    for chunk in self.vram.0[..8192].as_chunks_mut::<512>().0 {
+                        let mut old = [0; 512];
+                        old.copy_from_slice(chunk);
+                        for (i, &word) in old.iter().enumerate() {
+                            let index = if mode5 {
+                                ((i << 1) & 511) | (i >> 8)
+                            } else {
+                                (i >> 1) | ((i & 1) << 8)
+                            };
+                            chunk[index] = word;
+                        }
+                    }
+                    self.frozen = self.live_hv();
+                }
+                if changed & 64 != 0 && y < self.rows {
+                    self.display_change(y);
+                }
+            }
+            2..=4 if self.early() && self.enabled() => self.render(y, self.cols),
+            5 if self.early() && self.enabled() => self.parse_sprites(y + 1),
+            7 if self.early() => self.remap(y),
+            12 if changed & 1 != 0 && (y >= self.rows || y <= 2) => {
+                self.cols = if self.wide() { 320 } else { 256 };
+                if y <= 2 {
+                    for row in 0..=y {
+                        self.render(row, self.cols);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn read_data(&mut self) -> u16 {
+        self.pending = false;
+        let address = self.addr as usize;
+        if !self.mode5() {
+            self.addr = self.addr.wrapping_add(self.reg[15] as u16 + 1);
+            return self.vram.0[(address >> 1) & 8191];
+        }
+        let open = self.fifo[self.slot as usize];
+        let index = (address >> 1) & 63;
+        self.increment();
+        match self.code & 31 {
+            0 => self.vram.0[address >> 1],
+            4 => (self.vsram[if index < 40 { index } else { 0 }] & 0x7ff) | (open & !0x7ff),
+            8 => self.cram[index] | (open & !0xeee),
+            12 => u16::from(self.byte(address ^ 1)) | (open & 0xff00),
+            _ => 0,
+        }
+    }
+    fn increment(&mut self) {
+        self.addr = self.addr.wrapping_add(self.reg[15] as u16);
+    }
+    fn byte(&self, address: usize) -> u8 {
+        self.vram.0[(address & 65535) >> 1].to_be_bytes()[address & 1]
+    }
+    fn sat_base(&self) -> usize {
+        ((self.reg[5] as usize) << 8) & if self.wide() { 0x7e00 } else { 0x7f00 }
+    }
+    fn sat_index(&self, index: usize) -> Option<usize> {
+        let offset = index.wrapping_sub(self.sat_base());
+        let size = if self.wide() { 512 } else { 256 };
+        (offset < size).then_some(offset)
+    }
+    fn store_vram(&mut self, index: usize, value: u16) {
+        self.vram.0[index] = value;
+        if let Some(offset) = self.sat_index(index) {
+            self.sat[offset] = value;
+        }
+    }
+    fn queue(&mut self) {
+        if self.blank() || !self.enabled() {
+            return;
+        }
+        let i = self.slot as usize;
+        let ready = self.drained[i];
+        // A long write can stall on both halves. GX rounds the release
+        // relative to the frame, and the second half sees the first wait.
+        let at = self.now + self.stalls;
+        if at < ready {
+            let frame_start = self.now - self.now % FRAME;
+            let release = (ready - frame_start).div_ceil(7) * 7;
+            self.stalls = release - self.now % FRAME;
+        }
+        let start = at.max(self.drained[(i + 3) & 3]);
+        let slots = if self.wide() { H40 } else { H32 };
+        let n = slots.partition_point(|&s| s <= start % LINE) + usize::from(self.code & 6 == 0);
+        self.drained[i] = (start / LINE + (n / slots.len()) as u64) * LINE + slots[n % slots.len()];
+    }
+    pub(crate) fn write_data(&mut self, value: u16) {
+        self.pending = false;
+        self.queue();
+        if !self.mode5() {
+            if self.code & 2 != 0 {
+                self.cram[self.addr as usize & 31] =
+                    ((value & 0xe00) | ((value & 0x38) << 2) | ((value & 7) << 1)) & 0xeee;
+            } else {
+                self.vram.0[(self.addr as usize >> 1) & 8191] = if self.addr & 1 != 0 {
+                    value.swap_bytes()
+                } else {
+                    value
+                };
+            }
+            self.addr = self.addr.wrapping_add(self.reg[15] as u16 + 1);
+            return;
+        }
+        self.bus_write(value, self.stalls);
+        if self.fill_pending {
+            self.start_fill();
+        }
+    }
+    fn bus_write(&mut self, value: u16, delay: u64) {
+        // The 68K clock already includes FIFO waits or the full DMA batch
+        // when GX decides whether to redraw the line during HBlank.
+        let redraw = self.line() < self.rows && self.now % LINE + delay <= 860;
+        self.fifo[self.slot as usize] = value;
+        self.slot = (self.slot + 1) & 3;
+        let i = self.addr as usize >> 1;
+        match self.code & 15 {
+            1 => self.store_vram(
+                i,
+                if self.addr & 1 != 0 {
+                    value.swap_bytes()
+                } else {
+                    value
+                },
+            ),
+            3 => {
+                if self.cram[i & 63] != value & 0xeee {
+                    self.cram[i & 63] = value & 0xeee;
+                    if redraw && (self.enabled() || i & 63 == self.reg[7] as usize & 63) {
+                        self.remap(self.line());
+                    }
+                }
+            }
+            5 => {
+                self.vsram[i & 63] = value;
+                if self.reg[11] & 4 != 0 && redraw && self.enabled() {
+                    self.render(self.line(), self.cols);
+                }
+            }
+            _ => {}
+        }
+        self.increment();
+    }
+}

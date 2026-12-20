@@ -1,0 +1,328 @@
+//! MC68000, ported from Genesis Plus GX core/m68k (Musashi 3.32,
+//! Karl Stenerud, modified by Eke-Eke), 51348f65738b0c75f4b8b4488fbc67645e3769af.
+//! Rust decoder and per-instance state; see m68k/NOTICE for license terms.
+//! Like GX, timestamp data accesses at instruction dispatch (after refresh),
+//! not at separate microcycles. The clock never resets at a frame boundary.
+
+mod alu;
+mod control;
+mod decode;
+mod ea;
+#[cfg(test)]
+mod tests;
+mod timing;
+
+use ea::{Ea, Size, Size::*};
+use retroflux_state::{Reader, State, Writer};
+
+#[used]
+static MUSASHI_NOTICE: &[u8; include_bytes!("m68k/NOTICE").len()] = include_bytes!("m68k/NOTICE");
+
+pub(crate) trait Bus {
+    fn instruction(&mut self, _at: u64, _duration: u64) {}
+    fn read8(&mut self, at: u64, addr: u32) -> u8;
+    fn read16(&mut self, at: u64, addr: u32) -> u16;
+    fn write8(&mut self, at: u64, addr: u32, value: u8);
+    fn write16(&mut self, at: u64, addr: u32, value: u16);
+    fn irq(&self) -> u8;
+    fn acknowledge(&mut self, level: u8);
+}
+
+const CLOCK: u64 = 7;
+const REFRESH: u64 = 128 * CLOCK;
+const ADDRESS: u32 = 0xff_ffff;
+const SP: usize = 15;
+const S: u16 = 0x2000;
+const X: u16 = 16;
+const N: u16 = 8;
+const Z: u16 = 4;
+const V: u16 = 2;
+const C: u16 = 1;
+const CCR: u16 = X | N | Z | V | C;
+
+pub(crate) struct M68k {
+    pub(crate) ticks: u64,
+    refresh: u64,
+    // D0..D7, A0..A7. A7 always holds the active stack pointer.
+    r: [u32; 16],
+    other_sp: u32,
+    pc: u32,
+    sr: u16,
+    pref_addr: u32,
+    pref_word: u16,
+    stopped: bool,
+    halted: bool,
+    address_frame: bool,
+    non_instruction: bool,
+    delayed_irq: u8,
+}
+
+impl Default for M68k {
+    fn default() -> Self {
+        Self {
+            ticks: 0,
+            refresh: REFRESH,
+            r: [0; 16],
+            other_sp: 0,
+            pc: 0,
+            // GX initializes its inverted zero flag to zero.
+            sr: Z,
+            pref_addr: u32::MAX,
+            pref_word: 0,
+            stopped: false,
+            halted: false,
+            address_frame: false,
+            non_instruction: false,
+            delayed_irq: 0,
+        }
+    }
+}
+
+impl State for M68k {
+    const SIZE: usize = 2 * u64::SIZE + 19 * u32::SIZE + 2 * u16::SIZE + 4 * bool::SIZE + u8::SIZE;
+    fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
+        w.write(&self.ticks)?;
+        w.write(&self.refresh)?;
+        w.write(&self.r)?;
+        w.write(&self.other_sp)?;
+        w.write(&self.pc)?;
+        w.write(&self.sr)?;
+        w.write(&self.pref_addr)?;
+        w.write(&self.pref_word)?;
+        w.write(&self.stopped)?;
+        w.write(&self.halted)?;
+        w.write(&self.address_frame)?;
+        w.write(&self.non_instruction)?;
+        w.write(&self.delayed_irq)
+    }
+
+    fn decode(r: &mut Reader<'_>) -> retroflux_state::Result<Self> {
+        let cpu = Self {
+            ticks: r.read()?,
+            refresh: r.read()?,
+            r: r.read()?,
+            other_sp: r.read()?,
+            pc: r.read()?,
+            sr: r.read()?,
+            pref_addr: r.read()?,
+            pref_word: r.read()?,
+            stopped: r.read()?,
+            halted: r.read()?,
+            address_frame: r.read()?,
+            non_instruction: r.read()?,
+            delayed_irq: r.read()?,
+        };
+        if cpu.sr & !0xa71f != 0
+            || cpu.delayed_irq > 7
+            || cpu.refresh > cpu.ticks.saturating_add(REFRESH)
+        {
+            return Err(retroflux_state::Error::new(
+                r.position(),
+                retroflux_state::Kind::Invariant("invalid MC68000 state"),
+            ));
+        }
+        Ok(cpu)
+    }
+}
+
+#[derive(Debug)]
+enum Fault {
+    Address(u32, bool), // address, read rather than write
+    Exception(u8),
+}
+type Exec<T = ()> = Result<T, Fault>;
+
+impl M68k {
+    pub(crate) fn reset(&mut self, bus: &mut impl Bus) {
+        self.stopped = false;
+        self.delayed_irq = 0;
+        self.halted = false;
+        self.address_frame = false;
+        self.non_instruction = false;
+        self.set_sr((self.sr & CCR) | 0x2700);
+        self.pref_addr = u32::MAX;
+        self.pc = 0;
+        self.r[SP] = self.immediate(bus, Long);
+        self.pc = self.immediate(bus, Long);
+        self.ticks += 40 * CLOCK;
+        self.refresh = self.ticks / REFRESH * REFRESH + REFRESH;
+    }
+
+    pub(crate) fn step(&mut self, bus: &mut impl Bus) {
+        let level = bus.irq() & 7;
+        let delayed = std::mem::take(&mut self.delayed_irq);
+        if !self.halted && level != delayed && self.accepts(level) {
+            if self.interrupt(bus, level).is_err() {
+                self.halted = true;
+                self.ticks += 4 * CLOCK;
+            }
+            return;
+        }
+        if self.stopped || self.halted {
+            self.ticks += 4 * CLOCK;
+            return;
+        }
+        let op = self.fetch(bus);
+        if self.ticks >= self.refresh {
+            self.refresh = self.ticks + REFRESH;
+            self.ticks += 2 * CLOCK;
+        }
+        let Some(base) = timing::cycles(op) else {
+            self.handle_fault(bus, op, Fault::Exception(4), 0);
+            return;
+        };
+        bus.instruction(self.ticks, u64::from(base) * CLOCK);
+        match self.execute(bus, op) {
+            Ok(()) => {
+                // GX delays an IRQ newly enabled by a VDP MOVE for one
+                // instruction, except for a long transfer (two writes).
+                if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 {
+                    let new_level = bus.irq() & 7;
+                    if new_level > level {
+                        self.delayed_irq = new_level;
+                    }
+                }
+                // Branch handlers can subtract two cycles before charging the base.
+                self.ticks = self.ticks.wrapping_add(u64::from(base) * CLOCK);
+            }
+            Err(fault) => self.handle_fault(bus, op, fault, base),
+        }
+    }
+
+    // Long-running instructions can span a bus refresh without stalling.
+    fn variable_cycles(&mut self, cycles: u32) {
+        self.ticks += u64::from(cycles) * CLOCK;
+        if self.ticks >= self.refresh {
+            self.refresh += REFRESH;
+        }
+    }
+
+    fn set_sr(&mut self, value: u16) {
+        if (self.sr ^ value) & S != 0 {
+            std::mem::swap(&mut self.r[SP], &mut self.other_sp);
+        }
+        self.sr = value & 0xa71f;
+    }
+
+    fn accepts(&self, level: u8) -> bool {
+        u16::from(level) > ((self.sr >> 8) & 7)
+    }
+
+    // SR writes (including STOP and RTE) check pending interrupts before
+    // the dispatcher adds the instruction's base cost.
+    fn load_sr(&mut self, bus: &mut impl Bus, sr: u16) -> Exec {
+        self.set_sr(sr);
+        let level = bus.irq() & 7;
+        if self.accepts(level) {
+            self.interrupt(bus, level)?;
+        }
+        Ok(())
+    }
+
+    fn supervisor(&self) -> Exec {
+        if self.sr & S != 0 {
+            Ok(())
+        } else {
+            Err(Fault::Exception(8))
+        }
+    }
+
+    fn flag(&mut self, mask: u16, on: bool) {
+        if on {
+            self.sr |= mask;
+        } else {
+            self.sr &= !mask;
+        }
+    }
+
+    fn condition(&self, cc: u16) -> bool {
+        let negative = self.sr & N != 0;
+        let overflow = self.sr & V != 0;
+        let yes = match (cc >> 1) & 7 {
+            0 => true,
+            1 => self.sr & (C | Z) == 0,
+            2 => self.sr & C == 0,
+            3 => self.sr & Z == 0,
+            4 => !overflow,
+            5 => !negative,
+            6 => negative == overflow,
+            _ => negative == overflow && self.sr & Z == 0,
+        };
+        yes ^ (cc & 1 != 0)
+    }
+
+    fn interrupt(&mut self, bus: &mut impl Bus, level: u8) -> Exec {
+        self.stopped = false;
+        self.non_instruction = true;
+        let sr = self.sr;
+        self.set_sr(S | (sr & CCR) | (u16::from(level) << 8));
+        bus.acknowledge(level);
+        let mut target = self.read(bus, (24 + u32::from(level)) * 4, Long)?;
+        if target == 0 {
+            target = self.read(bus, 15 * 4, Long)?;
+        }
+        self.push(bus, Long, self.pc)?;
+        self.push(bus, Word, sr.into())?;
+        self.pc = target;
+        // Autovector acknowledge waits for the next E-clock edge.
+        // GX indexes the wait table after subtracting each completed raster.
+        let phase = self.ticks % (3420 * 262) / CLOCK % 10;
+        self.ticks += (50 + (10 - phase) % 10) * CLOCK;
+        Ok(())
+    }
+
+    fn handle_fault(&mut self, bus: &mut impl Bus, op: u16, fault: Fault, base: u8) {
+        let mut result = Err(fault);
+        if let Err(Fault::Exception(vector)) = result {
+            let restart = matches!(vector, 4 | 8 | 10 | 11);
+            if matches!(vector, 4 | 8) {
+                self.non_instruction = true;
+            }
+            let pc = if restart {
+                self.pc.wrapping_sub(2)
+            } else {
+                self.pc
+            };
+            result = self.frame(bus, pc).and_then(|()| self.vector(bus, vector));
+            if result.is_ok() {
+                let cycles = match vector {
+                    5 | 6 => 38 + base,
+                    4 | 8 | 10 | 11 => 34,
+                    _ => 34 + base,
+                };
+                self.ticks += u64::from(cycles) * CLOCK;
+            }
+        }
+        if let Err(Fault::Address(address, read)) = result {
+            if self.address_frame || self.address_error(bus, op, address, read).is_err() {
+                self.halted = true;
+            }
+            // GX's address trap aborts dispatch before the base charge.
+            self.ticks += u64::from(50 - base) * CLOCK;
+        }
+    }
+
+    fn frame(&mut self, bus: &mut impl Bus, pc: u32) -> Exec {
+        let sr = self.sr;
+        self.set_sr((sr & !0x8000) | S);
+        self.push(bus, Long, pc)?;
+        self.push(bus, Word, sr.into())
+    }
+
+    fn vector(&mut self, bus: &mut impl Bus, vector: u8) -> Exec {
+        self.pc = self.read(bus, 4 * u32::from(vector), Long)?;
+        Ok(())
+    }
+
+    fn address_error(&mut self, bus: &mut impl Bus, op: u16, address: u32, read: bool) -> Exec {
+        self.address_frame = true;
+        let status = (u32::from(read) << 4)
+            | (u32::from(self.non_instruction) << 3)
+            | if self.sr & S != 0 { 5 } else { 1 };
+        self.frame(bus, self.pc)?;
+        self.push(bus, Word, op.into())?;
+        self.push(bus, Long, address)?;
+        self.push(bus, Word, status)?;
+        self.vector(bus, 3)
+    }
+}

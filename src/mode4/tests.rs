@@ -1,0 +1,210 @@
+use super::*;
+use retroflux_state::{State, decode, encode};
+
+const ACTIVE: u64 = LINE * 70;
+const FRAME: u64 = LINE * 262;
+
+fn command(v: &mut Vdp, word: u16) {
+    for byte in word.to_le_bytes() {
+        v.write_control(byte);
+    }
+}
+
+fn write(v: &mut Vdp, address: u16, bytes: &[u8]) {
+    command(v, address);
+    for &byte in bytes {
+        v.write_data(byte);
+    }
+}
+
+#[test]
+fn buffered_read_wrap_and_interrupted_command() {
+    let mut v = Vdp::new(false);
+    write(&mut v, 0x7fff, &[0xba, 0xdc]);
+    assert_eq!(v.read_data(), 0xdc);
+    command(&mut v, 0x3fff);
+    assert_eq!(v.read_data(), 0xba);
+    assert_eq!(v.read_data(), 0xdc);
+    v.write_control(3);
+    v.read_status();
+    command(&mut v, 0x3fff);
+    assert_eq!(v.read_data(), 0xba);
+}
+
+#[test]
+fn counters_and_interrupt_edges() {
+    let mut v = Vdp::new(false);
+    assert_eq!(v.v_counter(), 192);
+    assert_eq!(v.h_counter(), 0xf4);
+    v.advance(230);
+    assert_eq!(v.h_counter(), 0);
+    v.advance(LINE - 1);
+    assert_eq!(v.read_status(), 0x1f);
+    v.advance(LINE);
+    assert!(!v.irq());
+    command(&mut v, 0x8120);
+    assert!(v.irq());
+    assert_eq!(v.read_status(), 0x9f);
+    assert!(!v.irq());
+    v.advance(26 * LINE);
+    assert_eq!(v.v_counter(), 0xda);
+    v.advance(27 * LINE);
+    assert_eq!(v.v_counter(), 0xd5);
+    write(&mut v, 0x7f00, &[208]); // end the sprite list before line 1
+    command(&mut v, 0x8a01);
+    v.advance(ACTIVE + LINE);
+    assert_eq!(v.v_counter(), 1);
+    assert!(!v.irq());
+    v.advance(ACTIVE + LINE + 1);
+    assert!(v.irq());
+    assert_eq!(v.read_status(), 0x1f);
+    v.advance(ACTIVE + 2 * LINE + 1);
+    assert!(!v.irq());
+    v.advance(ACTIVE + 3 * LINE + 1);
+    assert!(v.irq());
+}
+
+#[test]
+fn gg_palette_pair_and_center_crop() {
+    let mut v = Vdp::new(true);
+    command(&mut v, 0x8004);
+    command(&mut v, 0x8140);
+    write(&mut v, 0xc002, &[0x0f]);
+    write(&mut v, 0x78cc, &[1, 0]); // name table column 6, row 3
+    write(&mut v, 0x4020, &[0x80]);
+    v.advance(ACTIVE + 23 * LINE);
+    write(&mut v, 0xc003, &[0x0f]);
+    v.advance(FRAME);
+    assert_eq!(v.pixels().len(), 160 * 144);
+    assert_eq!(v.pixels()[0], 0xf81f);
+    assert!(v.pixels()[1..].iter().all(|&pixel| pixel == 0));
+}
+
+#[test]
+fn sms_priority_collision_and_overflow() {
+    let mut v = Vdp::new(false);
+    command(&mut v, 0x8004);
+    command(&mut v, 0x8140);
+    write(&mut v, 0xc001, &[3]);
+    write(&mut v, 0xc011, &[12]);
+    write(&mut v, 0x7800, &[1, 0x12]); // priority, horizontal flip
+    write(&mut v, 0x4024, &[1]);
+    write(&mut v, 0x6000, &[0xff]);
+    write(&mut v, 0x7f00, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 208]);
+    v.advance(ACTIVE + LINE);
+    assert_eq!(&v.pixels()[256..259], &[0xf800, 0x07e0, 0x07e0]);
+    assert_eq!(v.read_status() & 0x60, 0x40);
+    v.advance(ACTIVE + LINE + 335);
+    assert_eq!(v.read_status() & 0x60, 0x20);
+    assert_eq!(v.read_status(), 0x1f);
+}
+
+#[test]
+fn state_restores_partial_frame_and_command() {
+    let mut v = Vdp::new(false);
+    write(&mut v, 0xc010, &[0x30, 3]);
+    v.advance(ACTIVE + LINE + 900);
+    v.write_control(1);
+    let mut bytes = vec![0; Vdp::SIZE];
+    encode(&v, &mut bytes).unwrap();
+    let mut restored: Vdp = decode(&bytes).unwrap();
+    for v in [&mut v, &mut restored] {
+        v.write_control(0x87);
+        v.advance(FRAME);
+        assert_eq!(v.pixels().len(), 256 * 192);
+        assert_eq!(v.pixels()[511], 0x001f);
+        assert_eq!(v.pixels()[512], 0xf800);
+    }
+    assert_eq!(v.pixels(), restored.pixels());
+    bytes[9] = 0;
+    assert!(decode::<Vdp>(&bytes).is_err());
+}
+
+#[test]
+fn last_cpu_cycle_misses_scroll_latch_and_vertical_scroll_waits_for_next_frame() {
+    let mut v = Vdp::new(false);
+    command(&mut v, 0x8004);
+    command(&mut v, 0x8140);
+    write(&mut v, 0xc001, &[0x3f]);
+    write(&mut v, 0x7800, &[1, 0]);
+    write(&mut v, 0x4020, &[0x80, 0, 0, 0, 0x80, 0, 0, 0, 0x80]);
+    v.advance(ACTIVE - 15);
+    command(&mut v, 0x8801);
+    v.advance(ACTIVE);
+    command(&mut v, 0x8908);
+    v.advance(FRAME);
+    assert_eq!(&v.pixels()[..2], &[0xffff, 0]);
+    assert_eq!(&v.pixels()[256..258], &[0, 0xffff]);
+    v.advance(FRAME * 2);
+    assert_eq!(&v.pixels()[256..258], &[0, 0]);
+}
+
+#[test]
+fn extended_height_is_applied_at_frame_boundary() {
+    let mut v = Vdp::new(false);
+    command(&mut v, 0x8110);
+    assert_eq!(v.v_counter(), 192);
+    v.advance(FRAME);
+    assert_eq!(v.v_counter(), 224);
+    v.advance(FRAME + 11 * LINE);
+    assert_eq!(v.v_counter(), 0xe5);
+    v.advance(FRAME + 38 * LINE);
+    assert_eq!(v.v_counter(), 0);
+    command(&mut v, 0x8108);
+    v.advance(FRAME * 2);
+    assert_eq!(v.v_counter(), 240);
+    v.advance(FRAME * 2 + 22 * LINE);
+    assert_eq!(v.v_counter(), 0);
+}
+
+#[test]
+fn vram_transfer_crossing_line_zero_draws_before_vertical_scroll_latch() {
+    let mut v = Vdp::new(false);
+    command(&mut v, 0x8004);
+    command(&mut v, 0x8140);
+    write(&mut v, 0xc001, &[3]);
+    write(&mut v, 0x7800, &[1, 0]);
+    write(&mut v, 0x4020, &[0x80, 0, 0, 0, 0x80]);
+    command(&mut v, 0x8908);
+    command(&mut v, 0x4020);
+    v.advance(ACTIVE - 150);
+    v.advance(ACTIVE + 90);
+    v.write_data(0);
+    v.advance(ACTIVE + LINE);
+    assert_eq!(v.pixels()[0], 0xf800);
+    assert_eq!(v.pixels()[256], 0);
+}
+
+#[test]
+fn gg_cram_transfer_crossing_line_commits_before_pixel_mapping() {
+    let mut v = Vdp::new(true);
+    command(&mut v, 0x8004);
+    command(&mut v, 0x8140);
+    let first = ACTIVE + 24 * LINE;
+    write(&mut v, 0xc000, &[0]);
+    v.advance(first - 210);
+    v.advance(first + 30);
+    v.write_data(1);
+    v.advance(first + LINE);
+    v.advance(first + LINE + 240);
+    write(&mut v, 0xc000, &[0, 2]);
+    v.advance(first + 2 * LINE);
+    assert_eq!(v.pixels()[0], 2);
+    assert_eq!(v.pixels()[160], 2);
+    assert_eq!(v.pixels()[320], 4);
+}
+
+#[test]
+fn hint_asserts_after_boundary_instruction_even_if_it_disables_line_interrupts() {
+    let mut v = Vdp::new(false);
+    command(&mut v, 0x8a00);
+    v.write_control(0x06);
+    v.advance(ACTIVE);
+    assert!(!v.irq());
+    v.advance(ACTIVE + 11 * 15);
+    v.write_control(0x80);
+    v.advance(ACTIVE + 11 * 15);
+    assert!(v.irq());
+    v.read_status();
+    assert!(!v.irq());
+}

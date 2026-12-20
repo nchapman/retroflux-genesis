@@ -246,6 +246,7 @@ dependencies = [
 name = "retroflux-genesis"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "retroflux-core",
  "retroflux-sdk",
  "retroflux-state",
@@ -260,6 +261,8 @@ version = "0.1.0"
 dependencies = [
  "retroflux-genesis",
  "retroflux-libretro-export",
+ "retroflux-sdk",
+ "retroflux-test-host",
 ]
 
 [[package]]

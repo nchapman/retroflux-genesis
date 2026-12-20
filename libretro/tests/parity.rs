@@ -1,0 +1,193 @@
+//! Link the actual export into this test binary: no stale cdylib or ROM files.
+#[path = "../src/lib.rs"]
+mod export;
+mod support;
+
+use native_core::Core;
+use retroflux_libretro_export::sys;
+use retroflux_sdk::{Content, Step};
+use retroflux_test_host::TestHost;
+
+type Native = TestHost<Core>;
+
+fn eight_bit(header: u8) -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+    rom[0x7fff] = header;
+    let code = [
+        0x3e, header, 0x32, 0x01, 0xc0, // LD A,header; LD ($c001),A
+        0x3e, 0x80, 0xd3, 0x7f, // PSG tone 0, low nibble
+        0x3e, 0x10, 0xd3, 0x7f, // period 256
+        0x3e, 0x90, 0xd3, 0x7f, // maximum volume
+        0x18, 0xfe, // JR to self
+    ];
+    rom[..code.len()].copy_from_slice(&code);
+    rom
+}
+
+fn genesis() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[..4].copy_from_slice(&0x00ff_ff00u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x200u32.to_be_bytes());
+    rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+    // Four odd-lane SRAM cells at $200001..$200007.
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");
+    rom[0x200..0x20a].copy_from_slice(&[
+        0x13, 0xfc, 0, 0x5a, 0, 0x20, 0, 1, // MOVE.B #$5a,$200001
+        0x60, 0xfe, // BRA.S to self
+    ]);
+    rom
+}
+
+fn check_boundary(native: &mut Native) -> Vec<u8> {
+    support::check_av(native.session().av_info());
+    support::check_memory(sys::RETRO_MEMORY_SYSTEM_RAM, native.session().system_ram());
+    support::check_memory(sys::RETRO_MEMORY_VIDEO_RAM, native.session().video_ram());
+    support::check_memory(sys::RETRO_MEMORY_SAVE_RAM, &native.save_ram().unwrap());
+    let bytes = support::capture(native.session().state_bytes());
+    assert!(
+        native.capture_state().unwrap() == bytes,
+        "state differs across ABI"
+    );
+    bytes
+}
+
+fn step(native: &mut Native) -> Vec<u8> {
+    let start = native.audio.samples().len();
+    let presentations = native.video.presentations();
+    assert_eq!(native.run_frames(1).unwrap(), Step::Continue);
+    assert_eq!(native.video.presentations(), presentations + 1);
+    let frame = native.video.last_frame().unwrap();
+    let audio = &native.audio.samples()[start..];
+    assert!(!audio.is_empty());
+    support::check_frame((frame.width, frame.height), frame.data, audio);
+    check_boundary(native)
+}
+
+fn seed(native: &mut Native, save: &[u8]) {
+    native.restore_save_ram(save).unwrap();
+    support::restore_save(save);
+}
+
+// Advance away from the checkpoint on both sides, then exchange snapshots.
+// Keep a second, uninterrupted native instance at the original boundary.
+fn branch(native: &mut Native, witness: &mut Native) {
+    let exported = check_boundary(native);
+    let state = native.capture_state().unwrap();
+    let save = native.save_ram().unwrap();
+    assert!(state == witness.capture_state().unwrap());
+    assert_eq!(save, witness.save_ram().unwrap());
+    assert!(step(native) != state, "machine did not advance");
+    if !save.is_empty() {
+        let mut newer = save.clone();
+        newer[3] ^= 0x80;
+        seed(native, &newer);
+    }
+    let current = native.save_ram().unwrap();
+    native.restore_state(&exported).unwrap();
+    assert!(support::restore(&state));
+    assert_eq!(native.save_ram().unwrap(), current, "state rewound battery");
+    assert!(check_boundary(native) == state);
+    if !save.is_empty() {
+        seed(native, &save); // Full-context replay also rewinds the host's save.
+    }
+    for _ in 0..2 {
+        let start = native.audio.samples().len();
+        let other = witness.audio.samples().len();
+        let actual = step(native);
+        assert_eq!(witness.run_frames(1).unwrap(), Step::Continue);
+        assert_eq!(native.session().av_info(), witness.session().av_info());
+        assert!(native.video.last_frame() == witness.video.last_frame());
+        assert_eq!(
+            &native.audio.samples()[start..],
+            &witness.audio.samples()[other..]
+        );
+        assert_eq!(native.save_ram().unwrap(), witness.save_ram().unwrap());
+        assert!(
+            actual == witness.capture_state().unwrap(),
+            "restore changed continuation"
+        );
+    }
+}
+
+fn exercise(content: Content<'_>, save_len: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut native = Native::load(content).unwrap();
+    let mut witness = Native::load(content).unwrap();
+    support::load(content);
+    let cold = check_boundary(&mut native);
+    let initial = native.save_ram().unwrap();
+    assert_eq!(initial.len(), save_len);
+    branch(&mut native, &mut witness);
+    branch(&mut native, &mut witness);
+    let mut save = native.save_ram().unwrap();
+    if !save.is_empty() {
+        assert_ne!(initial[0], 0x5a);
+        assert_eq!(save[0], 0x5a, "guest write to odd SRAM lane");
+        // The program rewrites cell zero on reset. A separate host marker
+        // distinguishes persisted data from the boot program running again.
+        save[3] = 0x37;
+        seed(&mut native, &save);
+    } else if let Content::Bytes(rom) = content {
+        let tag = rom[0x7fff];
+        let frame = native.video.last_frame().unwrap();
+        let size = if tag == 0x4c { (256, 192) } else { (160, 144) };
+        assert_eq!((frame.width, frame.height), size);
+        assert_eq!(native.session().system_ram()[1], tag, "Z80 store at $c001");
+    }
+    for _ in 0..2 {
+        let running = native.capture_state().unwrap();
+        native.reset().unwrap();
+        support::reset();
+        assert_eq!(native.save_ram().unwrap(), save);
+        assert!(check_boundary(&mut native) != running, "reset did nothing");
+        step(&mut native);
+    }
+    support::unload();
+    (cold, save)
+}
+
+#[test]
+fn native_and_exported_lifecycles_match_across_system_switches() {
+    let sms = eight_bit(0x4c); // Export SMS, 32 KiB
+    let gg = eight_bit(0x6c); // Export Game Gear, 32 KiB
+    let md = genesis();
+    support::init();
+    let cases = [
+        (Content::None, 0),
+        (Content::Bytes(&sms), 0),
+        (Content::Bytes(&gg), 0),
+        (Content::Bytes(&md), 4),
+    ];
+    let baselines = cases.map(|(content, save_len)| exercise(content, save_len));
+    for ((content, _), (cold, save)) in cases.into_iter().zip(baselines) {
+        let mut native = Native::load(content).unwrap();
+        support::load(content);
+        assert!(
+            check_boundary(&mut native) == cold,
+            "cold state leaked across loads"
+        );
+        if !save.is_empty() {
+            assert_ne!(native.save_ram().unwrap(), save);
+            seed(&mut native, &save);
+            check_boundary(&mut native);
+            assert_eq!(native.save_ram().unwrap(), save);
+        } else {
+            assert!(native.save_ram().unwrap().is_empty());
+        }
+        step(&mut native);
+        assert_eq!(native.save_ram().unwrap(), save);
+        support::unload();
+    }
+
+    // A rejected restore ends the SDK session, so test it last. Both
+    // 8-bit systems use the same state size; length alone cannot guard them.
+    let mut source = Native::load(Content::Bytes(&sms)).unwrap();
+    let foreign = source.capture_state().unwrap();
+    let mut target = Native::load(Content::Bytes(&gg)).unwrap();
+    support::load(Content::Bytes(&gg));
+    assert_eq!(target.session().state_bytes(), foreign.len());
+    assert!(target.restore_state(&foreign).is_err());
+    assert!(!support::restore(&foreign));
+    support::unload();
+    support::deinit();
+}

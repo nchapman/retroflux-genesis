@@ -1,0 +1,371 @@
+//! NTSC SMS II / Game Gear Mode 4. Ported from Genesis Plus GX
+//! 51348f65738b0c75f4b8b4488fbc67645e3769af, core/{vdp_ctrl.c,vdp_render.c,system.c,hvc.h}.
+
+/***************************************************************************************
+ *  Genesis Plus
+ *  Video Display Processor (68k & Z80 CPU interface)
+ *
+ *  Support for SG-1000 (TMS99xx & 315-5066), Master System (315-5124 & 315-5246), Game Gear & Mega Drive VDP
+ *
+ *  Copyright (C) 1998-2003  Charles Mac Donald (original code)
+ *  Copyright (C) 2007-2026  Eke-Eke (Genesis Plus GX)
+ *  Copyright (C) 2007-2025  Eke-Eke (Genesis Plus GX)
+ *  Copyright (C) 1998, 1999, 2000, 2001, 2002, 2003  Charles Mac Donald
+ *  Copyright (C) 2007-2013  Eke-Eke (Genesis Plus GX)
+ *  Copyright (C) 2022  AlexKiri (enhanced vscroll mode rendering function)
+ *
+ *  Redistribution and use of this code or any derivative works are permitted
+ *  provided that the following conditions are met:
+ *
+ *   - Redistributions may not be sold, nor may they be used in a commercial
+ *     product or activity.
+ *
+ *   - Redistributions that are modified from the original source must include the
+ *     complete source code, including the source code for all components used by a
+ *     binary built from the modified sources. However, as a special exception, the
+ *     source code distributed need not include anything that is normally distributed
+ *     (in either source or binary form) with the major components (compiler, kernel,
+ *     and so on) of the operating system on which the executable runs, unless that
+ *     component itself accompanies the executable.
+ *
+ *   - Redistributions must reproduce the above copyright notice, this list of
+ *     conditions and the following disclaimer in the documentation and/or other
+ *     materials provided with the distribution.
+ *
+ *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ *  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ *  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ *  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ *  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ *  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ *  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ *  POSSIBILITY OF SUCH DAMAGE.
+ *
+ ****************************************************************************************/
+
+mod render;
+mod state;
+#[cfg(test)]
+mod tests;
+
+const LINE: u64 = 3420;
+const LINES: u16 = 262;
+const VRAM: usize = 0x4000;
+const SCREEN: usize = 256 * 192;
+
+pub(crate) struct Vdp {
+    gg: bool,
+    now: u64,
+    height: u16,
+    reg: [u8; 11],
+    addr: u16,
+    code: u8,
+    pending: bool,
+    buffer: u8,
+    cram_low: u8,
+    vram: Box<[u8]>,
+    palette: [u16; 32],
+    status: u8,
+    hint: bool,
+    hint_at: u64,
+    delayed_hint: bool,
+    hint_irq: bool,
+    remaining: u8,
+    vscroll: u8,
+    hscroll: u8,
+    crossed_line: bool,
+    crossed_hint: bool,
+    previous_vscroll: u8,
+    overflow: bool,
+    collision: u16,
+    // Two banks let a display change in HBlank redraw the current line
+    // without losing the attributes fetched on the preceding line.
+    sprites: [[[u8; 3]; 8]; 2],
+    counts: [u8; 2],
+    row: [u8; 256],
+    screen: Box<[u16]>,
+}
+
+impl Vdp {
+    pub(crate) fn new(gg: bool) -> Self {
+        Self {
+            gg,
+            now: 0,
+            height: 192,
+            reg: [
+                if gg { 0 } else { 0x36 },
+                if gg { 0 } else { 0x80 },
+                255,
+                255,
+                255,
+                255,
+                255,
+                0,
+                0,
+                0,
+                255,
+            ],
+            addr: 0,
+            code: 0,
+            pending: false,
+            buffer: 0,
+            cram_low: 0,
+            vram: vec![0; VRAM].into_boxed_slice(),
+            palette: [0; 32],
+            status: 0,
+            hint: false,
+            hint_at: 0,
+            delayed_hint: false,
+            hint_irq: false,
+            remaining: 255,
+            vscroll: 0,
+            hscroll: 0,
+            crossed_line: false,
+            crossed_hint: false,
+            previous_vscroll: 0,
+            overflow: false,
+            collision: 0,
+            sprites: [[[0; 3]; 8]; 2],
+            counts: [0; 2],
+            row: [0; 256],
+            screen: vec![0; SCREEN].into_boxed_slice(),
+        }
+    }
+
+    pub(crate) fn time(&self) -> u64 {
+        self.now
+    }
+    pub(crate) fn pixels(&self) -> &[u16] {
+        if self.gg {
+            &self.screen[..160 * 144]
+        } else {
+            &self.screen
+        }
+    }
+
+    fn mode_height(&self) -> u16 {
+        match (self.reg[0] & 6) | (self.reg[1] & 0x18) {
+            0x0e => 240,
+            0x16 => 224,
+            _ => 192,
+        }
+    }
+
+    fn line(&self) -> u16 {
+        ((self.now / LINE + u64::from(self.height)) % u64::from(LINES)) as u16
+    }
+
+    pub(crate) fn advance(&mut self, at: u64) {
+        debug_assert!(at >= self.now);
+        // The bus advances at instruction start and again at I/O completion.
+        // Only a transfer spanning the boundary can precede GX's line loop.
+        self.delayed_hint = self.hint && self.now == self.hint_at && self.reg[0] & 0x10 != 0;
+        self.crossed_line = self.now / LINE != at / LINE;
+        self.crossed_hint = false;
+        while self.now / LINE < at / LINE {
+            self.now += LINE - self.now % LINE;
+            self.start_line();
+        }
+        self.now = at;
+    }
+
+    fn start_line(&mut self) {
+        // system_frame_sms begins with the first line after active display.
+        let phase = (self.now / LINE % u64::from(LINES)) as u16;
+        if phase == 0 {
+            self.height = self.mode_height();
+        } else if phase == 1 {
+            self.status |= 0x80;
+        }
+        let y = self.line();
+        self.crossed_hint = y <= self.height && self.remaining == 0;
+        if y == LINES - 1 {
+            self.remaining = self.reg[10];
+            self.parse_sprites(-1);
+        } else if y <= self.height {
+            if y < self.height {
+                if y == 0 {
+                    self.previous_vscroll = self.vscroll;
+                    self.vscroll = self.reg[9];
+                }
+                self.render(y);
+            }
+            if self.remaining == 0 {
+                if !self.hint {
+                    self.hint_at = self.now;
+                    self.hint = true;
+                    self.hint_irq = self.reg[0] & 0x10 != 0;
+                }
+                self.remaining = self.reg[10];
+            } else if y < self.height {
+                self.remaining -= 1;
+            }
+        }
+        self.hscroll = self.reg[8];
+    }
+
+    pub(crate) fn irq(&self) -> bool {
+        // A Z80 instruction ending exactly at HINT has already sampled IRQ.
+        (self.hint_irq && self.now > self.hint_at)
+            || (self.status & 0x80 != 0 && self.reg[1] & 0x20 != 0)
+    }
+
+    pub(crate) fn v_counter(&self) -> u8 {
+        let max = match self.mode_height() {
+            224 => 0xea,
+            240 => 0x106,
+            _ => 0xda,
+        };
+        let y = self.line();
+        if y > max {
+            y.wrapping_sub(LINES) as u8
+        } else {
+            y as u8
+        }
+    }
+
+    // Live value for the I/O bus to latch on a rising TH edge. The SMS
+    // scanline origin is 530 master clocks into GX's H32 counter table.
+    pub(crate) fn h_counter(&self) -> u8 {
+        self.h_count(0)
+    }
+
+    fn h_count(&self, offset: u64) -> u8 {
+        let half_dot = ((self.now % LINE + 530 + offset) % LINE / 20) as u8;
+        if half_dot < 15 {
+            0x85 + half_dot
+        } else {
+            half_dot.wrapping_sub(38)
+        }
+    }
+
+    // GX renders early for status reads and VRAM writes, before system_frame_sms
+    // latches vertical scroll. Recompose the pixels, not the sprite pipeline.
+    fn early_render(&mut self) {
+        if self.crossed_line && self.line() == 0 && self.previous_vscroll != self.vscroll {
+            self.compose(0, self.previous_vscroll);
+            self.remap(0);
+        }
+    }
+
+    pub(crate) fn read_status(&mut self) -> u8 {
+        self.early_render();
+        let mut value = self.status;
+        self.pending = false;
+        // An IN spanning the boundary acknowledges the old request before
+        // the new line counter is clocked, even if both lines fire HINT.
+        self.hint = self.crossed_hint;
+        self.hint_irq = self.hint && self.reg[0] & 0x10 != 0;
+        if self.hint {
+            self.hint_at = self.now - self.now % LINE;
+        }
+        self.crossed_hint = false;
+        self.status = 0;
+        if self.reg[0] & 4 != 0 {
+            value |= 0x1f;
+        }
+        if value & 0x20 != 0 && self.line() == self.collision >> 8 {
+            let hc = self.h_count(15);
+            if hc < self.collision as u8 || hc > 0xf3 {
+                self.status |= 0x20;
+                value &= !0x20;
+            }
+        }
+        value
+    }
+
+    pub(crate) fn read_data(&mut self) -> u8 {
+        self.pending = false;
+        let value = self.buffer;
+        self.buffer = self.vram[usize::from(self.addr)];
+        self.addr = (self.addr + 1) & 0x3fff;
+        value
+    }
+
+    pub(crate) fn write_data(&mut self, value: u8) {
+        self.pending = false;
+        self.buffer = value;
+        let index = usize::from(self.addr);
+        if self.code != 3 {
+            self.early_render();
+            self.vram[index] = value;
+        } else if !self.gg {
+            self.palette[index & 31] = rgb565(
+                u16::from(value & 3) * 5,
+                u16::from((value >> 2) & 3) * 5,
+                u16::from((value >> 4) & 3) * 5,
+            );
+        } else if index & 1 == 0 {
+            self.cram_low = value;
+        } else {
+            self.buffer = self.cram_low;
+            self.palette[(index >> 1) & 31] = rgb565(
+                u16::from(self.cram_low & 15),
+                u16::from(self.cram_low >> 4),
+                u16::from(value & 15),
+            );
+        }
+        // CRAM transfers, unlike VRAM writes, complete before the line renders.
+        if self.code == 3 && self.crossed_line && self.line() < self.height {
+            self.remap(self.line());
+        }
+        self.addr = (self.addr + 1) & 0x3fff;
+    }
+
+    pub(crate) fn write_control(&mut self, value: u8) {
+        self.pending = !self.pending;
+        if self.pending {
+            self.addr = (self.addr & 0x3f00) | u16::from(value);
+            return;
+        }
+        let low = self.addr as u8;
+        self.addr = u16::from_le_bytes([low, value & 0x3f]);
+        self.code = value >> 6;
+        match self.code {
+            0 => {
+                self.read_data();
+            }
+            2 => self.write_register(usize::from(value & 15), low),
+            _ => (),
+        }
+    }
+
+    fn write_register(&mut self, index: usize, value: u8) {
+        if index >= self.reg.len() {
+            return;
+        }
+        let value = if index == 1 { value & !4 } else { value };
+        let changed = self.reg[index] ^ value;
+        self.reg[index] = value;
+        // system_frame_sms runs the boundary instruction before asserting IRQ.
+        if index == 0 && changed & 0x10 != 0 && self.hint {
+            self.hint_irq = self.delayed_hint || value & 0x10 != 0;
+        }
+        let offset = self.now % LINE;
+        if index == 10 && (self.crossed_hint || (self.crossed_line && self.line() == LINES - 1)) {
+            self.remaining = value;
+        }
+        if index == 8 && offset + 15 < LINE {
+            self.hscroll = value;
+        }
+        let y = self.line();
+        if y >= self.height || offset > 860 {
+            return;
+        }
+        let enabled = self.reg[1] & 0x40 != 0;
+        match index {
+            1 if changed & 0x40 != 0 => self.render(y),
+            2..=4 if enabled => self.render(y),
+            5 if enabled => self.parse_sprites(y as i16),
+            7 if changed & 0x3f != 0 => self.remap(y),
+            _ => (),
+        }
+    }
+}
+
+fn rgb565(r: u16, g: u16, b: u16) -> u16 {
+    (r << 12) | ((r >> 3) << 11) | (g << 7) | ((g >> 2) << 5) | (b << 1) | (b >> 3)
+}

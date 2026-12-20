@@ -11,5 +11,9 @@ crate-type = ["cdylib"]
 native_core = { package = "retroflux-genesis", path = ".." }
 retroflux-libretro-export.workspace = true
 
+[dev-dependencies]
+retroflux-sdk.workspace = true
+retroflux-test-host.workspace = true
+
 [lints]
 workspace = true

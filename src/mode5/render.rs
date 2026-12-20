@@ -1,0 +1,269 @@
+//! Mode 5 rasterizer, ported from GX vdp_render.c (notice in mode5.rs).
+use super::{LINE, Vdp};
+
+impl Vdp {
+    fn tile_height(&self) -> usize {
+        if self.interlace == 6 { 16 } else { 8 }
+    }
+    fn field_y(&self, y: u16) -> usize {
+        if self.interlace == 6 {
+            2 * y as usize + usize::from(self.odd)
+        } else {
+            y as usize
+        }
+    }
+    // Decode a pattern row directly from VRAM. As in GX, keep priority and
+    // palette bits even on transparent pixels until the layers have merged.
+    fn tile(&self, attr: u16, row: usize) -> [u8; 8] {
+        let mask = self.tile_height() - 1;
+        let y = (row & mask) ^ if attr & 0x1000 != 0 { mask } else { 0 };
+        let offset = (((attr as usize & 2047) * (mask + 1) + y) * 2) & 32767;
+        let data = (u32::from(self.vram.0[offset]) << 16) | u32::from(self.vram.0[offset + 1]);
+        let pal = (attr >> 9) as u8 & 0x70;
+        let flip = if attr & 0x800 == 0 { 7 } else { 0 };
+        std::array::from_fn(|i| pal | ((data >> ((i ^ flip) * 4)) as u8 & 15))
+    }
+    fn window(&self, y: u16) -> (usize, usize) {
+        let v = self.reg[18];
+        let w = self.cols as usize;
+        if (y >= u16::from(v & 31) * 8) == (v & 128 != 0) {
+            return (0, w);
+        }
+        let h = self.reg[17];
+        let edge = (usize::from(h & 31) * 16).min(w);
+        if h & 128 == 0 { (0, edge) } else { (edge, w) }
+    }
+    fn plane(&self, y: u16, plane: usize) -> [u8; 320] {
+        let mut pixels = [0; 320];
+        let width = self.cols as usize;
+        let mut start = 0;
+        let mut end = width;
+        let tile_height = self.tile_height();
+        let line = self.field_y(y);
+        let base = if plane == 0 {
+            let (left, right) = self.window(y);
+            let stride = if self.wide() { 64 } else { 32 };
+            let table = ((self.reg[3] as usize) << 9) & if self.wide() { 0x7800 } else { 0x7c00 };
+            let names = table | ((line / tile_height) * stride);
+            for x in (left..right).step_by(8) {
+                let attr = self.vram.0[(names + x / 8) & 32767];
+                pixels[x..x + 8].copy_from_slice(&self.tile(attr, line));
+            }
+            if left == 0 {
+                start = right;
+            } else {
+                end = left;
+            }
+            ((self.reg[2] as usize) << 9) & 0x7000
+        } else {
+            ((self.reg[4] as usize) << 12) & 0x7000
+        };
+        let hmask = [0, 7, 248, 255][self.reg[11] as usize & 3];
+        let table = (self.reg[13] as usize & 63) << 9;
+        let scroll = self.vram.0[table + 2 * (y as usize & hmask) + plane] as usize;
+        let size = self.reg[16] as usize;
+        let shift = [6, 7, 0, 8][size & 3];
+        let col_mask = [31, 63, 31, 127][size & 3];
+        let row_mask = (((size >> 4) & 3) + 1) * 32 * tile_height - 1;
+        let fine = scroll & 15;
+        let mut x = start;
+        while x < end {
+            let partial = x < start + fine;
+            let dy = if self.reg[11] & 4 == 0 {
+                self.vsram[plane]
+            } else if partial {
+                if self.wide() {
+                    self.vsram[38] & self.vsram[39]
+                } else {
+                    0
+                }
+            } else {
+                self.vsram[((x - fine) / 16) * 2 + plane]
+            };
+            let sy = (line + dy as usize) & row_mask;
+            let names = base + (((sy / tile_height) << shift) & 0x1fc0) / 2;
+            // The column clipped by a left-side window repeats the next pair.
+            let sx = x
+                .wrapping_sub(scroll)
+                .wrapping_add(if partial && start != 0 { 16 } else { 0 });
+            let attr = self.vram.0[names + ((sx >> 3) & col_mask)];
+            let tile = self.tile(attr, sy);
+            let offset = sx & 7;
+            let n = (8 - offset).min(end - x);
+            pixels[x..x + n].copy_from_slice(&tile[offset..offset + n]);
+            x += n;
+        }
+        pixels
+    }
+    pub(super) fn parse_sprites(&mut self, y: u16) {
+        let line = self.field_y(y + 128);
+        let height = self.tile_height();
+        let base = self.sat_base();
+        let mut link = 0;
+        let mut count = 0;
+        let bank = y as usize & 1;
+        // Y, size and link are cached on SAT writes; the other two words
+        // come from the live table one line before the sprite is painted.
+        for _ in 0..self.cols / 4 {
+            let sy = self.sat[link] as usize & (height * 64 - 1);
+            let size = self.sat[link + 1] >> 8 & 15;
+            let row = line.wrapping_sub(sy);
+            if row < height * (1 + (size as usize & 3)) {
+                if count == self.cols as usize / 16 {
+                    self.flags |= 64;
+                    break;
+                }
+                let attr = self.vram.0[(base + link + 2) & 32767];
+                let x = self.vram.0[(base + link + 3) & 32767] & 511;
+                self.sprites[bank][count] = [attr, x, row as u16, size];
+                count += 1;
+            }
+            link = (self.sat[link + 1] as usize & 127) * 4;
+            if link == 0 || link >= self.cols as usize {
+                break;
+            }
+        }
+        self.sprite_count[bank] = count as u8;
+    }
+    fn objects(&mut self, y: u16, limit: u16) -> [u8; 320] {
+        let mut pixels = [0; 320];
+        let bank = y as usize & 1;
+        let mut used = 0;
+        let mut nonzero = self.pixel_limit;
+        self.pixel_limit = false;
+        let mut masked = false;
+        for &[attr, x, row, size] in &self.sprites[bank][..self.sprite_count[bank] as usize] {
+            if x == 0 {
+                masked |= nonzero;
+            } else {
+                nonzero = true;
+            }
+            let cols = ((size >> 2) & 3) + 1;
+            let rows = (size & 3) + 1;
+            let ty = row / self.tile_height() as u16;
+            let ty = if attr & 0x1000 != 0 {
+                rows.wrapping_sub(1 + ty)
+            } else {
+                ty
+            };
+            for col in 0..cols {
+                if !masked {
+                    let tx = if attr & 0x800 != 0 {
+                        cols - 1 - col
+                    } else {
+                        col
+                    };
+                    let name = attr.wrapping_add(tx * rows).wrapping_add(ty) & 2047;
+                    let tile = self.tile((attr & !2047) | name, row as usize);
+                    for (dx, p) in tile.into_iter().enumerate() {
+                        let pos = (x as usize + col as usize * 8 + dx).wrapping_sub(128);
+                        if pos < self.cols as usize && p & 15 != 0 {
+                            if pixels[pos] != 0 {
+                                self.flags |= 32;
+                            } else {
+                                pixels[pos] = p;
+                            }
+                        }
+                    }
+                }
+                used += 8;
+                if used >= limit {
+                    self.pixel_limit = used >= self.cols;
+                    return pixels;
+                }
+            }
+        }
+        pixels
+    }
+    pub(super) fn render(&mut self, y: u16, limit: u16) {
+        if self.enabled() && self.mode5() {
+            let a = self.plane(y, 0);
+            let b = self.plane(y, 1);
+            let sprites = self.objects(y, limit);
+            for i in 0..self.cols as usize {
+                self.indices[i] = merge(a[i], b[i], sprites[i], self.reg[12] & 8 != 0);
+            }
+            if self.reg[0] & 32 != 0 {
+                self.indices[..8].fill(64);
+            }
+            if y + 1 < self.rows {
+                self.parse_sprites(y + 1);
+            }
+        } else {
+            self.indices.fill(64);
+        }
+        self.remap(y);
+    }
+    pub(super) fn display_change(&mut self, y: u16) {
+        let phase = self.now % LINE;
+        if phase <= 860 {
+            self.render(y, if phase > 360 { 128 } else { self.cols });
+        } else {
+            let x = 16 + ((phase - 860) / if self.wide() { 8 } else { 10 }) as usize;
+            if x < self.cols as usize {
+                if self.enabled() {
+                    self.render(y, self.cols);
+                    self.indices[..x].fill(64);
+                } else {
+                    self.indices[x..].fill(64);
+                }
+                self.remap(y);
+            }
+        }
+    }
+    pub(super) fn remap(&mut self, y: u16) {
+        let width = self.cols as usize;
+        let start = y as usize * width;
+        for (out, &p) in self.image.0[start..start + width]
+            .iter_mut()
+            .zip(&self.indices)
+        {
+            let index = if p & 63 == 0 {
+                self.reg[7] & 63
+            } else {
+                p & 63
+            };
+            let mask = if self.reg[0] & 4 == 0 { 0x222 } else { 0xeee };
+            let level = if self.reg[12] & 8 == 0 { 1 } else { p >> 6 };
+            *out = rgb565(self.cram[index as usize] & mask, level);
+        }
+    }
+}
+
+fn merge(a: u8, b: u8, s: u8, shadow: bool) -> u8 {
+    let mut bg = if a & 15 != 0 && (a & 64 >= b & 64 || b & 15 == 0) {
+        a
+    } else {
+        b
+    };
+    if bg & 15 == 0 {
+        bg = 0;
+    }
+    let show = s != 0 && s & 64 >= bg & 64;
+    if !shadow {
+        return (if show { s } else { bg }) & 63;
+    }
+    let light = (a | b) & 64;
+    if !show {
+        return (bg & 63) | light;
+    }
+    match s & 63 {
+        62 => (bg & 63) | (light + 64),
+        63 => bg & 63,
+        14 | 30 | 46 => s | 64,
+        _ => s | light,
+    }
+}
+
+fn rgb565(color: u16, level: u8) -> u16 {
+    let component = |shift: u8| {
+        let v = (color >> shift) & 7;
+        match level {
+            0 => v,
+            1 => v * 2,
+            _ => v + 7,
+        }
+    };
+    let (r, g, b) = (component(1), component(5), component(9));
+    (r << 12) | ((r >> 3) << 11) | (g << 7) | ((g >> 2) << 5) | (b << 1) | (b >> 3)
+}

@@ -1,0 +1,168 @@
+//! GX vdp_ctrl.c DMA scheduler. See the license in mode5.rs.
+use super::{FRAME, LINE, Vdp};
+
+impl Vdp {
+    fn length(&self) -> u32 {
+        let n = u16::from_le_bytes([self.reg[19], self.reg[20]]);
+        if n == 0 { 65536 } else { n.into() }
+    }
+    pub(super) fn begin_dma(&mut self) {
+        self.dma_bank = self.reg[23];
+        self.dma_source = u16::from_le_bytes([self.reg[21], self.reg[22]]);
+        self.supplied = 0;
+        self.consumed = 0;
+        self.fill_pending = self.dma_bank >> 6 == 2;
+        self.dma_left = if self.fill_pending { 0 } else { self.length() };
+        if self.dma_bank >> 6 == 3 {
+            self.dma_batch(false);
+        }
+    }
+    pub(super) fn start_fill(&mut self) {
+        self.fill_pending = false;
+        self.dma_left = self.length();
+        self.dma_batch(true);
+    }
+    // The machine supplies the bus words synchronously, but the VDP can
+    // consume them over several scanlines. A17..A23 do not carry from A16.
+    pub(crate) fn dma_address(&self) -> Option<u32> {
+        if self.dma_bank & 128 != 0 || self.supplied >= self.dma_left + self.consumed {
+            return None;
+        }
+        let word = self.dma_source.wrapping_add(self.supplied as u16);
+        Some(((self.dma_bank as u32) << 17) | ((word as u32) << 1))
+    }
+    pub(crate) fn dma_word(&mut self, value: u16) {
+        if self.dma_address().is_none() {
+            return;
+        }
+        self.dma_input.0[self.supplied as usize] = value;
+        self.supplied += 1;
+        if self.supplied == self.dma_left {
+            self.stalls += self.bus_time();
+            self.dma_batch(false);
+        }
+    }
+    fn rate(&self, blank: bool) -> u64 {
+        let external = self.dma_bank & 128 == 0;
+        let word = external && self.code & 6 != 0;
+        let rate = match (blank || !self.enabled(), self.wide(), word) {
+            (false, false, _) => 16,
+            (false, true, _) => 18,
+            (true, false, true) => 161,
+            (true, true, true) => 198,
+            (true, false, false) => 166,
+            (true, true, false) => 204,
+        };
+        if (external && !word) || self.dma_bank >> 6 == 3 {
+            rate / 2
+        } else {
+            rate
+        }
+    }
+    // GX batches all blanking lines except line 261; active lines have
+    // separate integer budgets. Do not carry fractional slots between them.
+    fn budget(&self, at: u64, rows: u16, remaining: u32, fill: bool) -> (u32, u64) {
+        let blank_end = (261 - rows as u64) * LINE;
+        let phase = at % FRAME;
+        let blank = phase < blank_end;
+        let rate = self.rate(blank);
+        let delay = if fill {
+            self.stalls + 2 * (LINE / rate)
+        } else {
+            0
+        };
+        let duration = if blank {
+            blank_end - phase
+        } else {
+            LINE - at % LINE
+        };
+        // GX multiplies the signed cycle budget by an unsigned rate. If
+        // the fill seed runs past the line, that wraps to more slots than
+        // any transfer can use: commit the whole batch, but keep it busy.
+        let slots = duration.saturating_sub(delay) * rate / LINE;
+        if delay > duration || u64::from(remaining) < slots {
+            (remaining, delay + u64::from(remaining) * LINE / rate)
+        } else {
+            (slots as u32, duration)
+        }
+    }
+    fn bus_time(&self) -> u64 {
+        let mut at = self.now;
+        let mut left = self.dma_left;
+        let mut rows = self.rows;
+        while left != 0 {
+            let (count, ticks) = self.budget(at, rows, left, false);
+            at += ticks;
+            left -= count;
+            if at.is_multiple_of(FRAME) {
+                rows = self.next_height();
+            }
+        }
+        at - self.now
+    }
+    pub(super) fn dma_batch(&mut self, fill: bool) {
+        let external = self.dma_bank & 128 == 0;
+        if self.dma_left == 0 || (external && self.supplied - self.consumed < self.dma_left) {
+            return;
+        }
+        let (count, ticks) = self.budget(self.now, self.rows, self.dma_left, fill);
+        if external {
+            for _ in 0..count {
+                let i = self.consumed as usize;
+                self.bus_write(self.dma_input.0[i], ticks);
+                self.dma_input.0[i] = 0;
+                self.consumed += 1;
+            }
+        } else {
+            self.dma_end = self.now + ticks;
+            for _ in 0..count {
+                self.internal_transfer();
+            }
+        }
+        self.dma_left -= count;
+        if self.dma_left == 0 {
+            let source = u16::from_le_bytes([self.reg[21], self.reg[22]]);
+            let end = source.wrapping_add(self.length() as u16);
+            [self.reg[21], self.reg[22]] = end.to_le_bytes();
+            self.reg[19] = 0;
+            self.reg[20] = 0;
+            self.consumed = 0;
+            self.supplied = 0;
+            if std::mem::take(&mut self.held) {
+                self.write_control(self.held_control);
+            }
+        }
+    }
+    fn internal_transfer(&mut self) {
+        let i = (self.addr as usize >> 1) & 63;
+        if self.dma_bank >> 6 == 3 {
+            if self.code & 16 == 0 {
+                return;
+            }
+            self.write_adjacent(self.byte(self.dma_source as usize ^ 1));
+            self.dma_source = self.dma_source.wrapping_add(1);
+        } else {
+            let next = self.fifo[self.slot as usize];
+            match self.code & 15 {
+                1 => self.write_adjacent((self.fifo[(self.slot as usize + 3) & 3] >> 8) as u8),
+                3 => self.cram[i] = next & 0xeee,
+                5 => self.vsram[i] = next,
+                _ => {}
+            }
+        }
+        self.increment();
+    }
+    fn write_adjacent(&mut self, value: u8) {
+        let i = self.addr as usize >> 1;
+        let lane = (self.addr as usize & 1) ^ 1;
+        let update = |word: &mut u16| {
+            let mut bytes = word.to_be_bytes();
+            bytes[lane] = value;
+            *word = u16::from_be_bytes(bytes);
+        };
+        update(&mut self.vram.0[i]);
+        if let Some(offset) = self.sat_index(i) {
+            update(&mut self.sat[offset]);
+        }
+    }
+}

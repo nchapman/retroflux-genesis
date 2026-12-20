@@ -1,84 +1,303 @@
-//! Native SDK adapter for the synthetic machine.
+//! Sega Master System, Game Gear and Genesis native SDK adapter.
 #![forbid(unsafe_code)]
-
+mod cartridge;
+mod genesis;
+mod m68k;
 mod machine;
+mod mode4;
+mod mode5;
+mod pad;
 #[cfg(feature = "profile")]
 pub mod profile;
+mod sms;
+mod sound;
+#[cfg(test)]
+mod tests;
+mod ym2612;
+mod z80;
 
+use cartridge::System;
+use genesis::Genesis;
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
-    Pixels, Step, StereoSample,
+    AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator,
+    FrameContext, Geometry, Joypad, Pixels, Step, StereoSample,
 };
+use retroflux_state::{Reader, Writer};
+use sms::Sms;
 
-const FPS: usize = 60;
-const SAMPLE_RATE: usize = 48_000;
+const CLOCK: f64 = 53_693_175.;
+const FRAME: u64 = 3420 * 262;
+// No-BIOS power-on releases /VRES in active line 159. Align the 68000
+// first, then the Z80 (GX gen_reset).
+const POWER_ON: u64 = ((262 - 192 + 159) * 3420 + 1004) / 7 * 7;
+const SYSTEM: &str = "retroflux_genesis_system";
+const PAD: &str = "retroflux_genesis_pad";
+const HEADER: usize = 8 + 2 + 32 + 1;
+const DIGEST: usize = 32;
 
-/// Joypad B reverses the bar.
+/// Joypad B reverses the no-content diagnostic bar.
 pub const REVERSE: Control = Control {
     device: Device::Joypad,
     index: 0,
     id: 0,
 };
 
-/// No-content fixture; replace the machine before claiming system support.
-pub struct Core(Machine);
+enum Hardware {
+    Fixture(Machine),
+    Eight(Box<Sms>),
+    Sixteen(Box<Genesis>),
+}
+
+/// One loaded cartridge or the no-content SDK diagnostic fixture.
+pub struct Core {
+    hardware: Hardware,
+    image: [u8; 32],
+    profile: u8,
+    audio: Vec<[i16; 2]>,
+}
+
+fn buttons(pad: Joypad) -> u16 {
+    use Button::*;
+    [Up, Down, Left, Right, B, A, Y, Start, R, X, L, Select]
+        .into_iter()
+        .enumerate()
+        .fold(0, |bits, (i, b)| bits | (u16::from(pad.pressed(b)) << i))
+}
+
+impl Core {
+    fn mode(&self) -> AvInfo {
+        let (w, h) = match &self.hardware {
+            Hardware::Fixture(_) => {
+                return AvInfo {
+                    geometry: Geometry {
+                        width: WIDTH as u32,
+                        height: HEIGHT as u32,
+                        aspect_ratio: None,
+                    },
+                    frames_per_second: 60.,
+                    sample_rate_hz: 48000.,
+                };
+            }
+            Hardware::Eight(_) if self.profile == 2 => (160, 144),
+            Hardware::Eight(_) => (256, 192),
+            Hardware::Sixteen(md) => (md.bus.video.width(), md.bus.video.height()),
+        };
+        let ratio = if w == 160 {
+            1.2 * w as f64 / h as f64
+        } else {
+            let dots = CLOCK / if w == 320 { 8. } else { 10. };
+            (135_000_000. / 11. / dots) * (w as f64 / (h as f64 * 2.))
+        };
+        AvInfo {
+            geometry: Geometry {
+                width: w as u32,
+                height: h as u32,
+                aspect_ratio: Some(ratio as f32),
+            },
+            frames_per_second: CLOCK / 262. / 3420.,
+            sample_rate_hz: 44100.,
+        }
+    }
+}
 
 impl Emulator for Core {
-    const STATE_BYTES: usize = 1;
-
-    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
-        Ok(retroflux_state::encode(&self.0.column, bytes)?)
-    }
-
-    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        let column: u8 = retroflux_state::decode(bytes)?;
-        if usize::from(column) >= WIDTH {
-            return Err("invalid column".into());
-        }
-        self.0.column = column;
-        Ok(())
-    }
-
     const INFO: CoreInfo = CoreInfo {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
-        extensions: &[],
+        extensions: &["sms", "gg", "md", "gen", "bin"],
         supports_no_content: true,
     };
-
+    const OPTIONS: &'static [CoreOption] = &[
+        CoreOption {
+            key: SYSTEM,
+            description: "Cartridge system",
+            default: "auto",
+            values: &["auto", "sms", "gg", "genesis"],
+        },
+        CoreOption {
+            key: PAD,
+            description: "Genesis controller",
+            default: "auto",
+            values: &["auto", "3-button", "6-button"],
+        },
+    ];
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD];
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        match content {
-            Content::None => Ok(Self(Machine::default())),
-            Content::Bytes(_) => Err("the synthetic fixture takes no content".into()),
-        }
+        Self::load_configured(content, &[])
     }
-
+    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        let (mut system, mut pad) = ("auto", "auto");
+        for &(key, value) in options {
+            if !Self::OPTIONS
+                .iter()
+                .any(|opt| opt.key == key && opt.values.contains(&value))
+            {
+                return Err("invalid Sega startup option".into());
+            }
+            match key {
+                SYSTEM => system = value,
+                PAD => pad = value,
+                _ => return Err("unknown Sega option".into()),
+            }
+        }
+        let (hardware, profile, image) = match content {
+            Content::None => (Hardware::Fixture(Machine::default()), 0, [0; 32]),
+            Content::Bytes(rom) => {
+                let (hw, id) = match System::resolve(rom, system)? {
+                    System::Sms => (Hardware::Eight(Box::new(Sms::new(rom, false))), 1),
+                    System::Gear => (Hardware::Eight(Box::new(Sms::new(rom, true))), 2),
+                    System::Genesis => {
+                        let six = match pad {
+                            "auto" => rom[0x190..0x1a0].contains(&b'6'),
+                            "3-button" => false,
+                            "6-button" => true,
+                            _ => return Err("unknown controller".into()),
+                        };
+                        (
+                            Hardware::Sixteen(Box::new(Genesis::new(rom, six))),
+                            if six { 4 } else { 3 },
+                        )
+                    }
+                };
+                (hw, id, *blake3::hash(rom).as_bytes())
+            }
+        };
+        Ok(Self {
+            hardware,
+            profile,
+            image,
+            audio: Vec::with_capacity(800),
+        })
+    }
     fn av_info(&self) -> AvInfo {
-        AvInfo {
-            geometry: Geometry {
-                width: WIDTH as u32,
-                height: HEIGHT as u32,
-                aspect_ratio: None,
-            },
-            frames_per_second: FPS as f64,
-            sample_rate_hz: SAMPLE_RATE as f64,
+        self.mode()
+    }
+    fn system_ram(&self) -> &[u8] {
+        match &self.hardware {
+            Hardware::Fixture(_) => &[],
+            Hardware::Eight(m) => &m.bus.board.ram,
+            Hardware::Sixteen(m) => &m.bus.ram,
         }
     }
-
+    fn save_ram_bytes(&self) -> usize {
+        match &self.hardware {
+            Hardware::Fixture(_) => 0,
+            Hardware::Eight(m) => m.bus.board.save.len(),
+            Hardware::Sixteen(m) => m.bus.board.save.len(),
+        }
+    }
+    fn init_save_ram(&self, bytes: &mut [u8]) {
+        bytes.fill(0xff);
+    }
+    fn state_bytes(&self) -> usize {
+        HEADER
+            + DIGEST
+            + match self.hardware {
+                Hardware::Fixture(_) => return 1,
+                Hardware::Eight(_) => Sms::SIZE,
+                Hardware::Sixteen(_) => Genesis::SIZE,
+            }
+    }
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        if bytes.len() != self.state_bytes() {
+            return Err("wrong state length".into());
+        }
+        if let Hardware::Fixture(m) = &self.hardware {
+            bytes[0] = m.column;
+            return Ok(());
+        }
+        let (body, hash) = bytes.split_at_mut(bytes.len() - DIGEST);
+        let mut w = Writer::new(&mut *body);
+        w.bytes(b"RFLXSEGA")?;
+        w.version(1)?;
+        w.bytes(&self.image)?;
+        w.write(&self.profile)?;
+        match &self.hardware {
+            Hardware::Eight(m) => m.encode(&mut w)?,
+            Hardware::Sixteen(m) => m.encode(&mut w)?,
+            Hardware::Fixture(_) => unreachable!(),
+        }
+        w.finish()?;
+        hash.copy_from_slice(blake3::hash(body).as_bytes());
+        Ok(())
+    }
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        if bytes.len() != self.state_bytes() {
+            return Err("wrong state length".into());
+        }
+        if let Hardware::Fixture(m) = &mut self.hardware {
+            if usize::from(bytes[0]) >= WIDTH {
+                return Err("invalid column".into());
+            }
+            m.column = bytes[0];
+            return Ok(());
+        }
+        let (body, hash) = bytes.split_at(bytes.len() - DIGEST);
+        if hash != blake3::hash(body).as_bytes() {
+            return Err("damaged snapshot".into());
+        }
+        let mut r = Reader::new(body);
+        if r.bytes(8)? != b"RFLXSEGA" {
+            return Err("not a Sega state".into());
+        }
+        r.version(1)?;
+        if r.bytes(32)? != self.image || r.read::<u8>()? != self.profile {
+            return Err("wrong cartridge or profile".into());
+        }
+        match &mut self.hardware {
+            Hardware::Eight(m) => m.restore(&mut r)?,
+            Hardware::Sixteen(m) => m.restore(&mut r)?,
+            Hardware::Fixture(_) => unreachable!(),
+        }
+        r.finish()?;
+        Ok(())
+    }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-        let pixels = self.0.step(frame.input(0, REVERSE) != 0);
-        frame.present(Pixels::Rgb565(&pixels));
-        let samples: [_; SAMPLE_RATE / FPS] = std::array::from_fn(|i| {
-            let left = if i % 100 < 50 { 2048 } else { -2048 };
-            StereoSample { left, right: -left }
-        });
-        frame.write_audio(&samples)?;
+        if let Hardware::Fixture(m) = &mut self.hardware {
+            frame.present(Pixels::Rgb565(&m.step(frame.input(0, REVERSE) != 0)));
+            let samples: [_; 800] = std::array::from_fn(|i| {
+                let left = if i % 100 < 50 { 2048 } else { -2048 };
+                StereoSample { left, right: -left }
+            });
+            frame.write_audio(&samples)?;
+            return Ok(Step::Continue);
+        }
+        let old = self.mode();
+        let pads = [0, 1].map(|port| buttons(frame.joypad(port)));
+        match &mut self.hardware {
+            Hardware::Eight(m) => {
+                frame.copy_save_ram_into(&mut m.bus.board.save)?;
+                m.frame(pads, &mut self.audio);
+                frame.copy_save_ram_from(&m.bus.board.save)?;
+            }
+            Hardware::Sixteen(m) => {
+                frame.copy_save_ram_into(&mut m.bus.board.save)?;
+                m.frame(pads, &mut self.audio);
+                frame.copy_save_ram_from(&m.bus.board.save)?;
+            }
+            Hardware::Fixture(_) => unreachable!(),
+        }
+        let mode = self.mode();
+        if mode != old && !frame.configure(mode) {
+            return Err("host rejected Sega video mode".into());
+        }
+        let pixels = match &self.hardware {
+            Hardware::Eight(m) => m.bus.video.pixels(),
+            Hardware::Sixteen(m) => m.bus.video.pixels(),
+            Hardware::Fixture(_) => unreachable!(),
+        };
+        let g = mode.geometry;
+        frame.present_rgb565(pixels, g.width, g.height, g.width as usize)?;
+        frame.write_audio_pairs(&self.audio)?;
         Ok(Step::Continue)
     }
-
     fn reset(&mut self) {
-        self.0 = Machine::default();
+        match &mut self.hardware {
+            Hardware::Fixture(m) => *m = Machine::default(),
+            Hardware::Eight(m) => m.reset(),
+            Hardware::Sixteen(m) => m.reset(),
+        }
     }
 }
 
@@ -93,15 +312,18 @@ impl retroflux_sdk::ObservedEmulator<retroflux_trace::watch::Watch> for Core {
             region: "display",
             offset: 0,
         };
+        let Hardware::Fixture(m) = &self.hardware else {
+            return Err("display watch requires the diagnostic fixture".into());
+        };
         if watch.target() != location {
             return Err("expected display byte zero".into());
         }
         watch.begin_frame();
-        // This fixture commits exactly one column store per step. For a CPU,
-        // instrument the store itself, not a before/after frame comparison.
-        let before = self.0.column;
+        let before = m.column;
         let result = self.run_frame(frame)?;
-        watch.store(location, 0, None, before, self.0.column);
+        if let Hardware::Fixture(m) = &self.hardware {
+            watch.store(location, 0, None, before, m.column);
+        }
         Ok(result)
     }
 }
