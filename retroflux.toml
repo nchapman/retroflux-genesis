@@ -35,6 +35,7 @@ group = "acceptance"
 plan = "suites/gameplay/acceptance/sms.json"
 pins = "suites/gameplay/acceptance/sms.sha256"
 workspace = "gameplay/sms"
+saves = { minimum_routes = 3 }
 
 [suites.gg]
 mode = "gg"
@@ -42,6 +43,7 @@ group = "acceptance"
 plan = "suites/gameplay/acceptance/gg.json"
 pins = "suites/gameplay/acceptance/gg.sha256"
 workspace = "gameplay/gg"
+saves = { minimum_routes = 3 }
 
 [suites.genesis]
 mode = "genesis"

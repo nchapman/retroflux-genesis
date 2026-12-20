@@ -1,9 +1,21 @@
 # retroflux-genesis
 
-Level 0: a synthetic moving bar and stereo tone, not a system emulator.
-`src/machine.rs` owns deterministic state, `src/lib.rs` adapts it to the
+A Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for NTSC-U
+Master System, Game Gear and Genesis (Mega Drive) cartridges. No BIOS is
+needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and
+Sega CD are outside the [acceptance scope](ROADMAP.md).
+
+[The 8-bit machines](src/sms.rs) and [Genesis](src/genesis.rs) share one
 [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/CORE_SDK.md),
-and `libretro/` exports the same implementation. No ROM or reference required.
+adapter in `src/lib.rs`. [The libretro export](libretro/) uses the same
+machines. With no content, the core runs a moving bar and stereo tone for
+ROM-free checks.
+
+Load a `.sms`, `.gg`, `.md`, `.gen` or `.bin` image. If the header is ambiguous,
+set `retroflux_genesis_system` to `sms`, `gg` or `genesis` before loading.
+`retroflux_genesis_pad` selects `auto` (cartridge header), `3-button` or
+`6-button` at startup. Snapshots are bound to the cartridge and profile;
+save RAM belongs to the host. Restore both for a full replay.
 
 Install mise and a C compiler/linker (on Linux also install `pkg-config`,
 `libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
@@ -21,7 +33,6 @@ builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
-The first check resolves dependencies. Commit the resulting `Cargo.lock`.
 See [quality checks](docs/quality.md) for coverage, dependency audits,
 advisory lints and ROM-free benchmark comparisons.
 `mise run build:export` builds the locked workspace in release mode. Try the
@@ -40,13 +51,11 @@ mise run lab -- conformance --core "$core"
 mise run lab -- core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
 ```
 
-Update the declarations as your core changes. These commands execute native
+These commands execute native
 code in-process and do not qualify a release or prove RetroArch support.
 
-Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
-Once suites are configured, `mise run doctor:public` checks public plans and
-pins without local files. CI skips this step while there are no suites; the
-task itself fails on an empty project. Neither CI nor `check` proves parity.
+See [PLAN.md](PLAN.md) for the architecture. `mise run doctor:public` checks
+public plans and pins without private files. Neither CI nor `check` proves parity.
 
 For acceptance, copy `retroflux.local.example.toml` to `retroflux.local.toml`
 and review every path before authorizing it. After `build:export`, run
@@ -56,7 +65,6 @@ Keep binaries, firmware, content, saves, recordings and credentials private.
 Loading a core runs native code; use only trusted libraries.
 See [gameplay verification](suites/gameplay/README.md) for project commands.
 
-`NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.
-Choose and document a license for your work separately. Review dependencies,
-reference provenance and redistribution rights before copying or publishing
-anything. Both packages start with publishing disabled.
+The [upstream terms](LICENSE-Genesis-Plus-GX.txt) restrict commercial use
+and redistribution. See [port provenance](NOTICE-Genesis-Plus-GX.md) for
+file-specific notices. `NOTICE-Retroflux` covers the starter material separately.
