@@ -423,6 +423,16 @@ pub(crate) struct Ym2612 {
 }
 
 impl Ym2612 {
+    /// The reset line clears synthesis and BUSY, not the sample clock or
+    /// the audio that has already been delivered to the output buffer.
+    pub(crate) fn reset(&mut self, at: u64) {
+        self.advance(at);
+        self.chip = Chip {
+            next: self.chip.next,
+            address: self.chip.address,
+            ..Chip::default()
+        };
+    }
     pub(crate) fn write(&mut self, at: u64, port: u8, value: u8) {
         if port & 1 == 0 {
             self.chip.address = u16::from(value) | (u16::from(port & 2) << 7);
@@ -459,7 +469,18 @@ impl Ym2612 {
     }
 
     pub(crate) fn at_boundary(&self, deadline: u64) -> bool {
-        self.pending.is_empty() && (deadline..deadline + SAMPLE + 1024).contains(&self.chip.next)
+        self.pending.is_empty() && self.chip.next == deadline.next_multiple_of(SAMPLE)
+    }
+    pub(crate) fn finish_frame(&mut self, end: u64) -> impl Iterator<Item = (u64, [i32; 2])> {
+        self.advance(end);
+        // GX sound_update consumes the frame's sample grid even when a
+        // straddling bus access ran the chip one sample further. Preserve
+        // oscillator/envelope state, but reset the write cursor to that grid.
+        let next = end.next_multiple_of(SAMPLE);
+        let excess = (self.chip.next - next) / SAMPLE;
+        self.pending.truncate(self.pending.len() - excess as usize);
+        self.chip.next = next;
+        self.drain()
     }
     pub(crate) fn drain(&mut self) -> impl Iterator<Item = (u64, [i32; 2])> {
         let start = self.chip.next - self.pending.len() as u64 * SAMPLE;

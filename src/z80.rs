@@ -322,6 +322,19 @@ impl State for Z80 {
 }
 
 impl Z80 {
+    /// Reset leaves the register file and stack pointer intact.
+    pub(crate) fn reset(&mut self) {
+        self.pc = 0;
+        self.wz = 0;
+        self.i = 0;
+        self.r = 0;
+        self.im = 0;
+        self.iff1 = false;
+        self.iff2 = false;
+        self.halted = false;
+        self.after_ei = false;
+        self.pending_nmi = false;
+    }
     /// The board supplies the power-on stack for BIOS-less startup.
     pub(crate) fn set_stack(&mut self, sp: u16) {
         self.sp = sp;

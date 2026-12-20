@@ -231,11 +231,14 @@ fn interrupt_enabled_by_word_move_allows_one_more_instruction() {
     let (mut cpu, mut bus) = setup(&[0x3080, 0x7001, 0x7002]); // MOVE.W D0,(A0); MOVEQ; MOVEQ
     cpu.r[8] = 0x400;
     cpu.set_sr(S);
+    cpu.refresh = 48 * CLOCK;
     bus.irq_on_write = Some((0x400, 4));
     bus.words(28 * 4, &[0, 0x500]);
     cpu.step(&mut bus);
     cpu.step(&mut bus);
     assert_eq!((cpu.r[0], cpu.pc, bus.level), (1, 0x104, 4));
+    assert_eq!(cpu.ticks, 52 * CLOCK);
+    assert_eq!(cpu.refresh, 48 * CLOCK);
     cpu.step(&mut bus);
     assert_eq!((cpu.r[0], cpu.pc, bus.level), (1, 0x500, 0));
     assert_eq!(cpu.ticks, 110 * CLOCK);

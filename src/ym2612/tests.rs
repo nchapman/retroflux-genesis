@@ -26,6 +26,20 @@ fn dac_uses_last_address_across_ports_and_preserves_muted_ladder_bias() {
 }
 
 #[test]
+fn crossing_instruction_clocks_but_does_not_present_the_lookahead_sample() {
+    let mut fm = Ym2612::default();
+    // A Z80 write ending 90 ticks late has already clocked the sample
+    // at +72 before GX drains only the samples due for the first frame.
+    write(&mut fm, FRAME + 90, 0x2b, 0x80);
+    assert_eq!(
+        fm.finish_frame(FRAME).count() as u64,
+        FRAME.div_ceil(SAMPLE)
+    );
+    assert_eq!(fm.chip.eg_clock, ((FRAME.div_ceil(SAMPLE) + 1) % 3) as u8);
+    assert_eq!(fm.finish_frame(2 * FRAME).next().unwrap().0, FRAME + 72);
+}
+
+#[test]
 fn busy_is_frame_relative_but_sample_phase_carries_over() {
     let mut ym = Ym2612::default();
     ym.advance(FRAME);

@@ -146,9 +146,9 @@ impl Z80 {
         let bit = (op >> 3) & 7;
         let addr = indexed.or_else(|| (reg == 6).then_some(self.hl));
         let value = if let Some(addr) = addr {
-            let value = self.read(bus, addr);
+            // GX samples memory-mapped status after charging the CB cycle.
             self.wait(1);
-            value
+            self.read(bus, addr)
         } else {
             self.reg(reg, Index::Hl)
         };

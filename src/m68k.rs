@@ -148,8 +148,19 @@ impl M68k {
         self.refresh = self.ticks / REFRESH * REFRESH + REFRESH;
     }
 
+    /// Earliest data access of the next instruction, including DRAM refresh.
+    pub(crate) fn dispatch_time(&self) -> u64 {
+        // GX executes the interrupt latency slot outside normal dispatch.
+        if self.ticks >= self.refresh && !self.stopped && !self.halted && self.delayed_irq == 0 {
+            self.ticks + 2 * CLOCK
+        } else {
+            self.ticks
+        }
+    }
+
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
         let level = bus.irq() & 7;
+        let dispatch = self.dispatch_time();
         let delayed = std::mem::take(&mut self.delayed_irq);
         if !self.halted && level != delayed && self.accepts(level) {
             if self.interrupt(bus, level).is_err() {
@@ -163,9 +174,9 @@ impl M68k {
             return;
         }
         let op = self.fetch(bus);
-        if self.ticks >= self.refresh {
+        if dispatch != self.ticks {
             self.refresh = self.ticks + REFRESH;
-            self.ticks += 2 * CLOCK;
+            self.ticks = dispatch;
         }
         let Some(base) = timing::cycles(op) else {
             self.handle_fault(bus, op, Fault::Exception(4), 0);

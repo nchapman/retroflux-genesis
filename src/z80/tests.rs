@@ -3,6 +3,7 @@ use super::*;
 struct TestBus {
     memory: Vec<u8>,
     irq: bool,
+    last_read: u64,
     inputs: Vec<(u64, u16)>,
     outputs: Vec<(u64, u16, u8)>,
     writes: Vec<(u64, u16, u8)>,
@@ -15,6 +16,7 @@ impl TestBus {
         Self {
             memory,
             irq: false,
+            last_read: 0,
             inputs: vec![],
             outputs: vec![],
             writes: vec![],
@@ -23,7 +25,8 @@ impl TestBus {
 }
 
 impl Bus for TestBus {
-    fn read(&mut self, _: u64, addr: u16) -> u8 {
+    fn read(&mut self, at: u64, addr: u16) -> u8 {
+        self.last_read = at;
         self.memory[usize::from(addr)]
     }
     fn write(&mut self, at: u64, addr: u16, value: u8) {
@@ -40,6 +43,18 @@ impl Bus for TestBus {
     fn irq(&self) -> bool {
         self.irq
     }
+}
+
+#[test]
+fn bit_samples_memory_mapped_busy_at_the_last_t_state() {
+    let mut bus = TestBus::new(&[0xcb, 0x7e]);
+    let mut cpu = Z80 {
+        hl: 0x4000,
+        ..Z80::default()
+    };
+    cpu.step(&mut bus);
+    assert_eq!(bus.last_read, 12 * 15);
+    assert_eq!(cpu.ticks, bus.last_read);
 }
 
 #[test]

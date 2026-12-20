@@ -81,6 +81,7 @@ impl Genesis {
         b.pads = [Pad::default(); 2];
         b.request = false;
         b.released = false;
+        b.fm.reset(self.deadline);
         b.bank = 0;
         self.main.reset(b);
     }
@@ -91,7 +92,9 @@ impl Genesis {
         b.input = input;
         loop {
             // A coincident bus grant wins over the next Z80 instruction.
-            let run_z = b.running() && self.sub.ticks < self.main.ticks;
+            let run_z = b.running()
+                && self.sub.ticks < self.main.dispatch_time()
+                && self.sub.ticks < self.deadline;
             let now = if run_z {
                 self.sub.ticks
             } else {
@@ -100,7 +103,7 @@ impl Genesis {
             if now >= self.deadline {
                 break;
             }
-            b.video.advance(now);
+            b.video.advance(now.min(self.main.ticks));
             if run_z {
                 let delay = if b.video.width() == 320 { 788 } else { 770 };
                 b.zirq = now >= FRAME && (delay..3420).contains(&(now % FRAME));
@@ -110,7 +113,7 @@ impl Genesis {
                 let was_running = b.running();
                 self.main.step(b);
                 if std::mem::take(&mut b.restart) {
-                    self.sub = Z80::default();
+                    self.sub.reset();
                 }
                 if !was_running && b.running() {
                     self.sub.ticks = b.dispatch.div_ceil(15) * 15;
@@ -121,8 +124,7 @@ impl Genesis {
             }
         }
         b.video.advance(self.deadline);
-        b.fm.advance(self.deadline);
-        for (at, sample) in b.fm.drain() {
+        for (at, sample) in b.fm.finish_frame(self.deadline) {
             b.sound.fm(at, sample);
         }
         b.sound.end_frame(self.deadline, audio);
@@ -254,6 +256,11 @@ impl Bus {
         }
     }
     fn vdp_write(&mut self, at: u64, a: u32, value: u16) {
+        // FIFO, DMA and display changes see the post-refresh bus time.
+        // GX leaves scanline transitions to the outer scheduler.
+        if at / 3420 == self.video.time() / 3420 {
+            self.video.advance(at);
+        }
         match a & 0x1c {
             0 => self.video.write_data(value),
             4 => {
@@ -328,6 +335,9 @@ impl m68k::Bus for Bus {
             0xa11100..=0xa111ff if a & 1 == 0 => self.request = v & 1 != 0,
             0xa11200..=0xa112ff if a & 1 == 0 => {
                 let released = v & 1 != 0;
+                if !released || !self.released {
+                    self.fm.reset(at);
+                }
                 self.restart |= released && !self.released;
                 self.released = released;
             }
@@ -370,7 +380,7 @@ impl z80::Bus for Bus {
         } else {
             self.bank | u32::from(a & 0x7fff)
         };
-        m68k::Bus::read8(self, at, addr)
+        m68k::Bus::read8(self, at + self.wait, addr)
     }
     fn write(&mut self, at: u64, a: u16, v: u8) {
         if a < 0x7f00 {
@@ -383,7 +393,7 @@ impl z80::Bus for Bus {
         } else {
             self.bank | u32::from(a & 0x7fff)
         };
-        m68k::Bus::write8(self, at, addr, v);
+        m68k::Bus::write8(self, at + self.wait, addr, v);
     }
 }
 
@@ -391,6 +401,74 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::m68k::Bus as _;
+
+    #[test]
+    fn refresh_before_display_enable_shifts_the_first_visible_pixel() {
+        let mut md = Genesis::new(&[0; 512], false);
+        let b = &mut md.bus;
+        for word in [
+            0x8004, 0x8114, 0x8f02, 0x8230, 0x8407, 0x8c81, 0x8d3f, 0xc002, 0,
+        ] {
+            b.write16(0, 0xc00004, word);
+        }
+        b.write16(0, 0xc00000, 14);
+        b.write16(0, 0xc00004, 0x4000);
+        b.write16(0, 0xc00004, 0);
+        for _ in 0..16 {
+            b.write16(0, 0xc00000, 0x1111);
+        }
+        // H40: 8 ticks/dot after tick 860, with 16 dots of pipeline delay.
+        let fetch = 70 * 3420 + 940;
+        b.video.advance(fetch);
+        b.instruction(fetch + 14, 84);
+        b.write16(fetch + 14, 0xc00004, 0x8154);
+        b.video.advance(FRAME);
+        assert_eq!(&b.video.pixels()[26..28], &[0, 0xe800]);
+    }
+
+    #[test]
+    fn z80_starts_before_a_bus_request_delayed_by_refresh() {
+        let mut rom = [0; 512];
+        rom[7] = 8;
+        // MOVE.W #$100,$a11100; BRA.S *
+        rom[8..18].copy_from_slice(&[0x33, 0xfc, 1, 0, 0, 0xa1, 0x11, 0, 0x60, 0xfe]);
+        let mut md = Genesis::new(&rom, false);
+        md.bus.released = true;
+        md.bus.zram[..3].copy_from_slice(&[0x32, 0x10, 0]);
+        md.bus.zram[16] = 1;
+        md.main.ticks += 128 * 7;
+        md.sub.ticks = md.main.ticks + 3;
+        md.frame([0; 2], &mut Vec::new());
+        assert!(md.bus.granted());
+        assert_eq!(md.bus.zram[16], 0);
+    }
+
+    #[test]
+    fn z80_psg_access_waits_for_the_main_bus_before_committing() {
+        let mut md = Genesis::new(&[0; 512], false);
+        let mut expected = Sound::genesis();
+        z80::Bus::write(&mut md.bus, 215, 0x7f11, 0x90);
+        expected.write(260, 0x90);
+        let mut a = vec![0; Sound::SIZE];
+        let mut b = a.clone();
+        retroflux_state::encode(&md.bus.sound, &mut a).unwrap();
+        retroflux_state::encode(&expected, &mut b).unwrap();
+        assert!(a == b);
+    }
+
+    #[test]
+    fn zreset_synchronizes_fm_before_clearing_busy() {
+        let mut md = Genesis::new(&[0; 512], false);
+        let b = &mut md.bus;
+        b.write16(0, 0xa11100, 0x100);
+        b.write16(0, 0xa11200, 0x100);
+        b.write8(1050, 0xa04000, 0x2b);
+        b.write8(1100, 0xa04001, 128);
+        assert_ne!(b.fm.read(1140, 0) & 128, 0);
+        b.write16(1150, 0xa11200, 0);
+        assert_eq!(b.fm.read(1160, 0), 0);
+        assert_eq!(b.fm.drain().count(), 2);
+    }
 
     #[test]
     fn granted_word_access_is_one_delayed_eight_bit_transfer() {
