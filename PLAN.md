@@ -81,3 +81,9 @@ Restore a candidate state mid-route and require an identical A/V suffix;
 reject corrupt or incompatible states without mutation. Verify save memory
 size, writes and persistence across a fresh load, plus no-save cartridges.
 Do not assume reference state files are portable.
+
+During hardware implementation, test repeated branching at cold power-on
+and mid-game. Try distinct inputs, restoring the same checkpoint after each
+branch, including the full cartridge save context. Require the chosen continuation
+to match an uninterrupted run exactly on every frame: video bytes, stereo
+samples, AV mode and changes, and subsequent machine and storage state.
