@@ -1,4 +1,6 @@
 //! Master System and Game Gear wiring. See NOTICE-Genesis-Plus-GX.md.
+#[cfg(feature = "diagnostics")]
+use crate::diagnostics::{Action, Address, Owner, Probe, Value::Byte};
 use crate::{
     FRAME, POWER_ON,
     cartridge::Sega8,
@@ -18,6 +20,8 @@ pub(crate) struct Sms {
 }
 
 pub(crate) struct Bus {
+    #[cfg(feature = "diagnostics")]
+    pub probe: Probe,
     pub board: Sega8,
     pub video: Vdp,
     sound: Sound,
@@ -40,6 +44,8 @@ impl Sms {
             pause: false,
             reset_clock: ResetClock::NEW,
             bus: Bus {
+                #[cfg(feature = "diagnostics")]
+                probe: Probe::default(),
                 board: Sega8::new(rom, gear),
                 video: Vdp::new(gear),
                 sound: Sound::new(gear),
@@ -55,7 +61,7 @@ impl Sms {
 
     fn run_until(&mut self, end: u64) {
         while self.cpu.ticks < end {
-            self.bus.video.advance(self.cpu.ticks);
+            self.bus.advance(self.cpu.ticks);
             self.cpu.step(&mut self.bus);
         }
     }
@@ -73,7 +79,7 @@ impl Sms {
         }
         self.deadline += FRAME;
         self.run_until(self.deadline);
-        self.bus.video.advance(self.cpu.ticks);
+        self.bus.advance(self.cpu.ticks);
         self.bus.sound.end_frame(self.deadline, audio);
     }
 
@@ -153,6 +159,14 @@ impl Sms {
 }
 
 impl Bus {
+    fn advance(&mut self, at: u64) {
+        #[cfg(feature = "diagnostics")]
+        let irq = self.video.irq();
+        self.video.advance(at);
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .irq(at, Owner::Z80, irq.into(), self.video.irq().into());
+    }
     fn pad(&self, second: bool) -> u8 {
         let [a, b] = self.pads.map(|p| !(p as u8) & 63);
         let mut data = if second { 0xf0 | b >> 2 } else { a | (b << 6) };
@@ -166,19 +180,47 @@ impl Bus {
 }
 
 impl z80::Bus for Bus {
+    #[cfg(feature = "diagnostics")]
+    fn trace_pc(&mut self, pc: Option<u16>) {
+        self.probe.instruction(Owner::Z80, pc.map(u32::from));
+    }
     fn irq(&self) -> bool {
         self.video.irq()
     }
     fn read(&mut self, _at: u64, addr: u16) -> u8 {
-        self.board.read(addr)
+        let value = self.board.read(addr);
+        #[cfg(feature = "diagnostics")]
+        self.probe.event(
+            _at,
+            Action::Read(Address::new(addr, self.board.location(addr)), Byte(value)),
+        );
+        value
     }
     fn write(&mut self, _at: u64, addr: u16, value: u8) {
-        self.board.write(addr, value);
+        #[cfg(feature = "diagnostics")]
+        self.probe.event(
+            _at,
+            Action::Write(Address::new(addr, self.board.location(addr)), Byte(value)),
+        );
+        if let Some(cell) = self.board.write_cell(addr, value) {
+            #[cfg(feature = "diagnostics")]
+            let before = *cell;
+            *cell = value;
+            #[cfg(feature = "diagnostics")]
+            self.probe.store(
+                _at,
+                Address::new(addr, self.board.location(addr)),
+                before,
+                value,
+            );
+        }
     }
     fn input(&mut self, at: u64, port: u16) -> u8 {
-        self.video.advance(at);
+        self.advance(at);
+        #[cfg(feature = "diagnostics")]
+        let irq = self.video.irq();
         let p = port as u8;
-        match p & 0xc1 {
+        let value = match p & 0xc1 {
             0 | 1 if self.gear && p < 6 => match p {
                 0 => self.serial[0] & !(self.pads[0] as u8 & 128),
                 1 => self.serial[1] | (self.serial[2] & 127),
@@ -198,10 +240,23 @@ impl z80::Bus for Bus {
                 self.pad(p & 1 != 0)
             }
             _ => 0xff,
+        };
+        #[cfg(feature = "diagnostics")]
+        {
+            self.probe
+                .event(at, Action::Read(Address::port(port), Byte(value)));
+            self.probe
+                .irq(at, Owner::Z80, irq.into(), self.video.irq().into());
         }
+        value
     }
     fn output(&mut self, at: u64, port: u16, value: u8) {
-        self.video.advance(at);
+        self.advance(at);
+        #[cfg(feature = "diagnostics")]
+        let irq = self.video.irq();
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .event(at, Action::Write(Address::port(port), Byte(value)));
         let p = port as u8;
         match p & 0xc1 {
             0 | 1 if self.gear && p < 7 => match p {
@@ -222,6 +277,9 @@ impl z80::Bus for Bus {
             0x81 => self.video.write_control(value),
             _ => (),
         }
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .irq(at, Owner::Z80, irq.into(), self.video.irq().into());
     }
 }
 

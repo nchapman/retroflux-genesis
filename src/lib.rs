@@ -1,6 +1,8 @@
 //! Sega Master System, Game Gear and Genesis native SDK adapter.
 #![forbid(unsafe_code)]
 mod cartridge;
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 mod genesis;
 mod m68k;
 mod machine;
@@ -305,32 +307,5 @@ impl Emulator for Core {
             Hardware::Eight(m) => m.reset(),
             Hardware::Sixteen(m) => m.reset(),
         }
-    }
-}
-
-#[cfg(feature = "diagnostics")]
-impl retroflux_sdk::ObservedEmulator<retroflux_trace::watch::Watch> for Core {
-    fn run_observed(
-        &mut self,
-        frame: &mut FrameContext<'_>,
-        watch: &mut retroflux_trace::watch::Watch,
-    ) -> Result<Step, CoreError> {
-        let location = retroflux_sdk::Location {
-            region: "display",
-            offset: 0,
-        };
-        let Hardware::Fixture(m) = &self.hardware else {
-            return Err("display watch requires the diagnostic fixture".into());
-        };
-        if watch.target() != location {
-            return Err("expected display byte zero".into());
-        }
-        watch.begin_frame();
-        let before = m.column;
-        let result = self.run_frame(frame)?;
-        if let Hardware::Fixture(m) = &self.hardware {
-            watch.store(location, 0, None, before, m.column);
-        }
-        Ok(result)
     }
 }

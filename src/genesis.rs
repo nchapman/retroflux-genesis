@@ -1,5 +1,11 @@
 //! Genesis motherboard. Port of GX genesis.c, mem68k.c, memz80.c, io_ctrl.c
 //! and system_frame_gen (see NOTICE-Genesis-Plus-GX.md).
+#[cfg(feature = "diagnostics")]
+use crate::diagnostics::{
+    Action, Address, Event, Owner, Probe,
+    Value::{Byte, Word},
+    location,
+};
 use crate::{
     FRAME, POWER_ON,
     cartridge::Linear,
@@ -22,6 +28,8 @@ pub(crate) struct Genesis {
 }
 
 pub(crate) struct Bus {
+    #[cfg(feature = "diagnostics")]
+    pub probe: Probe,
     pub board: Linear,
     pub ram: Box<[u8]>,
     pub video: Vdp,
@@ -49,6 +57,8 @@ const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0
 impl Genesis {
     pub fn new(rom: &[u8], six: bool) -> Self {
         let mut bus = Bus {
+            #[cfg(feature = "diagnostics")]
+            probe: Probe::default(),
             board: Linear::new(rom),
             ram: vec![0; 65536].into_boxed_slice(),
             video: Vdp::default(),
@@ -102,11 +112,20 @@ impl Genesis {
         // an earlier bank access in that slice sees the resulting DMA end.
         let start = self.deadline - FRAME;
         if start != 0 {
-            self.run_until(start + self.bus.video.vint_delay());
+            let vint = start + self.bus.video.vint_delay();
+            self.run_until(vint);
+            #[cfg(feature = "diagnostics")]
+            self.bus
+                .probe
+                .irq(vint, Owner::Z80, self.bus.zirq.into(), 1);
             self.bus.zirq = true;
         }
         for line in 1..=FRAME / LINE {
             self.run_until(start + line * LINE);
+            #[cfg(feature = "diagnostics")]
+            self.bus
+                .probe
+                .irq(start + line * LINE, Owner::Z80, self.bus.zirq.into(), 0);
             self.bus.zirq = false;
         }
         let b = &mut self.bus;
@@ -119,10 +138,15 @@ impl Genesis {
     fn run_until(&mut self, end: u64) {
         while self.main.ticks < end {
             let b = &mut self.bus;
-            b.video.advance(self.main.ticks);
+            b.advance(self.main.ticks);
             let was_running = b.running();
             self.main.step(b);
-            self.main.ticks += b.video.stall_after(self.main.ticks) + std::mem::take(&mut b.wait);
+            let stall = b.video.stall_after(self.main.ticks);
+            #[cfg(feature = "diagnostics")]
+            if stall != 0 {
+                b.probe.event(self.main.ticks, Action::Stall(stall));
+            }
+            self.main.ticks += stall + std::mem::take(&mut b.wait);
             b.duration = 0;
             if std::mem::take(&mut b.restart) {
                 self.sub.reset();
@@ -142,7 +166,7 @@ impl Genesis {
         if self.bus.running() {
             self.run_sub(end);
         }
-        self.bus.video.advance(end);
+        self.bus.advance(end);
     }
 
     fn run_sub(&mut self, end: u64) {
@@ -251,6 +275,8 @@ impl Bus {
     fn request_main_bus(&mut self, at: u64) -> u64 {
         let (delay, continuing) = self.video.z80_dma_wait(at + self.wait);
         self.zhold |= continuing;
+        #[cfg(feature = "diagnostics")]
+        self.probe.event(at + self.wait, Action::Stall(delay + 45));
         self.wait += delay + 45;
         at + self.wait
     }
@@ -308,14 +334,33 @@ impl Bus {
         // FIFO, DMA and display changes see the post-refresh bus time.
         // GX leaves scanline transitions to the outer scheduler.
         if at / 3420 == self.video.time() / 3420 {
-            self.video.advance(at);
+            self.advance(at);
         }
         match a & 0x1c {
             0 => self.video.write_data(value),
             4 => {
+                #[cfg(feature = "diagnostics")]
+                let irq = self.video.irq();
                 self.video.write_control(value);
+                #[cfg(feature = "diagnostics")]
+                self.probe.irq(at, Owner::M68k, irq, self.video.irq());
                 while let Some(addr) = self.video.dma_address() {
-                    self.video.external_word(at, self.data_word(addr));
+                    let word = self.data_word(addr);
+                    #[cfg(feature = "diagnostics")]
+                    self.probe.push(Event {
+                        ticks: at,
+                        owner: Owner::VdpDma,
+                        pc: None,
+                        action: Action::Read(
+                            Address {
+                                logical: addr,
+                                main: Some(addr),
+                                physical: self.memory_location(addr),
+                            },
+                            Word(word),
+                        ),
+                    });
+                    self.video.external_word(at, word);
                 }
             }
             16 | 20 => self.sound.write(at, value as u8),
@@ -329,31 +374,95 @@ impl Bus {
             _ => 0xff,
         }
     }
-    fn local_write(&mut self, at: u64, a: u16, v: u8) {
+    fn local_write(&mut self, at: u64, addr: u32, v: u8) {
+        let a = addr as u16 & 0x7fff;
         match a {
-            0..=0x3fff => self.zram[usize::from(a & 8191)] = v,
+            0..=0x3fff => {
+                let i = usize::from(a & 8191);
+                #[cfg(feature = "diagnostics")]
+                let before = self.zram[i];
+                self.zram[i] = v;
+                #[cfg(feature = "diagnostics")]
+                {
+                    let address = if addr > 0xffff {
+                        self.main_mapping(addr)
+                    } else {
+                        Self::local_mapping(a)
+                    };
+                    self.probe.store(at, address, before, v);
+                }
+            }
             0x4000..=0x5fff => self.fm.write(at, a as u8 & 3, v),
             0x6000..=0x60ff => self.bank = ((self.bank >> 1) | (u32::from(v & 1) << 23)) & 0xff8000,
             _ => (),
         }
     }
-}
 
-impl m68k::Bus for Bus {
-    fn instruction(&mut self, at: u64, duration: u64) {
-        self.dispatch = at;
-        self.duration = duration;
+    fn advance(&mut self, at: u64) {
+        #[cfg(feature = "diagnostics")]
+        let irq = self.video.irq();
+        self.video.advance(at);
+        #[cfg(feature = "diagnostics")]
+        self.probe.irq(at, Owner::M68k, irq, self.video.irq());
     }
-    fn irq(&self) -> u8 {
-        self.video.irq()
+
+    #[cfg(feature = "diagnostics")]
+    fn local_mapping(a: u16) -> Address {
+        let physical = match a {
+            0..=0x3fff => location("zram", usize::from(a & 8191)),
+            0x4000..=0x5fff => location("fm", usize::from(a & 3)),
+            0x6000..=0x60ff => location("bank", 0),
+            _ => location("unmapped", usize::from(a)),
+        };
+        Address::new(a, physical)
     }
-    fn acknowledge(&mut self, level: u8) {
-        self.video.acknowledge(level);
+
+    #[cfg(feature = "diagnostics")]
+    fn memory_location(&self, a: u32) -> retroflux_sdk::Location {
+        match a {
+            0..=0x7fffff => self.board.location(a),
+            0xe00000.. => location("system", a as u16 as usize),
+            _ => location("unmapped", a as usize),
+        }
     }
-    fn read8(&mut self, at: u64, addr: u32) -> u8 {
+
+    #[cfg(feature = "diagnostics")]
+    fn main_mapping(&self, a: u32) -> Address {
+        let physical = match a {
+            0xa00000..=0xa0ffff if self.granted() => {
+                Self::local_mapping(a as u16 & 0x7fff).physical
+            }
+            0xa10000..=0xa1001f => location("io", (a as usize >> 1) & 15),
+            0xa11100..=0xa112ff | 0xa130f1 => location("control", a as usize),
+            0xc00000..=0xdfffff if a & 0xe0 == 0 => location("vdp", (a & 31) as usize),
+            _ => self.memory_location(a),
+        };
+        Address {
+            logical: self.probe.banked.map_or(a, u32::from),
+            main: Some(a),
+            physical,
+        }
+    }
+
+    // Granted accesses complete after the accumulated Z80-bus waits.
+    #[cfg(feature = "diagnostics")]
+    fn trace_read(&mut self, at: u64, a: u32, value: crate::diagnostics::Value) {
+        let ticks = if (0xa00000..=0xa0ffff).contains(&a) && self.granted() {
+            at + self.wait
+        } else {
+            at
+        };
+        self.probe
+            .event(ticks, Action::Read(self.main_mapping(a), value));
+    }
+
+    // Word operations can use byte handlers without issuing extra attempts.
+    fn read_byte(&mut self, at: u64, addr: u32) -> u8 {
         let a = addr & 0xffffff;
         match a {
             0xa00000..=0xa0ffff if self.granted() => {
+                #[cfg(feature = "diagnostics")]
+                self.probe.event(at + self.wait, Action::Stall(7));
                 self.wait += 7;
                 self.local_read(at + self.wait, a as u16 & 0x7fff)
             }
@@ -365,22 +474,23 @@ impl m68k::Bus for Bus {
             _ => self.physical(a),
         }
     }
-    fn read16(&mut self, at: u64, addr: u32) -> u16 {
+    fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
         match a {
-            0xa00000..=0xa1001f => u16::from(self.read8(at, a)) * 0x101,
-            0xa11100..=0xa111ff => u16::from(!self.granted()) << 8,
-            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a),
-            _ => self.data_word(a),
-        }
-    }
-    fn write8(&mut self, at: u64, addr: u32, v: u8) {
-        let a = addr & 0xffffff;
-        match a {
-            0..=0x7fffff => self.board.write(a, v),
+            0..=0x7fffff => {
+                if let Some(cell) = self.board.write_cell(a) {
+                    #[cfg(feature = "diagnostics")]
+                    let before = *cell;
+                    *cell = v;
+                    #[cfg(feature = "diagnostics")]
+                    self.probe.store(at, self.main_mapping(a), before, v);
+                }
+            }
             0xa00000..=0xa0ffff if self.granted() => {
+                #[cfg(feature = "diagnostics")]
+                self.probe.event(at + self.wait, Action::Stall(7));
                 self.wait += 7;
-                self.local_write(at + self.wait, a as u16 & 0x7fff, v)
+                self.local_write(at + self.wait, a, v)
             }
             0xa10000..=0xa1001f if a & 1 != 0 => self.io_write(at, (a as usize >> 1) & 15, v),
             0xa11100..=0xa111ff if a & 1 == 0 => self.request = v & 1 != 0,
@@ -396,24 +506,90 @@ impl m68k::Bus for Bus {
             0xc00000..=0xdfffff if a & 0xe0 == 0 && (a & 16 == 0 || a & 1 != 0) => {
                 self.vdp_write(at, a, u16::from(v) * 0x101)
             }
-            0xe00000.. => self.ram[a as u16 as usize] = v,
+            0xe00000.. => {
+                let cell = &mut self.ram[a as u16 as usize];
+                #[cfg(feature = "diagnostics")]
+                let before = *cell;
+                *cell = v;
+                #[cfg(feature = "diagnostics")]
+                self.probe.store(at, self.main_mapping(a), before, v);
+            }
             _ => (),
         }
     }
+}
+
+impl m68k::Bus for Bus {
+    #[cfg(feature = "diagnostics")]
+    fn trace_pc(&mut self, pc: Option<u32>) {
+        self.probe.instruction(Owner::M68k, pc);
+    }
+    #[cfg(feature = "diagnostics")]
+    fn trace_refresh(&mut self, at: u64, wait: u64) {
+        self.probe.event(at, Action::Stall(wait));
+    }
+    fn instruction(&mut self, at: u64, duration: u64) {
+        self.dispatch = at;
+        self.duration = duration;
+    }
+    fn irq(&self) -> u8 {
+        self.video.irq()
+    }
+    fn acknowledge(&mut self, level: u8) {
+        #[cfg(feature = "diagnostics")]
+        let irq = self.video.irq();
+        self.video.acknowledge(level);
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .irq(self.video.time(), Owner::M68k, irq, self.video.irq());
+    }
+    fn read8(&mut self, at: u64, addr: u32) -> u8 {
+        let v = self.read_byte(at, addr);
+        #[cfg(feature = "diagnostics")]
+        self.trace_read(at, addr & 0xffffff, Byte(v));
+        v
+    }
+    fn read16(&mut self, at: u64, addr: u32) -> u16 {
+        let a = addr & 0xffffff;
+        let value = match a {
+            0xa00000..=0xa1001f => u16::from(self.read_byte(at, a)) * 0x101,
+            0xa11100..=0xa111ff => u16::from(!self.granted()) << 8,
+            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a),
+            _ => self.data_word(a),
+        };
+        #[cfg(feature = "diagnostics")]
+        self.trace_read(at, a, Word(value));
+        value
+    }
+    fn write8(&mut self, at: u64, addr: u32, v: u8) {
+        #[cfg(feature = "diagnostics")]
+        self.probe.event(
+            at,
+            Action::Write(self.main_mapping(addr & 0xffffff), Byte(v)),
+        );
+        self.write_byte(at, addr, v);
+    }
     fn write16(&mut self, at: u64, addr: u32, v: u16) {
         let a = addr & 0xffffff;
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .event(at, Action::Write(self.main_mapping(a), Word(v)));
         match a {
-            0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write8(at, a, (v >> 8) as u8),
+            0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
             _ => {
-                self.write8(at, a, (v >> 8) as u8);
-                self.write8(at, a + 1, v as u8);
+                self.write_byte(at, a, (v >> 8) as u8);
+                self.write_byte(at, a + 1, v as u8);
             }
         }
     }
 }
 
 impl z80::Bus for Bus {
+    #[cfg(feature = "diagnostics")]
+    fn trace_pc(&mut self, pc: Option<u16>) {
+        self.probe.instruction(Owner::Z80, pc.map(u32::from));
+    }
     fn data_phase(&mut self, at: u64) {
         self.zphase = at;
     }
@@ -421,33 +597,70 @@ impl z80::Bus for Bus {
     // GX's opcode and immediate-byte map mirrors ZRAM over the entire PC
     // space. Only data transfers decode the bank and hardware windows.
     fn fetch(&mut self, _at: u64, addr: u16) -> u8 {
-        self.zram[usize::from(addr & 8191)]
+        let i = usize::from(addr & 8191);
+        let value = self.zram[i];
+        #[cfg(feature = "diagnostics")]
+        self.probe.event(
+            _at,
+            Action::Read(Address::new(addr, location("zram", i)), Byte(value)),
+        );
+        value
     }
     fn irq(&self) -> bool {
         self.zirq
     }
     fn input(&mut self, _at: u64, _port: u16) -> u8 {
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .event(_at, Action::Read(Address::port(_port), Byte(0xff)));
         0xff
     }
-    fn output(&mut self, _at: u64, _port: u16, _value: u8) {}
+    fn output(&mut self, _at: u64, _port: u16, _value: u8) {
+        #[cfg(feature = "diagnostics")]
+        self.probe
+            .event(_at, Action::Write(Address::port(_port), Byte(_value)));
+    }
     fn read(&mut self, at: u64, a: u16) -> u8 {
         let at = at.max(self.zphase);
         if a < 0x7f00 {
-            return self.local_read(at + self.wait, a);
+            let value = self.local_read(at + self.wait, a);
+            #[cfg(feature = "diagnostics")]
+            self.probe.event(
+                at + self.wait,
+                Action::Read(Self::local_mapping(a), Byte(value)),
+            );
+            return value;
         }
         let at = self.request_main_bus(at);
+        #[cfg(feature = "diagnostics")]
+        {
+            self.probe.banked = Some(a);
+        }
         let addr = self.main_address(a);
         m68k::Bus::read8(self, at, addr)
     }
     fn write(&mut self, at: u64, a: u16, v: u8) {
         let at = at.max(self.zphase);
         if a < 0x7f00 {
-            self.local_write(at + self.wait, a, v);
+            #[cfg(feature = "diagnostics")]
+            self.probe.event(
+                at + self.wait,
+                Action::Write(Self::local_mapping(a), Byte(v)),
+            );
+            self.local_write(at + self.wait, a.into(), v);
             return;
         }
-        let at = self.request_main_bus(at);
         let addr = self.main_address(a);
-        m68k::Bus::write8(self, at, addr, v);
+        #[cfg(feature = "diagnostics")]
+        {
+            self.probe.banked = Some(a);
+            self.probe.event(
+                at + self.wait,
+                Action::Write(self.main_mapping(addr), Byte(v)),
+            );
+        }
+        let at = self.request_main_bus(at);
+        self.write_byte(at, addr, v);
     }
 }
 

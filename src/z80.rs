@@ -188,6 +188,8 @@ const C: u8 = 1;
 
 /// Absolute master ticks at the completion of each transfer.
 pub(crate) trait Bus {
+    #[cfg(feature = "diagnostics")]
+    fn trace_pc(&mut self, _pc: Option<u16>) {}
     // Some boards arbitrate data transfers after the full opcode cost,
     // rather than at the individual memory cycle. Does not include repeats.
     fn data_phase(&mut self, _at: u64) {}
@@ -353,9 +355,13 @@ impl Z80 {
     /// One instruction, one iteration of a repeating instruction, or interrupt entry.
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
         if self.pending_nmi || (self.iff1 && !self.after_ei && bus.irq()) {
+            #[cfg(feature = "diagnostics")]
+            bus.trace_pc(None);
             self.interrupt(bus);
             return;
         }
+        #[cfg(feature = "diagnostics")]
+        bus.trace_pc(Some(self.pc.wrapping_sub(u16::from(self.halted))));
         self.after_ei = false;
         self.refresh();
         if self.halted {

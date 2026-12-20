@@ -19,6 +19,10 @@ use retroflux_state::{Reader, State, Writer};
 static MUSASHI_NOTICE: &[u8; include_bytes!("m68k/NOTICE").len()] = include_bytes!("m68k/NOTICE");
 
 pub(crate) trait Bus {
+    #[cfg(feature = "diagnostics")]
+    fn trace_pc(&mut self, _pc: Option<u32>) {}
+    #[cfg(feature = "diagnostics")]
+    fn trace_refresh(&mut self, _at: u64, _wait: u64) {}
     fn instruction(&mut self, _at: u64, _duration: u64) {}
     fn read8(&mut self, at: u64, addr: u32) -> u8;
     fn read16(&mut self, at: u64, addr: u32) -> u16;
@@ -167,11 +171,17 @@ impl M68k {
             return;
         }
         if self.stopped || self.halted {
+            #[cfg(feature = "diagnostics")]
+            bus.trace_pc(None);
             self.ticks += 4 * CLOCK;
             return;
         }
+        #[cfg(feature = "diagnostics")]
+        bus.trace_pc(Some(self.pc & ADDRESS));
         let op = self.fetch(bus);
         if dispatch != self.ticks {
+            #[cfg(feature = "diagnostics")]
+            bus.trace_refresh(self.ticks, dispatch - self.ticks);
             self.refresh = self.ticks + REFRESH;
             self.ticks = dispatch;
         }
@@ -276,6 +286,8 @@ impl M68k {
         self.non_instruction = true;
         let sr = self.sr;
         self.set_sr(S | (sr & CCR) | (u16::from(level) << 8));
+        #[cfg(feature = "diagnostics")]
+        bus.trace_pc(None);
         bus.acknowledge(level);
         let mut target = self.read(bus, (24 + u32::from(level)) * 4, Long)?;
         if target == 0 {

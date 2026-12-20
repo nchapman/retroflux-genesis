@@ -86,21 +86,46 @@ impl Sega8 {
         if let Some(i) = self.save_offset(addr) {
             return self.save[i];
         }
+        if addr >= 0xc000 {
+            return self.ram[addr & 8191];
+        }
+        self.rom.get(self.rom_offset(addr)).copied().unwrap_or(0xff)
+    }
+
+    fn rom_offset(&self, addr: usize) -> usize {
         match addr {
-            0xc000.. => self.ram[addr & 8191],
-            0..1024 => self.rom[addr],
-            _ if self.save.is_empty() => self.rom[addr % self.rom.len()],
+            0..1024 => addr,
+            _ if self.save.is_empty() => addr % self.rom.len(),
             _ => {
                 let page = usize::from(self.pages[addr >> 14]) % self.rom.len().div_ceil(16384);
-                self.rom
-                    .get(page * 16384 + (addr & 16383))
-                    .copied()
-                    .unwrap_or(0xff)
+                page * 16384 + (addr & 16383)
             }
         }
     }
 
+    #[cfg(feature = "diagnostics")]
+    pub fn location(&self, address: u16) -> retroflux_sdk::Location {
+        use crate::diagnostics::location;
+        let addr = usize::from(address);
+        if let Some(i) = self.save_offset(addr) {
+            location("save", i)
+        } else if addr >= 0xc000 {
+            location("system", addr & 8191)
+        } else {
+            location("rom", self.rom_offset(addr))
+        }
+    }
+
+    #[cfg(test)]
     pub fn write(&mut self, address: u16, value: u8) {
+        if let Some(cell) = self.write_cell(address, value) {
+            *cell = value;
+        }
+    }
+
+    // Mapper writes take effect before selecting the backing byte, even
+    // when the write itself changes the upper window at FFFC.
+    pub fn write_cell(&mut self, address: u16, value: u8) -> Option<&mut u8> {
         let addr = usize::from(address);
         if addr >= 0xfffc && !self.save.is_empty() {
             let reg = addr & 3;
@@ -112,9 +137,11 @@ impl Sega8 {
                 % self.rom.len().div_ceil(16384)) as u8;
         }
         if let Some(i) = self.save_offset(addr) {
-            self.save[i] = value;
+            Some(&mut self.save[i])
         } else if addr >= 0xc000 {
-            self.ram[addr & 8191] = value;
+            Some(&mut self.ram[addr & 8191])
+        } else {
+            None
         }
     }
 }
@@ -164,20 +191,39 @@ impl Linear {
         (offset & self.shift == 0).then_some((offset >> self.shift) as usize)
     }
 
+    #[cfg(feature = "diagnostics")]
+    pub fn location(&self, addr: u32) -> retroflux_sdk::Location {
+        use crate::diagnostics::location;
+        if let Some(i) = self.cell(addr) {
+            location("save", i)
+        } else {
+            location("rom", self.rom_offset(addr))
+        }
+    }
+    fn rom_offset(&self, addr: u32) -> usize {
+        addr as usize & (self.rom.len().next_power_of_two() - 1)
+    }
+
     pub fn read(&self, addr: u32) -> u8 {
         if let Some(i) = self.cell(addr) {
             return self.save[i];
         }
-        let i = addr as usize & (self.rom.len().next_power_of_two() - 1);
+        let i = self.rom_offset(addr);
         self.rom.get(i).copied().unwrap_or(0xff)
     }
 
+    #[cfg(test)]
     pub fn write(&mut self, addr: u32, value: u8) {
-        if self.control & 2 == 0
-            && let Some(i) = self.cell(addr)
-        {
-            self.save[i] = value;
+        if let Some(cell) = self.write_cell(addr) {
+            *cell = value;
         }
+    }
+    pub fn write_cell(&mut self, addr: u32) -> Option<&mut u8> {
+        if self.control & 2 != 0 {
+            return None;
+        }
+        let i = self.cell(addr)?;
+        Some(&mut self.save[i])
     }
 }
 

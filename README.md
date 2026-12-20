@@ -33,6 +33,13 @@ builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
+For native transaction diagnostics, enable `--features diagnostics` and pass
+`retroflux_trace::watch::Watch` or `native_retroflux_genesis::diagnostics::Trace::new(limit)?`
+to `NativeSession::step_observed`. Watch `system` at a physical byte offset in
+`system_ram()` (`display` byte zero for the no-content fixture). Traces retain
+the first `limit` events across observed steps; check `dropped()` before drawing
+conclusions. See [the synthetic guests](tests/diagnostics.rs) for examples.
+
 See [quality checks](docs/quality.md) for coverage, dependency audits,
 advisory lints and ROM-free benchmark comparisons.
 `mise run build:export` builds the locked workspace in release mode. Try the
