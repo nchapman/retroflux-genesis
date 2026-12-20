@@ -42,3 +42,10 @@ group = "acceptance"
 plan = "suites/gameplay/acceptance/gg.json"
 pins = "suites/gameplay/acceptance/gg.sha256"
 workspace = "gameplay/gg"
+
+[suites.genesis]
+mode = "genesis"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/genesis.json"
+pins = "suites/gameplay/acceptance/genesis.sha256"
+workspace = "gameplay/genesis"

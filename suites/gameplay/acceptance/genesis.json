@@ -1,0 +1,1113 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=mega drive / genesis",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "sonic-md",
+      "content": "roms/Sonic The Hedgehog (USA, Europe).zip",
+      "recording": "recordings/sonic-md.rfr",
+      "goal": "Play Sonic The Hedgehog (USA, Europe). Press Start at the title, release and let Green Hill Zone load. Run right, jump with B, collect rings and avoid enemies. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "b",
+        "a",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true,
+      "milestones": [
+        {
+          "frame": 1440,
+          "label": "Sonic is curled into a ball above the log bridge in Green Hill Zone with 18 rings."
+        }
+      ]
+    },
+    {
+      "id": "sonic2-md",
+      "content": "roms/Sonic The Hedgehog 2 (World) (Rev B).zip",
+      "recording": "recordings/sonic2-md.rfr",
+      "goal": "Play Sonic The Hedgehog 2 (World) (Rev B). Run right in Emerald Hill Zone as Sonic, jump over badniks and collect rings. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "right",
+        "right+b",
+        "right+a",
+        "left"
+      ],
+      "decisions": 30,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1320,
+          "label": "Sonic curls into a blue ball high over the gap between two palm trees in Emerald Hill Zone with 100 points and one ring."
+        }
+      ]
+    },
+    {
+      "id": "altered-beast",
+      "content": "roms/Altered Beast (USA, Europe).zip",
+      "recording": "recordings/altered-beast.rfr",
+      "goal": "Play Altered Beast (USA, Europe). Walk right from the graveyard and punch or kick the zombies to score points. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "right",
+        "right+y",
+        "right+b",
+        "right+a"
+      ],
+      "decisions": 30,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 780,
+          "label": "The revived warrior kicks toward a purple zombie in the graveyard with 100 points on the HUD."
+        }
+      ]
+    },
+    {
+      "id": "strider",
+      "content": "roms/Strider (USA, Europe).zip",
+      "recording": "recordings/strider.rfr",
+      "goal": "Play Strider (USA, Europe). Move Hiryu right along the rooftops, slash soldiers and leap over obstacles. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "right",
+        "right+b",
+        "right+a",
+        "b"
+      ],
+      "decisions": 32,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "Hiryu is upside down in a somersault over a rifleman on the rooftop in front of a gold dome."
+        }
+      ]
+    },
+    {
+      "id": "ghouls-ghosts",
+      "content": "roms/Ghouls'n Ghosts (Japan, USA).zip",
+      "recording": "recordings/ghouls-ghosts.rfr",
+      "goal": "Play Ghouls'n Ghosts (Japan, USA). Take Arthur right through the graveyard, throw lances at enemies and jump over obstacles. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "right",
+        "right+b",
+        "right+a",
+        "b"
+      ],
+      "decisions": 32,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1260,
+          "label": "Arthur is down to his underwear beside the grave marker as a burst of fire appears in front of him in the graveyard."
+        }
+      ]
+    },
+    {
+      "id": "kombat2",
+      "content": "roms/Mortal Kombat II (World).zip",
+      "recording": "recordings/kombat2.rfr",
+      "goal": "Play Mortal Kombat II (World). Select a fighter in one-player mode. Approach and strike the opponent in round one with the extra face buttons X, L and R; try all three during combat. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+x",
+        "right+l",
+        "right+r",
+        "b"
+      ],
+      "decisions": 40,
+      "hold": 55,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2100,
+          "label": "Liu Kang reels backward from a close-range punch by the blue ninja in the opening round, with 97 on the clock."
+        }
+      ]
+    },
+    {
+      "id": "outrun",
+      "content": "roms/OutRun (USA, Europe).zip",
+      "recording": "recordings/outrun.rfr",
+      "goal": "Play OutRun (USA, Europe). Start the drive with the default music. Hold B to accelerate the Ferrari down the coastal highway and steer past traffic. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right+b",
+        "left+b"
+      ],
+      "decisions": 36,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "The red Ferrari has crested the hill and reached a palm-lined right curve on the coastal highway with 57 seconds left."
+        }
+      ]
+    },
+    {
+      "id": "fatal-labyrinth",
+      "content": "roms/Fatal Labyrinth (USA, Europe).zip",
+      "recording": "recordings/fatal-labyrinth.rfr",
+      "goal": "Play Fatal Labyrinth (USA, Europe). Begin on floor one. Explore the dungeon, pick up items and bump into monsters to fight them. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "up",
+        "right",
+        "down"
+      ],
+      "decisions": 36,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1620,
+          "label": "After descending the blue tiled room on floor one, the hero stands by the right doorway next to a red monster and a green slime."
+        }
+      ]
+    },
+    {
+      "id": "xmen2",
+      "content": "roms/X-Men 2 - Clone Wars (USA, Europe).zip",
+      "recording": "recordings/xmen2.rfr",
+      "goal": "Play X-Men 2 - Clone Wars (USA, Europe). Move right through the snowy cold open immediately, attack soldiers and jump up platforms. There is no title before the action. Do not press Start to pause. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "right",
+        "right+b",
+        "right+a",
+        "right+y"
+      ],
+      "decisions": 30,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 660,
+          "label": "Wolverine runs right through the snow past debris and red fragments between the two metal pillars."
+        }
+      ]
+    },
+    {
+      "id": "musha",
+      "content": "roms/MUSHA - Metallic Uniframe Super Hybrid Armor (USA).zip",
+      "recording": "recordings/musha.rfr",
+      "goal": "Play MUSHA - Metallic Uniframe Super Hybrid Armor (USA). Launch the mech and fire continuously at enemy aircraft. Sweep left and right to evade and pick up power chips. Press Start to skip intros and confirm defaults at menus; release between presses. Never pause in gameplay.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "up+b",
+        "left+b",
+        "right+b"
+      ],
+      "decisions": 34,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1680,
+          "label": "After using a special weapon, the mech is over the dark parallel tracks amid several orange fireballs with a nonzero score."
+        }
+      ]
+    },
+    {
+      "id": "aladdin",
+      "content": "roms/Aladdin (USA).zip",
+      "recording": "recordings/aladdin.rfr",
+      "goal": "Play Aladdin (USA). Press Start at the title and confirm defaults through setup; release between presses. Cross Agrabah Market, jumping past guards, slashing with the sword and collecting gems. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "right+y",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "Aladdin is airborne at the pole above the wooden walkway opposite a sword-wielding guard in Agrabah Market."
+        }
+      ]
+    },
+    {
+      "id": "bio-hazard",
+      "content": "roms/Bio Hazard Battle (USA, Europe).zip",
+      "recording": "recordings/bio-hazard.rfr",
+      "goal": "Play Bio Hazard Battle (USA, Europe). Press Start at the title and confirm defaults through setup; release between presses. Select the first craft, shoot alien creatures and maneuver through the opening terrain. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "a",
+        "b",
+        "right+b",
+        "up+b",
+        "down+b",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1680,
+          "label": "The ship holds a glowing green charge as an orange enemy explodes on the right and the score reaches 60."
+        }
+      ]
+    },
+    {
+      "id": "shinobi3",
+      "content": "roms/Shinobi III - Return of the Ninja Master (USA).zip",
+      "recording": "recordings/shinobi3.rfr",
+      "goal": "Play Shinobi III - Return of the Ninja Master (USA). Press Start at the title and confirm defaults through setup; release between presses. Advance Joe through the forest, dispatch ninja with shuriken and jump over obstacles. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "b",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "Joe leans backward in a close encounter with a green ninja under the trees in the forest."
+        }
+      ]
+    },
+    {
+      "id": "granada",
+      "content": "roms/Granada (Japan, USA) (Rev A).zip",
+      "recording": "recordings/granada.rfr",
+      "goal": "Play Granada (Japan, USA) (Rev A). Press Start at the title and confirm defaults through setup; release between presses. Drive the tank across the city firing the cannon, follow the radar and eliminate enemy vehicles. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "up+b",
+        "down+b",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "The blue tank has moved right of the yellow center line toward the grey wall with two enemies firing from the left."
+        }
+      ]
+    },
+    {
+      "id": "splatter2",
+      "content": "roms/Splatterhouse 2 (USA).zip",
+      "recording": "recordings/splatter2.rfr",
+      "goal": "Play Splatterhouse 2 (USA). Press Start at the title and confirm defaults through setup; release between presses. Move Rick to the right through the opening stage, punch monsters and jump over hazards. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "b",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1620,
+          "label": "Rick advances over a fallen red creature as another flies off to the right, with 600 points and one life pip left."
+        }
+      ]
+    },
+    {
+      "id": "phelios",
+      "content": "roms/Phelios (USA).zip",
+      "recording": "recordings/phelios.rfr",
+      "goal": "Play Phelios (USA). Press Start at the title and confirm defaults through setup; release between presses. Ride Pegasus through the first stage, charge and release attacks at flying enemies and dodge shots. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "left+b",
+        "right+b",
+        "up+b",
+        "start"
+      ],
+      "decisions": 32,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "The rider has steered Pegasus to the far right among the golden birds as a column of enemies descends just to the left."
+        }
+      ]
+    },
+    {
+      "id": "shinobi-revenge",
+      "content": "roms/Revenge of Shinobi, The (USA, Europe) (Rev B).zip",
+      "recording": "recordings/shinobi-revenge.rfr",
+      "goal": "Play Revenge of Shinobi, The (USA, Europe) (Rev B). Press Start at the title and confirm defaults through setup; release between presses. Advance right in round one, throwing shurikens at ninjas and jumping over obstacles. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "b",
+        "start"
+      ],
+      "decisions": 42,
+      "hold": 55,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2220,
+          "label": "Joe has advanced past the stone lanterns and is face to face with a swordsman at the foot of the stone steps."
+        }
+      ]
+    },
+    {
+      "id": "chameleon",
+      "content": "roms/Kid Chameleon (USA, Europe).zip",
+      "recording": "recordings/chameleon.rfr",
+      "goal": "Play Kid Chameleon (USA, Europe). Press Start at the title and confirm defaults through setup; release between presses. Move right along the first path in Blue Lake Woods. Jump into the question blocks and over enemies. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "b",
+        "start"
+      ],
+      "decisions": 30,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1260,
+          "label": "The Kid runs right toward a tree with the initial row of grey blocks now behind him."
+        }
+      ]
+    },
+    {
+      "id": "shark",
+      "content": "roms/Fire Shark (USA).zip",
+      "recording": "recordings/shark.rfr",
+      "goal": "Play Fire Shark (USA). Press Start at the title and confirm defaults through setup; release between presses. Hold B to fire from the red plane over the runway, weave around the enemy aircraft to survive. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "left+b",
+        "up+b",
+        "start"
+      ],
+      "decisions": 32,
+      "hold": 50,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "The red biplane has moved to the extreme right beyond the runway as a tank emerges beside a stone emplacement."
+        }
+      ]
+    },
+    {
+      "id": "truxton-md",
+      "content": "roms/Truxton (World).zip",
+      "recording": "recordings/truxton-md.rfr",
+      "goal": "Play Truxton (World). Press Start at the title and confirm defaults through setup; release between presses. Shoot at the approaching enemy wave, steering the red spacecraft out of harm's way in Stage 1. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "left+b",
+        "right+b",
+        "start"
+      ],
+      "decisions": 30,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "A large white skull blast fills the middle of the screen as the fighter reaches the right edge of Stage 1."
+        }
+      ]
+    },
+    {
+      "id": "flicky-md",
+      "content": "roms/Flicky (USA, Europe).zip",
+      "recording": "recordings/flicky-md.rfr",
+      "goal": "Play Flicky (USA, Europe). Press Start at the title and confirm defaults through setup; release between presses. Leap up to higher platforms and gather yellow chicks in Round 1. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+b",
+        "left",
+        "left+b",
+        "start"
+      ],
+      "decisions": 30,
+      "hold": 45,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "Flicky runs along the bottom floor to the right of the yellow exit door beneath a pair of blue windows in Round 1."
+        }
+      ]
+    },
+    {
+      "id": "robocod",
+      "content": "roms/James Pond II - Codename - Robocod (USA, Europe).zip",
+      "recording": "recordings/robocod.rfr",
+      "goal": "Play James Pond II - Codename - Robocod (USA, Europe). Press Start at the title and confirm defaults through setup; release between presses. Run right as James Pond and jump from ledge to ledge collecting items. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right",
+        "right+a",
+        "right+b",
+        "start"
+      ],
+      "decisions": 33,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1320,
+          "label": "James Pond is airborne above the spiked gap between two groups of blue and white toys inside the factory."
+        }
+      ]
+    },
+    {
+      "id": "ranger",
+      "content": "roms/Growl (USA).zip",
+      "recording": "recordings/ranger.rfr",
+      "goal": "Play Growl (USA). Press Start at the title and confirm defaults through setup; release between presses. Select one player and a ranger with START. Punch the enemies in the opening brawl with right+B. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right+b",
+        "right+a",
+        "right",
+        "start"
+      ],
+      "decisions": 35,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1980,
+          "label": "A large orange explosion fills the red barroom as the ranger is knocked flat and the wooden barrels vanish."
+        }
+      ]
+    },
+    {
+      "id": "steel",
+      "content": "roms/Steel Empire (USA).zip",
+      "recording": "recordings/steel.rfr",
+      "goal": "Play Steel Empire (USA). Press Start at the title and confirm defaults through setup; release between presses. Confirm the aircraft with START and take off. Shoot forward and evade enemies with up+B and down+B. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "right+b",
+        "up+b",
+        "down+b",
+        "b",
+        "start"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2100,
+          "label": "The aircraft is at the right edge above three green enemies and the purple domes of the city."
+        }
+      ]
+    },
+    {
+      "id": "axe",
+      "content": "roms/Golden Axe (World) (Rev A).zip",
+      "recording": "recordings/axe.rfr",
+      "goal": "Play Golden Axe (World) (Rev A). Press Start at the title and confirm defaults through setup; release between presses. Confirm the default character with Start without moving the cursor. Use right+B to attack enemies on the path. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "right",
+        "start"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2220,
+          "label": "The warrior has been knocked into the air at the right edge of the forest path by two club-wielding enemies."
+        }
+      ]
+    },
+    {
+      "id": "viento",
+      "content": "roms/El.Viento (USA).zip",
+      "recording": "recordings/viento.rfr",
+      "goal": "Play El.Viento (USA). Press Start at the title and confirm defaults through setup; release between presses. Skip intro with Start and run right throwing boomerangs in the city. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "Annet faces a gunman at the base of the metal stairs after advancing along the brick alley."
+        }
+      ]
+    },
+    {
+      "id": "chuck",
+      "content": "roms/DEcapAttack (USA, Europe, Korea).zip",
+      "recording": "recordings/chuck.rfr",
+      "goal": "Play DEcapAttack (USA, Europe, Korea). Press Start at the title and confirm defaults through setup; release between presses. Skip intro with Start until playing Chuck. Punch right through enemies and jump. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2100,
+          "label": "Chuck jumps above a small red and blue enemy near the water on the first island with two hearts showing."
+        }
+      ]
+    },
+    {
+      "id": "air",
+      "content": "roms/Air Buster (USA).zip",
+      "recording": "recordings/air.rfr",
+      "goal": "Play Air Buster (USA). Press Start at the title and confirm defaults through setup; release between presses. Use Start on menus then fly and shoot enemy aircraft in the seaside stage with B. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "up+b",
+        "start"
+      ],
+      "decisions": 42,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1980,
+          "label": "The fighter has flown to the upper right beside a row of four red enemies above the sea on the Seaside Front."
+        }
+      ]
+    },
+    {
+      "id": "dancer",
+      "content": "roms/Shadow Dancer - The Secret of Shinobi (World).zip",
+      "recording": "recordings/dancer.rfr",
+      "goal": "Play Shadow Dancer - The Secret of Shinobi (World). Press Start at the title and confirm defaults through setup; release between presses. Skip to Stage 1 with Start. Advance right with the dog and attack with B. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 42,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1260,
+          "label": "A red impact flash covers the ninja as he runs into the first enemy with the white dog alongside in the burning city."
+        }
+      ]
+    },
+    {
+      "id": "tracy",
+      "content": "roms/Dick Tracy (World).zip",
+      "recording": "recordings/tracy.rfr",
+      "goal": "Play Dick Tracy (World). Press Start at the title and confirm defaults through setup; release between presses. Skip news and story with Start. Move and shoot to the right on the first street. During gameplay keep moving and attacking, never use Start because it pauses. If paused resume immediately.",
+      "choices": [
+        "b",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 43,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2580,
+          "label": "Tracy fires to the right outside the police station in Stage 1-A, with a white flash at his pistol and 3:41 remaining."
+        }
+      ]
+    },
+    {
+      "id": "thunder2",
+      "content": "roms/Rolling Thunder 2 (USA).zip",
+      "recording": "recordings/thunder2.rfr",
+      "goal": "Play Rolling Thunder 2. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Move right, jump and shoot the masked men in the first area.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 37,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "The agent has fired on the masked attackers in front of the yellow building and the score reaches 500 in Round 1."
+        }
+      ]
+    },
+    {
+      "id": "thunder3",
+      "content": "roms/Rolling Thunder 3 (USA).zip",
+      "recording": "recordings/thunder3.rfr",
+      "goal": "Play Rolling Thunder 3. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Select a weapon, advance right and shoot guards in the first area.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 39,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2340,
+          "label": "The agent has run past the end of the chain-link fence toward a silver barrel on the dock in Round 1."
+        }
+      ]
+    },
+    {
+      "id": "axe2",
+      "content": "roms/Golden Axe II (World).zip",
+      "recording": "recordings/axe2.rfr",
+      "goal": "Play Golden Axe II. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Select a warrior and head right into battle with the monsters, swinging your sword.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 38,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2220,
+          "label": "The warrior recoils from an enemy kick by the tree and brick doorway in the village."
+        }
+      ]
+    },
+    {
+      "id": "turtles",
+      "content": "roms/Teenage Mutant Ninja Turtles - The Hyperstone Heist (USA).zip",
+      "recording": "recordings/turtles.rfr",
+      "goal": "Play Teenage Mutant Ninja Turtles - The Hyperstone Heist. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Pick a turtle then attack the Foot soldiers and advance right through the street.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 39,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "Leonardo has advanced into the group of Foot soldiers beneath the round sewer opening on the right."
+        }
+      ]
+    },
+    {
+      "id": "punisher",
+      "content": "roms/Punisher, The (USA).zip",
+      "recording": "recordings/punisher.rfr",
+      "goal": "Play Punisher, The. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Attack right with punches and kicks and advance through the bar.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 38,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "The Punisher jumps onto the bar by the bottle as two enemies approach from the right."
+        }
+      ]
+    },
+    {
+      "id": "target",
+      "content": "roms/Target Earth (USA).zip",
+      "recording": "recordings/target.rfr",
+      "goal": "Play Target Earth. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Move your armored unit right, shooting enemies on the ground.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1860,
+          "label": "The armored unit crests the rocky hill with a red explosion immediately behind it and projectiles overhead."
+        }
+      ]
+    },
+    {
+      "id": "midnight",
+      "content": "roms/Midnight Resistance (USA).zip",
+      "recording": "recordings/midnight.rfr",
+      "goal": "Play Midnight Resistance. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Run right shooting enemies in the opening level.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 36,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2160,
+          "label": "The soldier jumps onto the red stepped structure above a green enemy after leaving the jeep behind."
+        }
+      ]
+    },
+    {
+      "id": "atomic",
+      "content": "roms/Atomic Runner (USA).zip",
+      "recording": "recordings/atomic.rfr",
+      "goal": "Play Atomic Runner. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Run right and shoot the enemies to survive the first stage.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 36,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1980,
+          "label": "The runner reaches the far right of the blue corridor beside a burst of flame with the score up to 1200."
+        }
+      ]
+    },
+    {
+      "id": "trouble",
+      "content": "roms/Trouble Shooter (USA).zip",
+      "recording": "recordings/trouble.rfr",
+      "goal": "Play Trouble Shooter. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Fly to the right and shoot down enemies on the first stage.",
+      "choices": [
+        "right+b",
+        "up+b",
+        "down+b",
+        "start"
+      ],
+      "decisions": 36,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2100,
+          "label": "The pair flies beside the purple enemy formation over the city street while crescent shots and an explosion trail to the left."
+        }
+      ]
+    },
+    {
+      "id": "pond",
+      "content": "roms/James Pond - Underwater Agent (USA, Europe).zip",
+      "recording": "recordings/pond.rfr",
+      "goal": "Play James Pond - Underwater Agent. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Dive underwater, swim right and collect items.",
+      "choices": [
+        "right",
+        "right+b",
+        "up+right",
+        "start"
+      ],
+      "decisions": 34,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "James Pond has dived underwater and reached the rocky wall to the right of a floating yellow E with 350 points."
+        }
+      ]
+    },
+    {
+      "id": "gadget",
+      "content": "roms/Gadget Twins (USA).zip",
+      "recording": "recordings/gadget.rfr",
+      "goal": "Play Gadget Twins. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Choose one player and fly to the right shooting enemies.",
+      "choices": [
+        "right",
+        "right+b",
+        "up+b",
+        "start"
+      ],
+      "decisions": 38,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2220,
+          "label": "The red plane has crossed the cavern and is flying over the rocky crest above a wrapped present."
+        }
+      ]
+    },
+    {
+      "id": "circus",
+      "content": "roms/Great Circus Mystery Starring Mickey & Minnie, The (USA).zip",
+      "recording": "recordings/circus.rfr",
+      "goal": "Play Great Circus Mystery Starring Mickey & Minnie, The. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Guide Mickey right through the first stage jumping on enemies.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2220,
+          "label": "Mickey reaches the hilltop under the pennants with two little enemies on the slopes and balloons rising behind him."
+        }
+      ]
+    },
+    {
+      "id": "adam",
+      "content": "roms/Streets of Rage (World) (Rev A).zip",
+      "recording": "recordings/adam.rfr",
+      "goal": "Play Streets of Rage. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Choose one player and confirm the default character with Start, walk right and punch thugs in the street.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 46,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2340,
+          "label": "One gang member lies on the pavement as another approaches the player near the diner and parked car."
+        }
+      ]
+    },
+    {
+      "id": "axel",
+      "content": "roms/Streets of Rage 2 (USA).zip",
+      "recording": "recordings/axel.rfr",
+      "goal": "Play Streets of Rage 2. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Choose one player with Start and confirm your fighter with Start. Punch enemies and kick to the right.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2460,
+          "label": "Axel kicks a blue-clad gang member in front of the yellow street box with other enemies closing in."
+        }
+      ]
+    },
+    {
+      "id": "blaze",
+      "content": "roms/Streets of Rage 3 (USA).zip",
+      "recording": "recordings/blaze.rfr",
+      "goal": "Play Streets of Rage 3. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Confirm one player and a character with Start. In the warehouse, try X, L, R attacks and punch thugs with B.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+x",
+        "right+l",
+        "right+r",
+        "start"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2700,
+          "label": "Blaze has moved past a fallen thug to the right of the wooden crates inside the warehouse."
+        }
+      ]
+    },
+    {
+      "id": "mystic",
+      "content": "roms/Mystical Fighter (USA).zip",
+      "recording": "recordings/mystic.rfr",
+      "goal": "Play Mystical Fighter. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Choose one player and move right through the village, attack and jump past enemies.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 38,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1140,
+          "label": "The fighter is airborne over an opponent on the right of the wooden walkway with 150 points."
+        }
+      ]
+    },
+    {
+      "id": "tasmanian",
+      "content": "roms/Taz-Mania (World).zip",
+      "recording": "recordings/tasmanian.rfr",
+      "goal": "Play Taz-Mania. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Choose default difficulty with Start and run and spin right through the desert.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 39,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "Taz approaches a grey enemy on the desert ledge with the score up to 200."
+        }
+      ]
+    },
+    {
+      "id": "park",
+      "content": "roms/Marvel Land (USA).zip",
+      "recording": "recordings/park.rfr",
+      "goal": "Play Marvel Land. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Run and jump to the right in the first amusement park level, avoid or jump onto enemies.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 38,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2280,
+          "label": "The hero jumps high above the flowers and door near the top of the screen with the Ferris wheel receding behind him."
+        }
+      ]
+    },
+    {
+      "id": "enchanted",
+      "content": "roms/Alex Kidd in the Enchanted Castle (USA).zip",
+      "recording": "recordings/enchanted.rfr",
+      "goal": "Play Alex Kidd in the Enchanted Castle. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Run right, jump over cars and break blocks to collect coins.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 36,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "Alex has jumped past the first golden block and is running toward the red car in front of the house in Rookietown."
+        }
+      ]
+    },
+    {
+      "id": "robin",
+      "content": "roms/Adventures of Batman & Robin, The (USA).zip",
+      "recording": "recordings/robin.rfr",
+      "goal": "Play Adventures of Batman & Robin, The. First priority: repeatedly tap START (release between taps) to skip all logos, story, title, default player selections and stage cards until actual gameplay with HUD. If stuck on a menu press START again. Once playing, stop pressing Start and use movement and attack buttons. Select a hero then fight the enemies on the street, moving to the right.",
+      "choices": [
+        "right",
+        "right+b",
+        "right+a",
+        "start"
+      ],
+      "decisions": 44,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1680,
+          "label": "Batman runs past two purple attackers toward a trash can as another enemy descends from above with 120 points on the HUD."
+        }
+      ]
+    }
+  ]
+}

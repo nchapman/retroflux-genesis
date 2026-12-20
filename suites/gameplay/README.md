@@ -10,16 +10,42 @@ not parity with this emulator.
 - `compatibility/`: broader frozen comparisons, including known differences.
 - `diagnostics/`: live observations with explicit blockers, not parity claims.
 
-## Review one pilot per machine
+## Pinned reference and pilots
 
-Use one trusted Genesis Plus GX binary. Pin one mode at a time; complete
-all three pilots before scaling. These are proposed goals, not observations.
+The reference is the macOS ARM64 `genesis_plus_gx_libretro.dylib` from the
+[official nightly directory](https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/),
+reported as v1.7.4 [51348f6](https://github.com/ekeeke/Genesis-Plus-GX/tree/51348f65738b0c75f4b8b4488fbc67645e3769af).
+The directory moves; check the extracted binary against `retroflux.toml`.
+Build flags are not independently known. Observe the upstream
+[license and notices](https://github.com/ekeeke/Genesis-Plus-GX/blob/51348f65738b0c75f4b8b4488fbc67645e3769af/LICENSE.txt);
+no core or game data is redistributed here.
 
-| Mode | Candidate | What to watch for after cold boot | Target games |
-| --- | --- | --- | ---: |
-| `sms` | Alex Kidd in Miracle World | Move and punch a block in the opening stage | 25 |
-| `gg` | Sonic the Hedgehog | Move and jump in the opening stage, inside the LCD viewport | 25 |
-| `genesis` | Sonic the Hedgehog | Move and jump in Green Hill Zone | 50 |
+Each mode explicitly selects hardware, NTSC-U and 60 Hz with boot ROM,
+SMS FM, filters, frameskip, lock-on and expanded Game Gear view disabled.
+Genesis uses the reference's MAME YM2612 setting. Keep the reference's
+Joypad Auto behavior for these routes; the pilot results do not establish
+coverage of the extra six-button controls or battery saves.
+
+| Mode | AI pilot | Observed frame | Replay observation |
+| --- | --- | ---: | --- |
+| `sms` | Alex Kidd in Miracle World | 900 | Alex reached the lower right ledge and cleared blocks. |
+| `gg` | Sonic the Hedgehog | 780 | Sonic is airborne over a gap with four rings. |
+| `genesis` | Sonic the Hedgehog | 1440 | Sonic rolls over the bridge with 18 rings. |
+
+Each pilot ran 1,920 frames. These are reference self-matches, not candidate
+results. The GG and Genesis checkpoint previews diverged from live execution;
+use standalone Lab `playtest --preview replay --player model --env-file .env`
+with the case's exact choices, budget, options and goal in a fresh trial when
+this happens. The model still chooses every action. Never retain inputs from
+a diverging preview or replay.
+
+## Frozen coverage
+
+All 100 reviewed routes matched the pinned reference on video, audio and
+AV metadata: 25 SMS (46,470 frames), 25 GG (65,940) and 50 Genesis (102,310).
+See [Verify](#verify) to replay them offline. Each plan records the observed
+event and frame per case. These runs do not prove candidate parity, extra
+pad inputs or persistence. Keep these checks separate:
 
 1. Confirm the exact revision before accepting a title. Check the Alex Kidd
    reissue and the international English Game Gear Sonic in particular.
@@ -54,10 +80,27 @@ to install and pin the reviewed inputs.
 
 ## Verify
 
-Configure `retroflux.toml` and keep actual inputs and locks in `.retroflux/`.
-From the project root, `mise run lab -- suite list` starts empty. Once you
-have public plans and pins, run `mise run doctor:public` to validate them.
-This checks no private data and fails if no suites are configured.
+Implementation agents use frozen inputs, **not generation**. The release
+target is 100 games (25 SMS, 25 Game Gear, 50 Genesis). Expected suite IDs: `sms`, `gg`, `genesis`.
+Check `mise run lab -- suite list` and `mise run doctor:public`. An empty
+project or missing manifest means the handoff is incomplete. Do not turn
+a pilot into a passing release gate by itself.
+
+For each suite, obtain the matching private bundle from the recording owner:
+
+```text
+.retroflux/gameplay/<suite>/
+  lock.json
+  recordings/<case>.rfr
+  roms/<exact content name from plan>
+```
+
+The `roms` directory can link to the authorized collection for that mode.
+A content root in local configuration does not substitute for the recorded
+workspace. Keep filenames, recording checksums and lock bytes intact. Check
+the public plan and lock against `suites/gameplay/acceptance/<suite>.sha256`
+from the project root with `shasum -a 256 -c`. Stop on any difference.
+Never repair a missing private input by changing a pin.
 
 For acceptance, review the trusted paths in `retroflux.local.toml` first.
 The following local checks require real pins, private inputs and trusted
@@ -67,8 +110,21 @@ the release export and executes both cores for frozen acceptance replay.
 ```sh
 mise run build:export
 mise run doctor
+mise run lab -- --local retroflux.local.toml suite run --suite sms --case alex-kidd
+mise run lab -- --local retroflux.local.toml suite run --suite gg --case sonic-gg
+mise run lab -- --local retroflux.local.toml suite run --suite genesis --case sonic-md
 mise run verify
+mise run lab -- --local retroflux.local.toml suite transitions --group acceptance
 ```
+
+Run transitions **after** complete gameplay parity. Check per-probe
+counts, not only exit status: reset and full-context replay must cover
+every route. The project sets host-owned saves and checks `system`
+on restore and during replay. For suites with measured save coverage and
+a configured save minimum, run `mise run lab -- --local retroflux.local.toml suite saves --suite NAME`
+and require the write, state ownership and cold restart to be exercised.
+If frozen gameplay never writes a save, use a separate authorized persistence
+fixture and report that gap; do not relabel skipped probes as successes.
 
 No synthetic route counts as game coverage. Keep setup instructions,
 measured results and resolved investigations separate.
