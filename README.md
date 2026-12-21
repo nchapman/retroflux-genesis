@@ -1,5 +1,7 @@
 # retroflux-genesis
 
+[Source v0.2.0](https://github.com/nchapman/retroflux-genesis/tree/v0.2.0) · Technical preview (build from source)
+
 A Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for NTSC-U
 Master System, Game Gear and Genesis (Mega Drive) cartridges. No BIOS is
 needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and

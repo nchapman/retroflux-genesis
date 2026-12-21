@@ -1,4 +1,5 @@
 /target/
+/.pi/
 .retroflux/
 retroflux.local.toml
 mise.local.toml
