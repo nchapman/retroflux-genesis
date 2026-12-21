@@ -14,6 +14,9 @@ enum Binary {
 use Binary::*;
 
 impl M68k {
+    // Keep the large opcode map out of step's interrupt and refresh path.
+    // Inlining it slowed both the ADDQ loop and the mixed EA benchmark on ARM64.
+    #[inline(never)]
     #[decoder(16)]
     pub(super) fn execute(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
