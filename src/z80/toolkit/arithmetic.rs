@@ -43,7 +43,7 @@ fn arithmetic<W: Word + Clone>(
 
 impl Z80 {
     #[inline(always)]
-    pub(super) fn toolkit_alu(&mut self, action: u32, rhs: u8) {
+    pub(super) fn toolkit_alu(&mut self, action: u8, rhs: u8) {
         if matches!(action, 4..=6) {
             self.a = match action {
                 4 => self.a & rhs,
@@ -98,24 +98,20 @@ mod tests {
     #[test]
     fn every_accumulator_operation_matches_stock_on_all_byte_pairs_and_carries() {
         for action in 0..8 {
-            for f in [0, 0xff] {
-                for a in 0..=255 {
-                    for rhs in 0..=255 {
-                        let mut stock = Z80 {
-                            a,
-                            f,
-                            ..Z80::default()
-                        };
-                        let mut toolkit = stock.clone();
-                        stock.alu(action, rhs);
-                        toolkit.toolkit_alu(action.into(), rhs);
-                        assert_eq!(
-                            stock.af(),
-                            toolkit.af(),
-                            "action {action} A={a} rhs={rhs} F={f}"
-                        );
-                    }
-                }
+            for (a, rhs, f) in retroflux_cpu::byte_cases([0, 0xff]) {
+                let mut stock = Z80 {
+                    a,
+                    f,
+                    ..Z80::default()
+                };
+                let mut toolkit = stock.clone();
+                stock.alu(action, rhs);
+                toolkit.toolkit_alu(action, rhs);
+                assert_eq!(
+                    stock.af(),
+                    toolkit.af(),
+                    "action {action} A={a} rhs={rhs} F={f}"
+                );
             }
         }
     }

@@ -29,44 +29,44 @@ impl Z80 {
                 self.jump_relative(bus, self.bc >> 8 != 0);
             }
             Jr("00011000") => self.jump_relative(bus, true),
-            JrIf("001 cc:u2 000") => self.jump_relative(bus, self.condition(cc as u8)),
-            LoadPair("00 pair:u2 0001") => *self.pair_mut(pair as u8, index) = self.word(bus),
-            AddPair("00 pair:u2 1001") => self.sum_pair(index, pair as u8, false, false),
-            IndirectA("000 de:u1 load:u1 010") => {
-                self.transfer_a(bus, if de == 0 { self.bc } else { self.de }, load != 0);
+            JrIf("001 cc:b2 000") => self.jump_relative(bus, self.condition(cc)),
+            LoadPair("00 pair:b2 0001") => *self.pair_mut(pair, index) = self.word(bus),
+            AddPair("00 pair:b2 1001") => self.sum_pair(index, pair, false, false),
+            IndirectA("000 de:bool load:bool 010") => {
+                self.transfer_a(bus, if de { self.de } else { self.bc }, load);
             }
-            AbsolutePair("0010 load:u1 010") => self.transfer_word(bus, 2, index, load != 0),
-            AbsoluteA("0011 load:u1 010") => {
+            AbsolutePair("0010 load:bool 010") => self.transfer_word(bus, 2, index, load),
+            AbsoluteA("0011 load:bool 010") => {
                 let addr = self.word(bus);
-                self.transfer_a(bus, addr, load != 0);
+                self.transfer_a(bus, addr, load);
             }
-            IncDecPair("00 pair:u2 dec:u1 011") => {
+            IncDecPair("00 pair:b2 dec:bool 011") => {
                 self.wait(2);
-                let target = self.pair_mut(pair as u8, index);
-                *target = target.wrapping_add_signed(if dec == 0 { 1 } else { -1 });
+                let target = self.pair_mut(pair, index);
+                *target = target.wrapping_add_signed(if dec { -1 } else { 1 });
             }
-            IncDec("00 dst:u3 10 dec:u1") => self.modify_byte(bus, index, dst as u8, dec != 0),
-            LoadByte("00 dst:u3 110") => self.load_byte(bus, index, dst as u8),
-            Accumulator("00 action:u3 111") => self.accumulator(action as u8),
+            IncDec("00 dst:b3 10 dec:bool") => self.modify_byte(bus, index, dst, dec),
+            LoadByte("00 dst:b3 110") => self.load_byte(bus, index, dst),
+            Accumulator("00 action:b3 111") => self.accumulator(action),
 
-            Move("01 dst:u3 src:u3") => self.move_or_halt(bus, index, dst as u8, src as u8),
-            Register("10 action:u3 src:u3") => {
-                let rhs = self.alu_source(bus, index, src as u8);
+            Move("01 dst:b3 src:b3") => self.move_or_halt(bus, index, dst, src),
+            Register("10 action:b3 src:b3") => {
+                let rhs = self.alu_source(bus, index, src);
                 self.toolkit_alu(action, rhs);
             }
-            Immediate("11 action:u3 110") => {
+            Immediate("11 action:b3 110") => {
                 let rhs = self.byte(bus);
                 self.toolkit_alu(action, rhs);
             }
 
-            RetIf("11 cc:u3 000") => {
+            RetIf("11 cc:b3 000") => {
                 self.wait(1);
-                if self.condition(cc as u8) {
+                if self.condition(cc) {
                     self.ret(bus);
                 }
             }
             Return("11001001") => self.ret(bus),
-            Stack("11 pair:u2 0 push:u1 01") => self.stack_pair(bus, index, pair as u8, push != 0),
+            Stack("11 pair:b2 0 push:bool 01") => self.stack_pair(bus, index, pair, push),
             Exx("11011001") => {
                 swap(&mut self.bc, &mut self.shadow[1]);
                 swap(&mut self.de, &mut self.shadow[2]);
@@ -77,11 +77,11 @@ impl Z80 {
                 self.wait(2);
                 self.sp = self.index(index);
             }
-            JumpIf("11 cc:u3 010") => self.branch(bus, self.condition(cc as u8), false),
+            JumpIf("11 cc:b3 010") => self.branch(bus, self.condition(cc), false),
             Jump("11000011") => self.branch(bus, true, false),
-            CallIf("11 cc:u3 100") => self.branch(bus, self.condition(cc as u8), true),
+            CallIf("11 cc:b3 100") => self.branch(bus, self.condition(cc), true),
             Call("11001101") => self.branch(bus, true, true),
-            Port("1101 input:u1 011") => self.immediate_port(bus, input != 0),
+            Port("1101 input:bool 011") => self.immediate_port(bus, input),
             ExchangeSp("11100011") => {
                 self.wz = self.pop(bus);
                 self.wait(1);
@@ -90,10 +90,10 @@ impl Z80 {
                 *self.pair_mut(2, index) = self.wz;
             }
             ExchangeDeHl("11101011") => swap(&mut self.de, &mut self.hl),
-            Interrupts("1111 enable:u1 011") => {
-                self.iff1 = enable != 0;
-                self.iff2 = self.iff1;
-                self.after_ei = self.iff1;
+            Interrupts("1111 enable:bool 011") => {
+                self.iff1 = enable;
+                self.iff2 = enable;
+                self.after_ei = enable;
             }
             Restart("11 vector:u3 111") => {
                 self.wait(1);
@@ -210,13 +210,9 @@ impl Z80 {
     #[retroflux_cpu::decoder(8, identify = ed_row)]
     pub(super) fn toolkit_ed(&mut self, bus: &mut impl Bus, op: u8) {
         match op {
-            Port("01 reg:u3 00 output:u1") => self.register_port(bus, reg as u8, output != 0),
-            Arithmetic("01 pair:u2 add:u1 010") => {
-                self.sum_pair(Index::Hl, pair as u8, true, add == 0)
-            }
-            Transfer("01 pair:u2 load:u1 011") => {
-                self.transfer_word(bus, pair as u8, Index::Hl, load != 0)
-            }
+            Port("01 reg:b3 00 output:bool") => self.register_port(bus, reg, output),
+            Arithmetic("01 pair:b2 add:bool 010") => self.sum_pair(Index::Hl, pair, true, !add),
+            Transfer("01 pair:b2 load:bool 011") => self.transfer_word(bus, pair, Index::Hl, load),
             Neg("01 ... 100") => {
                 let value = std::mem::take(&mut self.a);
                 self.toolkit_alu(2, value);
@@ -226,32 +222,28 @@ impl Z80 {
                 self.iff1 = self.iff2;
             }
             Mode("01 . mode:r2 110") => self.im = [0, 0, 1, 2][mode],
-            Special("010 load:u1 refresh:u1 111") => {
+            Special("010 load:bool refresh:bool 111") => {
                 self.wait(1);
-                let reg = if refresh == 0 {
-                    &mut self.i
-                } else {
-                    &mut self.r
-                };
-                if load == 0 {
-                    *reg = self.a;
-                } else {
+                let reg = if refresh { &mut self.r } else { &mut self.i };
+                if load {
                     self.a = *reg;
                     self.f = (self.f & C) | sz(self.a) | if self.iff2 { PV } else { 0 };
+                } else {
+                    *reg = self.a;
                 }
             }
-            Digits("0110 left:u1 111") => self.rotate_digits(bus, left != 0),
-            Block("101 repeat:u1 dec:u1 0 io:u1 kind:u1") => {
-                let delta = if dec == 0 { 1 } else { -1 };
-                let more = if io == 0 {
-                    self.block_memory(bus, delta, kind != 0)
+            Digits("0110 left:bool 111") => self.rotate_digits(bus, left),
+            Block("101 repeat:bool dec:bool 0 io:bool kind:bool") => {
+                let delta = if dec { -1 } else { 1 };
+                let more = if io {
+                    self.block_io(bus, delta, kind)
                 } else {
-                    self.block_io(bus, delta, kind != 0)
+                    self.block_memory(bus, delta, kind)
                 };
                 self.hl = self.hl.wrapping_add_signed(delta);
-                if more && repeat != 0 {
+                if more && repeat {
                     self.pc = self.pc.wrapping_sub(2);
-                    if io == 0 {
+                    if !io {
                         self.wz = self.pc.wrapping_add(1);
                     }
                     self.wait(5);
@@ -285,7 +277,7 @@ impl Z80 {
     #[retroflux_cpu::decoder(8, identify = cb_row)]
     fn cb_result(&mut self, op: u8, value: u8, memory: bool) -> Option<u8> {
         match op {
-            Shift("00 action:u3 ...") => Some(self.rotate(action as u8, value)),
+            Shift("00 action:b3 ...") => Some(self.rotate(action, value)),
             Bit("01 bit:u3 ...") => {
                 let xy = if memory { (self.wz >> 8) as u8 } else { value };
                 let tested = value & (1 << bit);
@@ -302,18 +294,10 @@ impl Z80 {
     }
 }
 
-// Check the holes independently of the rows: only prefixes escape the base
-// decoder; ED 77 and 7F are undefined even within the otherwise regular group.
-const _: () = {
-    let mut op = 0;
-    loop {
-        assert!(Z80::base_row(op).is_none() == matches!(op, 0xcb | 0xdd | 0xed | 0xfd));
-        assert!(Z80::cb_row(op).is_some());
-        let defined = matches!(op, 0x40..=0x76 | 0x78..=0x7e | 0xa0..=0xa3 | 0xa8..=0xab | 0xb0..=0xb3 | 0xb8..=0xbb);
-        assert!(Z80::ed_row(op).is_some() == defined);
-        if op == 255 {
-            break;
-        }
-        op += 1;
-    }
-};
+// Only prefixes escape the base map. ED 77 and 7F are undefined.
+retroflux_cpu::assert_byte_map!(Z80::base_row, except 0xcb | 0xdd | 0xed | 0xfd);
+retroflux_cpu::assert_byte_map!(Z80::cb_row);
+retroflux_cpu::assert_byte_map!(
+    Z80::ed_row,
+    only 0x40..=0x76 | 0x78..=0x7e | 0xa0..=0xa3 | 0xa8..=0xab | 0xb0..=0xb3 | 0xb8..=0xbb,
+);

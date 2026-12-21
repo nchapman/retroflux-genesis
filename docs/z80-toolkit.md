@@ -12,10 +12,16 @@ This is a modified Rust port of Genesis Plus GX `core/z80/z80.c` at
 and the full credits and file-specific terms in `src/z80.rs`. No Sega or
 Z80 implementation was moved into the shared SDK.
 
+The maps bind register selectors as bytes (`dst:b3`) and direction bits
+as booleans (`dec:bool`). Compile-time checks list the base prefixes and
+defined ED ranges independently of the handlers. The shared byte-pair
+iterator supplies ALU test inputs; the guest still checks its own flags,
+including the undocumented X/Y bits and parity versus overflow.
+
 ## What was checked
 
-Base checkout `f33f945` plus the opt-in implementation, SDK and Lab
-`cfabb3361fd1290c7b9dca87a47558fff5119ec8`. Stock is the default. Both
+Base checkout `06ff228` plus typed operands and shared checks, SDK and Lab
+`a13f4aeeb9d5aae8702a282fd0ba77e21ead0495`. Stock is the default. Both
 release exports matched the same [pinned reference and frozen locks](../VERIFICATION.md#build-and-frozen-inputs)
 on video, audio and AV from power-on. Counts below are **per build**, not
 combined. Lifecycle counts are for the opt-in export.
@@ -36,9 +42,9 @@ execution. See [replay instructions](../suites/gameplay/README.md#verify) and
 Local SHA-256 digests:
 
 ```text
-Cargo.lock  e2000c869f207f7e3335735405e7fd8c918967e74f201729f886c204f3eb935d
-stock       a5036e34ec8e4cb0fcf92f15df6a31c6cbcc1403038f99427a7296b24741933e
-cpu-toolkit faaada9a72f73dc2e3828d913ad509bf89c2564a66d22d0bc07618363a154c93
+Cargo.lock  57c1f21cb6c43da2679f3c4adf3383de5b31e1751251512e73fef55cb337169d
+stock       ed97119d562c4f6f39ba6f208cea0e114123eb9d0dbff28bc672a7be4b8e80d8
+cpu-toolkit 164b65a1c24e682ed6eff46cd26d59a0667d03bc9c77950a3d5b74026c1a3f83
 ```
 
 `mise run test:cpu` compares every opcode byte in seven spaces from four
@@ -62,19 +68,20 @@ state and persistent data on a fresh machine. All digests matched.
 
 | System | Median route time change | Fastest to slowest change | Faster routes |
 | --- | ---: | ---: | ---: |
-| Master System | −4.53% | −10.14% to +0.89% | 24 / 25 |
-| Game Gear | −4.81% | −8.04% to +1.10% | 23 / 25 |
-| Genesis | −1.60% | −3.71% to +0.80% | 47 / 50 |
+| Master System | −3.92% | −8.70% to −0.41% | 25 / 25 |
+| Game Gear | −4.20% | −7.70% to −0.47% | 25 / 25 |
+| Genesis | not completed | — | — |
 
-The unweighted median across 100 routes was −2.82%. No route exceeded +2%.
+The timing run stopped before saving the Genesis results. The earlier
+100-route median of −2.82% belongs to `06ff228`, not this refinement.
 These are whole-machine times, not isolated CPU speedups. Ten eight-bit
 routes were used while selecting dispatch; this is not a fresh holdout or a
-cross-platform result. The release benchmark executable grew by 18,320 bytes.
+cross-platform result. The release benchmark executable grew by 18,144 bytes.
 
 The straightforward checked decoder took about 10–11% longer than stock on
 the initial eight-bit sample. Generating literal arms from the base map and
 inlining the operand helpers removed that cost without a handwritten 256-byte
-list. This did **not** make the implementation smaller: roughly 371 nonblank,
+list. This did **not** make the implementation smaller: roughly 358 nonblank,
 non-comment production lines in the toolkit modules versus 344 in the
 stock-only handler functions, excluding common machinery. The benefits here
 are checked coverage and named fields, not less code to maintain.

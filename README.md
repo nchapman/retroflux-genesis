@@ -6,7 +6,7 @@ needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and
 Sega CD are outside the [acceptance scope](ROADMAP.md).
 
 [The 8-bit machines](src/sms.rs) and [Genesis](src/genesis.rs) share one
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/cfabb3361fd1290c7b9dca87a47558fff5119ec8/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/a13f4aeeb9d5aae8702a282fd0ba77e21ead0495/CORE_SDK.md),
 adapter in `src/lib.rs`. [The libretro export](libretro/) uses the same
 machines. With no content, the core runs a moving bar and stereo tone for
 ROM-free checks.
