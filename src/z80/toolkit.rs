@@ -3,6 +3,7 @@
 //! terms and notices in ../z80.rs. The machine owns all prefix fetches and timing.
 
 use super::alu::sz;
+use super::base::{ByteOperand, Reg};
 use super::*;
 use std::mem::swap;
 
@@ -15,6 +16,10 @@ impl Z80 {
     // operation selectors. Keep the less frequent CB and ED maps compact.
     #[inline(always)]
     #[retroflux_cpu::decoder(8, specialize, identify = base_row)]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "byte specialization repeats the same operand branches across literal arms"
+    )]
     pub(super) fn base(&mut self, bus: &mut impl Bus, op: u8, index: Index) {
         match op {
             Nop(0x00) => {}
@@ -45,13 +50,27 @@ impl Z80 {
                 let target = self.pair_mut(pair, index);
                 *target = target.wrapping_add_signed(if dec { -1 } else { 1 });
             }
-            IncDec("00 dst:b3 10 dec:bool") => self.modify_byte(bus, index, dst, dec),
-            LoadByte("00 dst:b3 110") => self.load_byte(bus, index, dst),
+            IncDec("00 dst:b3 10 dec:bool") => {
+                let target = self.resolve_byte(bus, index, dst, 5);
+                let old = target.read(self, bus);
+                if matches!(target, ByteOperand::Memory(_)) {
+                    self.wait(1);
+                }
+                let result = self.inc_dec(old, dec);
+                target.write(self, bus, result);
+            }
+            LoadByte("00 dst:b3 110") => {
+                // LD (IX+d),n fetches d before n and needs only two internal cycles.
+                let target = self.resolve_byte(bus, index, dst, 2);
+                let value = self.byte(bus);
+                target.write(self, bus, value);
+            }
             Accumulator("00 action:b3 111") => self.accumulator(action),
 
             Move("01 dst:b3 src:b3") => self.move_or_halt(bus, index, dst, src),
             Register("10 action:b3 src:b3") => {
-                let rhs = self.alu_source(bus, index, src);
+                let source = self.resolve_byte(bus, index, src, 5);
+                let rhs = source.read(self, bus);
                 self.alu(action, rhs);
             }
             Immediate("11 action:b3 110") => {
@@ -106,17 +125,6 @@ impl Z80 {
     }
 
     #[inline(always)]
-    fn alu_source(&mut self, bus: &mut impl Bus, index: Index, src: u8) -> u8 {
-        if src == 6 {
-            let addr = self.operand_addr(bus, index, 5);
-            self.read(bus, addr)
-        } else {
-            self.index_half_delay(index, src, src);
-            self.reg(src, index)
-        }
-    }
-
-    #[inline(always)]
     fn jump_relative(&mut self, bus: &mut impl Bus, taken: bool) {
         let offset = self.byte(bus) as i8;
         if taken {
@@ -154,55 +162,6 @@ impl Z80 {
                 [self.a, self.f] = value.to_be_bytes();
             } else {
                 *self.pair_mut(pair, index) = value;
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn modify_byte(&mut self, bus: &mut impl Bus, index: Index, dst: u8, dec: bool) {
-        if dst == 6 {
-            let addr = self.operand_addr(bus, index, 5);
-            let old = self.read(bus, addr);
-            self.wait(1);
-            let result = self.inc_dec(old, dec);
-            self.write(bus, addr, result);
-        } else {
-            self.index_half_delay(index, dst, dst);
-            let result = self.inc_dec(self.reg(dst, index), dec);
-            self.set_reg(dst, index, result);
-        }
-    }
-
-    #[inline(always)]
-    fn load_byte(&mut self, bus: &mut impl Bus, index: Index, dst: u8) {
-        if dst == 6 {
-            let addr = self.operand_addr(bus, index, 2);
-            let value = self.byte(bus);
-            self.write(bus, addr, value);
-        } else {
-            self.index_half_delay(index, dst, dst);
-            let value = self.byte(bus);
-            self.set_reg(dst, index, value);
-        }
-    }
-
-    #[inline(always)]
-    fn move_or_halt(&mut self, bus: &mut impl Bus, index: Index, dst: u8, src: u8) {
-        // H and L beside an indexed memory operand are *not* index halves.
-        match (dst, src) {
-            (6, 6) => self.halted = true,
-            (6, _) => {
-                let addr = self.operand_addr(bus, index, 5);
-                self.write(bus, addr, self.reg(src, Index::Hl));
-            }
-            (_, 6) => {
-                let addr = self.operand_addr(bus, index, 5);
-                let value = self.read(bus, addr);
-                self.set_reg(dst, Index::Hl, value);
-            }
-            _ => {
-                self.index_half_delay(index, dst, src);
-                self.set_reg(dst, index, self.reg(src, index));
             }
         }
     }
@@ -255,23 +214,24 @@ impl Z80 {
     }
 
     pub(super) fn cb(&mut self, bus: &mut impl Bus, op: u8, indexed: Option<u16>) {
-        let reg = op & 7;
-        let addr = indexed.or_else(|| (reg == 6).then_some(self.hl));
-        let value = if let Some(addr) = addr {
+        // DD/FD CB always targets memory. Its register field is a second,
+        // plain-register destination, never a source or an index half.
+        let (target, copy) = match (indexed, Reg::decode(op & 7)) {
+            (Some(addr), reg) => (ByteOperand::Memory(addr), reg),
+            (None, None) => (ByteOperand::Memory(self.hl), None),
+            (None, Some(reg)) => (ByteOperand::Register(reg, Index::Hl), None),
+        };
+        let memory = matches!(target, ByteOperand::Memory(_));
+        if memory {
             // GX samples memory-mapped status after charging the CB cycle.
             self.wait(1);
-            self.read(bus, addr)
-        } else {
-            self.reg(reg, Index::Hl)
-        };
-        // Indexed operations can write both memory and a plain register.
+        }
+        let value = target.read(self, bus);
         // BIT only observes the operand, including the undocumented aliases.
-        if let Some(result) = self.cb_result(op, value, addr.is_some()) {
-            if let Some(addr) = addr {
-                self.write(bus, addr, result);
-            }
-            if reg != 6 {
-                self.set_reg(reg, Index::Hl, result);
+        if let Some(result) = self.cb_result(op, value, memory) {
+            target.write(self, bus, result);
+            if let Some(reg) = copy {
+                reg.write(self, Index::Hl, result);
             }
         }
     }

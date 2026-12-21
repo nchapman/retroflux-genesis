@@ -259,6 +259,94 @@ fn mixed_prefixes_select_the_last_index_and_displacement_keeps_plain_hl() {
 }
 
 #[test]
+fn index_halves_charge_once_even_when_both_operands_use_the_index() {
+    // LD IXH,n; LD IXL,IXH; ADD A,IXL
+    let mut bus = TestBus::new(0, &[0xdd, 0x26, 0x37, 0xdd, 0x6c, 0xdd, 0x85]);
+    let mut cpu = Z80 {
+        hl: 0x1234,
+        ix: 0x5678,
+        ..Z80::default()
+    };
+    cpu.step(&mut bus);
+    assert_eq!(cpu.ix, 0x3778);
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(
+        (cpu.ix, cpu.hl, cpu.a, cpu.ticks),
+        (0x3737, 0x1234, 0x37, 450)
+    );
+    assert_eq!(
+        bus.events,
+        [
+            Fetch(60, 0, 0xdd),
+            Fetch(120, 1, 0x26),
+            Fetch(180, 2, 0x37),
+            Fetch(240, 3, 0xdd),
+            Fetch(300, 4, 0x6c),
+            Fetch(375, 5, 0xdd),
+            Fetch(435, 6, 0x85),
+        ]
+    );
+}
+
+#[test]
+fn indexed_inc_reuses_the_wrapped_address_after_the_internal_cycle() {
+    let mut bus = TestBus::new(0, &[0xfd, 0x34, 0x80]);
+    let mut cpu = Z80 {
+        iy: 0x7f,
+        ..Z80::default()
+    };
+    cpu.step(&mut bus);
+    assert_eq!((cpu.pc, cpu.wz, cpu.iy), (3, 0xffff, 0x7f));
+    assert_eq!(
+        bus.events,
+        [
+            Fetch(60, 0, 0xfd),
+            Fetch(120, 1, 0x34),
+            Fetch(165, 2, 0x80),
+            Read(285, 0xffff, 0xa5),
+            Write(345, 0xffff, 0xa6),
+        ]
+    );
+}
+
+#[test]
+fn indexed_bit_aliases_only_read_and_never_copy_to_registers() {
+    for op in 0x40..=0x47 {
+        let code = [0xdd, 0xcb, 0xfd, op];
+        let mut cpu = Z80 {
+            pc: 0,
+            ticks: 0,
+            ..registers()
+        };
+        let mut bus = TestBus::new(0, &code);
+        cpu.step(&mut bus);
+        assert_eq!(
+            cpu,
+            Z80 {
+                pc: 4,
+                ticks: 300,
+                r: 0x80,
+                wz: 0x2800,
+                f: XY | Z | H | PV | C,
+                ..registers()
+            },
+            "DD CB FD {op:02x}"
+        );
+        assert_eq!(
+            bus.events,
+            [
+                Fetch(60, 0, 0xdd),
+                Fetch(120, 1, 0xcb),
+                Fetch(165, 2, 0xfd),
+                Fetch(210, 3, op),
+                Read(300, 0x2800, 0xe4),
+            ]
+        );
+    }
+}
+
+#[test]
 fn indexed_cb_fetches_displacement_then_opcode_without_refresh() {
     let mut cpu = Z80 {
         ticks: 0,
@@ -282,6 +370,31 @@ fn indexed_cb_fetches_displacement_then_opcode_without_refresh() {
             Fetch(330, 5, 0x04),
             Read(420, 0x2800, 0xe4),
             Write(465, 0x2800, 0xc9),
+        ]
+    );
+}
+
+#[test]
+fn ed_port_selector_six_discards_input_and_outputs_zero_without_touching_memory() {
+    let mut bus = TestBus::new(0, &[0xed, 0x70, 0xed, 0x71]);
+    let mut cpu = Z80 {
+        a: 0x55,
+        hl: 0x1000,
+        f: C,
+        ..Z80::default()
+    };
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!((cpu.a, cpu.hl, cpu.f), (0x55, 0x1000, S | PV | C));
+    assert_eq!(
+        bus.events,
+        [
+            Fetch(60, 0, 0xed),
+            Fetch(120, 1, 0x70),
+            Input(180, 0, 0x81),
+            Fetch(240, 2, 0xed),
+            Fetch(300, 3, 0x71),
+            Output(360, 0, 0),
         ]
     );
 }

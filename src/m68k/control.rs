@@ -7,7 +7,7 @@ impl M68k {
     pub(super) fn misc(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
             Lea("0100 x:r3 1 11 ......") => {
-                self.r[x + 8] = self.address(bus, op, Long);
+                self.r[x + 8] = self.address(bus, op);
                 Ok(())
             }
             Chk("0100 x:r3 1 10 ......") => {
@@ -29,12 +29,12 @@ impl M68k {
                     return self.unary(bus, op, Size::decode(width), SubX);
                 }
                 let ea = self.ea(bus, op, Word);
-                self.store(bus, ea, Word, self.sr.into())
+                self.store(bus, ea, self.sr.into())
             }
             Clr("0100 0010 width:b2 ......") => {
                 let size = Size::decode(width);
                 let ea = self.ea(bus, op, size);
-                self.store(bus, ea, size, 0)?;
+                self.store(bus, ea, 0)?;
                 self.logic(size, 0);
                 Ok(())
             }
@@ -50,9 +50,9 @@ impl M68k {
                 if width != 3 {
                     let size = Size::decode(width);
                     let ea = self.ea(bus, op, size);
-                    let value = self.load(bus, ea, size)?;
+                    let value = self.load(bus, ea)?;
                     let result = self.logic(size, !value);
-                    return self.store(bus, ea, size, result);
+                    return self.store(bus, ea, result);
                 }
                 self.supervisor()?;
                 let sr = self.source(bus, op, Word)?;
@@ -60,11 +60,11 @@ impl M68k {
             }
             Nbcd("0100 1000 00 ......") => {
                 let ea = self.ea(bus, op, Byte);
-                let src = self.load(bus, ea, Byte)?;
+                let src = self.load(bus, ea)?;
                 let write = src != 0 || self.sr & X != 0;
                 let result = self.decimal(false, 0, src);
                 if write {
-                    self.store(bus, ea, Byte, result)?;
+                    self.store(bus, ea, result)?;
                 }
                 Ok(())
             }
@@ -73,7 +73,7 @@ impl M68k {
                     self.r[y] = self.logic(Long, self.r[y].rotate_left(16));
                     return Ok(());
                 }
-                let addr = self.address(bus, op, Long);
+                let addr = self.address(bus, op);
                 self.push(bus, Long, addr)
             }
             ExtOrMovem("0100 1 read:bool 00 1 long:bool mode:b3 y:r3") => {
@@ -92,11 +92,11 @@ impl M68k {
                     Size::decode(width)
                 };
                 let ea = self.ea(bus, op, size);
-                let value = self.load(bus, ea, size)?;
+                let value = self.load(bus, ea)?;
                 self.logic(size, value);
                 // The Mega Drive bus inhibits the TAS memory writeback.
                 if width == 3
-                    && let Ea::Reg(r) = ea
+                    && let Ea::Reg(r, _) = ea
                 {
                     self.r[r] |= 128;
                 }
@@ -104,7 +104,7 @@ impl M68k {
             }
             System("0100 1110 01 ......") => self.system(bus, op),
             JsrOrJmp("0100 1110 1 jump:bool ......") => {
-                let target = self.address(bus, op, Long);
+                let target = self.address(bus, op);
                 if !jump {
                     self.push(bus, Long, self.pc)?;
                 }
@@ -117,9 +117,9 @@ impl M68k {
 
     fn unary(&mut self, bus: &mut impl Bus, op: u16, size: Size, kind: alu::Arithmetic) -> Exec {
         let ea = self.ea(bus, op, size);
-        let value = self.load(bus, ea, size)?;
+        let value = self.load(bus, ea)?;
         let result = self.arithmetic(kind, size, 0, value);
-        self.store(bus, ea, size, result)
+        self.store(bus, ea, result)
     }
 
     fn movem(&mut self, bus: &mut impl Bus, op: u16, reg: usize, size: Size, read: bool) -> Exec {
@@ -129,7 +129,7 @@ impl M68k {
         let mut addr = if pre || post {
             self.r[reg]
         } else {
-            self.address(bus, op, size)
+            self.address(bus, op)
         };
         for bit in 0..16 {
             if list & (1 << bit) == 0 {
@@ -145,9 +145,7 @@ impl M68k {
                 }
             } else {
                 if read {
-                    // Only the transfers themselves use program-space alignment;
-                    // the trailing data read below sees the original low bit.
-                    let source = if op & 63 >= 58 { addr & !1 } else { addr };
+                    let source = size.data_address(op, addr);
                     self.r[bit] = size.extend(self.read(bus, source, size)?);
                 } else {
                     self.write(bus, addr, size, self.r[bit])?;
@@ -177,10 +175,10 @@ impl M68k {
             Trap("0100 1110 0100 vector:b4") => Err(Fault::Exception(32 + vector)),
             Link("0100 1110 0101 0 y:r3") => {
                 let reg = 8 + y;
-                self.r[SP] = self.r[SP].wrapping_sub(4);
-                self.write(bus, self.r[SP], Long, self.r[reg])?;
+                let addr = self.predecrement(SP, Long);
+                self.write(bus, addr, Long, self.r[reg])?;
                 self.r[reg] = self.r[SP];
-                self.r[SP] = self.r[SP].wrapping_add(self.fetch(bus) as i16 as u32);
+                self.r[SP] = self.displaced(bus, self.r[SP]);
                 Ok(())
             }
             Unlink("0100 1110 0101 1 y:r3") => {

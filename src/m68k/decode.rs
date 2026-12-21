@@ -101,10 +101,10 @@ impl M68k {
             Cmpi("0000 1100 width:b2 ......") => {
                 self.immediate_op(bus, op, width, Arithmetic(Compare))
             }
-            DynamicBitOrMovep("0000 x:r3 1 kind:b2 mode:b3 ...") => {
+            DynamicBitOrMovep("0000 x:r3 1 kind:b2 mode:b3 y:r3") => {
                 if mode == 1 {
                     let size = if kind & 1 == 0 { Word } else { Long };
-                    self.movep(bus, op, x, size, kind >= 2)
+                    self.movep(bus, self.r[8 + y], x, size, kind >= 2)
                 } else {
                     self.bit(bus, op, self.r[x], kind)
                 }
@@ -137,11 +137,11 @@ impl M68k {
         let size = Size::decode(width);
         let src = self.immediate(bus, size);
         let ea = self.ea(bus, op, size);
-        self.apply_binary(bus, ea, size, src, kind)
+        self.apply_binary(bus, ea, src, kind)
     }
 
-    fn movep(&mut self, bus: &mut impl Bus, op: u16, x: usize, size: Size, write: bool) -> Exec {
-        let mut addr = self.address(bus, 40 | (op & 7), size);
+    fn movep(&mut self, bus: &mut impl Bus, base: u32, x: usize, size: Size, write: bool) -> Exec {
+        let mut addr = self.displaced(bus, base);
         let mut result = 0;
         for i in (0..size as u32).rev() {
             if write {
@@ -161,7 +161,7 @@ impl M68k {
         let size = if op & 63 < 8 { Long } else { Byte };
         let mask = 1 << (index & (8 * size as u32 - 1));
         let ea = self.ea(bus, op, size);
-        let dst = self.load(bus, ea, size)?;
+        let dst = self.load(bus, ea)?;
         self.flag(Z, dst & mask == 0);
         let result = match kind {
             0 => return Ok(()),
@@ -172,7 +172,7 @@ impl M68k {
         if mask > 0xffff {
             self.ticks += 2 * CLOCK;
         }
-        self.store(bus, ea, size, result)
+        self.store(bus, ea, result)
     }
 
     fn move_data(&mut self, bus: &mut impl Bus, op: u16, size: Size, mode: u8, dst: usize) -> Exec {
@@ -181,12 +181,13 @@ impl M68k {
             self.r[8 + dst] = size.extend(src);
             return Ok(());
         }
+        // MOVE encodes its destination register before the mode bits.
         let ea = self.ea(bus, u16::from(mode) << 3 | dst as u16, size);
         self.logic(size, src);
-        if size == Long && mode == 4 {
-            return self.write_reverse(bus, self.r[8 + dst], src);
+        match ea {
+            Ea::Mem(addr, Long) if mode == 4 => self.write_reverse(bus, addr, src),
+            _ => self.store(bus, ea, src),
         }
-        self.store(bus, ea, size, src)
     }
 
     fn quick(&mut self, bus: &mut impl Bus, op: u16, size: Size, n: u32, sub: bool) -> Exec {
@@ -201,7 +202,7 @@ impl M68k {
             return Ok(());
         }
         let ea = self.ea(bus, op, size);
-        self.apply_binary(bus, ea, size, src, Arithmetic(if sub { Sub } else { Add }))
+        self.apply_binary(bus, ea, src, Arithmetic(if sub { Sub } else { Add }))
     }
 
     fn conditional(&mut self, bus: &mut impl Bus, op: u16, cc: u16) -> Exec {
@@ -212,7 +213,7 @@ impl M68k {
                 let count = (self.r[r] as u16).wrapping_sub(1);
                 self.put(r, Word, count.into());
                 if count != 0xffff {
-                    self.pc = self.pc.wrapping_add(self.fetch(bus) as i16 as u32);
+                    self.pc = self.displaced(bus, self.pc);
                     self.ticks = self.ticks.wrapping_sub(2 * CLOCK);
                     return Ok(());
                 }
@@ -225,7 +226,7 @@ impl M68k {
             self.ticks += 2 * CLOCK;
         }
         let ea = self.ea(bus, op, Byte);
-        self.store(bus, ea, Byte, if yes { 255 } else { 0 })
+        self.store(bus, ea, if yes { 255 } else { 0 })
     }
 
     fn branch(&mut self, bus: &mut impl Bus, cc: u8, disp: u32) -> Exec {
@@ -265,20 +266,14 @@ impl M68k {
         let (src, dest) = if reverse {
             (self.r[x] & size.mask(), ea)
         } else {
-            (self.load(bus, ea, size)?, Ea::Reg(x))
+            (self.load(bus, ea)?, Ea::Reg(x, size))
         };
-        self.apply_binary(bus, dest, size, src, kind)
+        self.apply_binary(bus, dest, src, kind)
     }
 
-    fn apply_binary(
-        &mut self,
-        bus: &mut impl Bus,
-        dest: Ea,
-        size: Size,
-        src: u32,
-        kind: Binary,
-    ) -> Exec {
-        let dst = self.load(bus, dest, size)?;
+    fn apply_binary(&mut self, bus: &mut impl Bus, dest: Ea, src: u32, kind: Binary) -> Exec {
+        let size = dest.size();
+        let dst = self.load(bus, dest)?;
         let result = match kind {
             Or => self.logic(size, dst | src),
             Xor => self.logic(size, dst ^ src),
@@ -290,7 +285,7 @@ impl M68k {
             Arithmetic(op) => self.arithmetic(op, size, dst, src),
             Decimal { add } => self.decimal(add, dst, src),
         };
-        self.store(bus, dest, size, result)
+        self.store(bus, dest, result)
     }
 
     fn address_arithmetic(
@@ -316,15 +311,18 @@ impl M68k {
 
     fn pair(&mut self, bus: &mut impl Bus, op: u16, x: usize, size: Size, kind: Binary) -> Exec {
         // CMPM postincrements both operands; memory X/BCD pairs predecrement.
-        let mode = if kind == Arithmetic(Compare) {
-            24
-        } else if op & 8 != 0 {
-            32
-        } else {
-            0
+        let operand = |cpu: &mut Self, reg: usize| {
+            if kind == Arithmetic(Compare) {
+                Ea::Mem(cpu.postincrement(8 + reg, size), size)
+            } else if op & 8 != 0 {
+                Ea::Mem(cpu.predecrement(8 + reg, size), size)
+            } else {
+                Ea::Reg(reg, size)
+            }
         };
-        let src = self.source(bus, mode | (op & 7), size)?;
-        let ea = self.ea(bus, mode | x as u16, size);
-        self.apply_binary(bus, ea, size, src, kind)
+        let source = operand(self, (op & 7) as usize);
+        let src = self.load(bus, source)?;
+        let ea = operand(self, x);
+        self.apply_binary(bus, ea, src, kind)
     }
 }

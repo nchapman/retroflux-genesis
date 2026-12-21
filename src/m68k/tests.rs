@@ -1,12 +1,20 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    Read8(u32),
+    Read16(u32),
+    Write8(u32, u8),
+    Write16(u32, u16),
+}
+use Access::*;
+
 #[derive(Clone, Default)]
 struct Ram {
     bytes: Vec<u8>,
     level: u8,
     irq_on_write: Option<(u32, u8)>,
-    reads: Vec<(u64, u32)>,
-    writes: Vec<(u64, u32, u16)>,
+    events: Vec<(u64, Access)>,
 }
 
 impl Ram {
@@ -28,17 +36,17 @@ impl Ram {
 
 impl Bus for Ram {
     fn read8(&mut self, at: u64, a: u32) -> u8 {
-        self.reads.push((at, a));
+        self.events.push((at, Read8(a)));
         self.bytes[a as usize & 0xfff]
     }
 
     fn read16(&mut self, at: u64, a: u32) -> u16 {
-        self.reads.push((at, a));
+        self.events.push((at, Read16(a)));
         self.word(a as usize & 0xfff)
     }
 
     fn write8(&mut self, at: u64, a: u32, v: u8) {
-        self.writes.push((at, a, v.into()));
+        self.events.push((at, Write8(a, v)));
         self.bytes[a as usize & 0xfff] = v;
     }
 
@@ -48,7 +56,7 @@ impl Bus for Ram {
         {
             self.level = level;
         }
-        self.writes.push((at, a, v));
+        self.events.push((at, Write16(a, v)));
         self.words(a as usize & 0xfff, &[v]);
     }
 
@@ -72,6 +80,146 @@ fn setup(program: &[u16]) -> (M68k, Ram) {
     let mut cpu = M68k::default();
     cpu.reset(&mut ram);
     (cpu, ram)
+}
+
+#[test]
+fn indexed_modes_use_extension_pc_and_ignore_scale_bits() {
+    // LEA (-3,PC,D2.W),A0; LEA (-1,A0,A1.L),A2. Do not align LEA targets.
+    let (mut cpu, mut bus) = setup(&[0x41fb, 0x27fd, 0x45f0, 0x98ff]);
+    cpu.r[2] = 0x1234_fffe;
+    cpu.r[9] = 0x10002;
+    bus.events.clear();
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[8], cpu.pc), (0xfd, 0x104));
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[10], cpu.pc), (0x100fe, 0x108));
+    assert_eq!(
+        bus.events,
+        [
+            (40 * CLOCK, Read16(0x100)),
+            (40 * CLOCK, Read16(0x102)),
+            (40 * CLOCK, Read16(0x104)),
+            (52 * CLOCK, Read16(0x106)),
+            (52 * CLOCK, Read16(0x108)),
+        ]
+    );
+}
+
+#[test]
+fn pc_relative_data_aligns_words_but_not_bytes() {
+    for (opcode, access, value) in [
+        (0x103a, Read8(0x301), 0x34),
+        (0x303a, Read16(0x300), 0x1234),
+    ] {
+        // MOVE.B/W ($1ff,PC),D0
+        let (mut cpu, mut bus) = setup(&[opcode, 0x1ff]);
+        bus.words(0x300, &[0x1234]);
+        bus.events.clear();
+        cpu.step(&mut bus);
+        assert_eq!((cpu.r[0], cpu.pc, cpu.ticks), (value, 0x104, 52 * CLOCK));
+        assert_eq!(
+            bus.events,
+            [Read16(0x100), Read16(0x102), Read16(0x104), access].map(|event| (40 * CLOCK, event))
+        );
+    }
+}
+
+#[test]
+fn byte_stack_updates_stride_two_but_transfer_one_byte() {
+    // MOVE.B -(A7),(A0)+; NOT.B (A7)+
+    let (mut cpu, mut bus) = setup(&[0x10e7, 0x461f]);
+    cpu.r[8] = 0x301;
+    bus.words(0x7fe, &[0x5a11]);
+    bus.events.clear();
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[SP], cpu.r[8]), (0x7fe, 0x302));
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[SP], bus.word(0x7fe)), (0x800, 0xa511));
+    assert_eq!(
+        bus.events,
+        [
+            (40 * CLOCK, Read16(0x100)),
+            (40 * CLOCK, Read16(0x102)),
+            (40 * CLOCK, Read8(0x7fe)),
+            (40 * CLOCK, Write8(0x301, 0x5a)),
+            (54 * CLOCK, Read16(0x104)),
+            (54 * CLOCK, Read8(0x7fe)),
+            (54 * CLOCK, Write8(0x7fe, 0xa5)),
+        ]
+    );
+}
+
+#[test]
+fn move_reads_source_before_consuming_destination_extension() {
+    // MOVE.W (A0)+,(-2,A1). Odd source aborts before the extension fetch;
+    // the postincrement still commits and the frame contains the original EA.
+    for odd in [false, true] {
+        let (mut cpu, mut bus) = setup(&[0x3358, 0xfffe]);
+        cpu.r[8] = 0x300 + u32::from(odd);
+        cpu.r[9] = 0x402;
+        bus.words(0x300, &[0x1234]);
+        bus.words(12, &[0, 0x500]);
+        bus.events.clear();
+        cpu.step(&mut bus);
+        let at = 40 * CLOCK;
+        if odd {
+            assert_eq!((cpu.r[8], cpu.pc, cpu.ticks), (0x303, 0x500, 74 * CLOCK));
+            assert_eq!(
+                bus.events,
+                [
+                    Read16(0x100),
+                    Read16(0x102),
+                    Write16(0x7fc, 0),
+                    Write16(0x7fe, 0x102),
+                    Write16(0x7fa, 0x2704),
+                    Write16(0x7f8, 0x3358),
+                    Write16(0x7f4, 0),
+                    Write16(0x7f6, 0x301),
+                    Write16(0x7f2, 0x15),
+                    Read16(12),
+                    Read16(14),
+                ]
+                .map(|event| (at, event))
+            );
+        } else {
+            assert_eq!((cpu.r[8], cpu.pc, cpu.ticks), (0x302, 0x104, 56 * CLOCK));
+            assert_eq!(
+                bus.events,
+                [
+                    Read16(0x100),
+                    Read16(0x102),
+                    Read16(0x300),
+                    Read16(0x104),
+                    Write16(0x400, 0x1234)
+                ]
+                .map(|event| (at, event))
+            );
+        }
+    }
+}
+
+#[test]
+fn movem_predecrement_writes_old_base_then_commits_final_address() {
+    // MOVEM.L D0/A0,-(A0): reversed mask, low word first for each register.
+    let (mut cpu, mut bus) = setup(&[0x48e0, 0x8080]);
+    cpu.r[8] = 0x308;
+    cpu.r[0] = 0x1234_5678;
+    bus.events.clear();
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[8], cpu.ticks), (0x300, 64 * CLOCK));
+    assert_eq!(
+        bus.events,
+        [
+            Read16(0x100),
+            Read16(0x102),
+            Read16(0x104),
+            Write16(0x306, 0x308),
+            Write16(0x304, 0),
+            Write16(0x302, 0x5678),
+            Write16(0x300, 0x1234)
+        ]
+        .map(|event| (40 * CLOCK, event))
+    );
 }
 
 #[test]
@@ -119,7 +267,7 @@ fn reset_prefetch_and_checkpoint_preserve_next_bus_access() {
         (cpu.pc, cpu.r[SP], cpu.sr, cpu.ticks),
         (0x100, 0x800, 0x2704, 40 * CLOCK)
     );
-    assert_eq!(bus.reads, [(0, 0), (0, 2), (0, 4), (0, 6), (0, 8)]);
+    assert_eq!(bus.events, [0, 2, 4, 6, 8].map(|addr| (0, Read16(addr))));
     cpu.step(&mut bus);
     bus.words(0x102, &[0x70ff]); // The second opcode was already prefetched.
     let mut state = [0; M68k::SIZE];
@@ -129,8 +277,8 @@ fn reset_prefetch_and_checkpoint_preserve_next_bus_access() {
     cpu.step(&mut bus);
     restored.step(&mut other);
     assert_eq!((restored.r[0], restored.ticks), (2, 52 * CLOCK));
-    assert_eq!(bus.reads, other.reads);
-    assert_eq!(bus.reads.last(), Some(&(44 * CLOCK, 0x104)));
+    assert_eq!(bus.events, other.events);
+    assert_eq!(bus.events.last(), Some(&(44 * CLOCK, Read16(0x104))));
     *state.last_mut().unwrap() = 8;
     assert!(retroflux_state::decode::<M68k>(&state).is_err());
 }
@@ -141,10 +289,19 @@ fn move_long_predecrement_wraps_bus_and_refresh_precedes_data() {
     cpu.r[0] = 0x12345678;
     cpu.r[8] = 2;
     cpu.ticks = REFRESH;
+    bus.events.clear();
     cpu.step(&mut bus);
     assert_eq!(cpu.r[8], 0xffff_fffe);
     let at = REFRESH + 2 * CLOCK;
-    assert_eq!(bus.writes, [(at, 0, 0x5678), (at, 0xff_fffe, 0x1234)]);
+    assert_eq!(
+        bus.events,
+        [
+            (REFRESH, Read16(0x100)),
+            (REFRESH, Read16(0x102)),
+            (at, Write16(0, 0x5678)),
+            (at, Write16(0xff_fffe, 0x1234))
+        ]
+    );
     assert_eq!(cpu.ticks, at + 12 * CLOCK);
 }
 
@@ -299,9 +456,9 @@ fn double_address_fault_halts_until_reset() {
     cpu.r[SP] = 0x801;
     cpu.step(&mut bus);
     assert!(cpu.halted);
-    let before = bus.reads.len();
+    let before = bus.events.len();
     cpu.step(&mut bus);
-    assert_eq!(bus.reads.len(), before);
+    assert_eq!(bus.events.len(), before);
     cpu.reset(&mut bus);
     assert!(!cpu.halted);
 }
@@ -355,11 +512,11 @@ fn extension_fetches_stop_at_branch_privilege_and_illegal_boundaries() {
         cpu.other_sp = 0x800;
         bus.words(16, &[0, 0x400]);
         bus.words(32, &[0, 0x500]);
-        bus.reads.clear();
+        bus.events.clear();
         cpu.step(&mut bus);
         assert_eq!((cpu.pc, cpu.ticks), (pc, (40 + cycles) * CLOCK), "{op:04x}");
         assert_eq!(
-            bus.reads.contains(&(40 * CLOCK, 0x104)),
+            bus.events.contains(&(40 * CLOCK, Read16(0x104))),
             op == 0x6000,
             "{op:04x}"
         );
@@ -370,14 +527,23 @@ fn extension_fetches_stop_at_branch_privilege_and_illegal_boundaries() {
 fn move_consumes_both_long_extensions_before_writing() {
     // Overwrite the next opcode; its old value must already be prefetched.
     let (mut cpu, mut bus) = setup(&[0x23fc, 0x8123, 0x4567, 0, 0x10a, 0x70ff]);
-    bus.reads.clear();
+    bus.events.clear();
     cpu.step(&mut bus);
     let at = 40 * CLOCK;
     assert_eq!(
-        bus.reads,
-        [0x100, 0x102, 0x104, 0x106, 0x108, 0x10a].map(|addr| (at, addr))
+        bus.events,
+        [
+            Read16(0x100),
+            Read16(0x102),
+            Read16(0x104),
+            Read16(0x106),
+            Read16(0x108),
+            Read16(0x10a),
+            Write16(0x10a, 0x8123),
+            Write16(0x10c, 0x4567)
+        ]
+        .map(|event| (at, event))
     );
-    assert_eq!(bus.writes, [(at, 0x10a, 0x8123), (at, 0x10c, 0x4567)]);
     assert_eq!((cpu.pc, cpu.ticks, cpu.sr & CCR), (0x10a, 68 * CLOCK, N));
     cpu.step(&mut bus);
     assert_eq!(cpu.r[0], u32::MAX);
@@ -388,16 +554,21 @@ fn movep_uses_displacement_and_spaced_bytes_not_bit_operands() {
     let (mut cpu, mut bus) = setup(&[0x05cb, 0xfffd, 0x074b, 0xfffd]); // D2 -> d16(A3) -> D3
     cpu.r[2] = 0x12345678;
     cpu.r[11] = 0x304;
+    bus.events.clear();
     cpu.step(&mut bus);
     let at = 40 * CLOCK;
     assert_eq!(
-        bus.writes,
+        bus.events,
         [
-            (at, 0x301, 0x12),
-            (at, 0x303, 0x34),
-            (at, 0x305, 0x56),
-            (at, 0x307, 0x78)
+            Read16(0x100),
+            Read16(0x102),
+            Read16(0x104),
+            Write8(0x301, 0x12),
+            Write8(0x303, 0x34),
+            Write8(0x305, 0x56),
+            Write8(0x307, 0x78)
         ]
+        .map(|event| (at, event))
     );
     cpu.step(&mut bus);
     assert_eq!(
@@ -412,11 +583,24 @@ fn paired_modes_sequence_both_updates_on_the_same_register() {
     let (mut cpu, mut bus) = setup(&[0xd148, 0xb148]);
     cpu.r[8] = 0x304;
     bus.words(0x300, &[2, 3]);
+    bus.events.clear();
     cpu.step(&mut bus);
     assert_eq!((cpu.r[8], bus.word(0x300)), (0x300, 5));
     cpu.step(&mut bus);
     assert_eq!((cpu.r[8], cpu.sr & CCR), (0x304, N | C));
-    assert_eq!(bus.writes, [(40 * CLOCK, 0x300, 5)]);
+    assert_eq!(
+        bus.events,
+        [
+            (40 * CLOCK, Read16(0x100)),
+            (40 * CLOCK, Read16(0x102)),
+            (40 * CLOCK, Read16(0x302)),
+            (40 * CLOCK, Read16(0x300)),
+            (40 * CLOCK, Write16(0x300, 5)),
+            (58 * CLOCK, Read16(0x104)),
+            (58 * CLOCK, Read16(0x300)),
+            (58 * CLOCK, Read16(0x302))
+        ]
+    );
 }
 
 #[test]
@@ -429,14 +613,22 @@ fn bit_index_wraps_at_register_or_memory_width_and_tests_old_value() {
     let preserved = S | X | N | V | C;
     cpu.sr = preserved;
     let start = cpu.ticks;
+    bus.events.clear();
     cpu.step(&mut bus);
     assert_eq!((cpu.r[0], cpu.sr), (0x8000_0000, preserved | Z));
     assert_eq!(cpu.ticks - start, 8 * CLOCK);
     let at = cpu.ticks;
+    assert_eq!(
+        bus.events.as_slice(),
+        &[(start, Read16(0x100)), (start, Read16(0x102))]
+    );
+    bus.events.clear();
     cpu.step(&mut bus);
     assert_eq!((cpu.r[8], cpu.sr), (0x301, preserved));
-    assert_eq!(bus.reads.last(), Some(&(at, 0x300)));
-    assert_eq!(bus.writes, [(at, 0x300, 1)]);
+    assert_eq!(
+        bus.events,
+        [Read16(0x104), Read8(0x300), Write8(0x300, 1)].map(|event| (at, event))
+    );
     cpu.step(&mut bus);
     assert_eq!((cpu.r[0], cpu.sr), (0x8000_0000, preserved));
 }
@@ -488,10 +680,19 @@ fn shift_count_and_width_depend_on_register_or_memory_form() {
     cpu.r[1] = 0x81123456;
     cpu.r[8] = 0x300;
     bus.words(0x300, &[0x8001]);
+    bus.events.clear();
     cpu.step(&mut bus);
     assert_eq!((cpu.r[1], cpu.ticks), (0x811234, 64 * CLOCK));
+    assert_eq!(
+        bus.events.as_slice(),
+        &[(40 * CLOCK, Read16(0x100)), (40 * CLOCK, Read16(0x102))]
+    );
+    bus.events.clear();
     cpu.step(&mut bus);
-    assert_eq!(bus.writes, [(64 * CLOCK, 0x300, 0xc000)]);
+    assert_eq!(
+        bus.events,
+        [Read16(0x104), Read16(0x300), Write16(0x300, 0xc000)].map(|event| (64 * CLOCK, event))
+    );
     assert_eq!((cpu.sr & CCR, cpu.ticks), (X | C | N, 76 * CLOCK));
 }
 
@@ -500,8 +701,7 @@ fn every_encoding_executes_or_vectors_and_advances_time() {
     let (_, mut bus) = setup(&[]);
     for op in 0..=u16::MAX {
         bus.words(0x100, &[op, 0, 0, 0, 0]);
-        bus.reads.clear();
-        bus.writes.clear();
+        bus.events.clear();
         let mut cpu = M68k {
             pc: 0x100,
             sr: S,

@@ -1,6 +1,7 @@
 //! ED instructions. Rust port with changes; credits and terms in ../z80.rs.
 
 use super::alu::{BYTE_HALF, parity, sz, szp};
+use super::base::Reg;
 use super::*;
 use retroflux_cpu::Word;
 
@@ -10,18 +11,15 @@ impl Z80 {
         if reg == 7 {
             self.wz = self.bc.wrapping_add(1);
         }
+        let reg = Reg::decode(reg);
         if !output {
             let value = bus.input(self.ticks, self.bc);
             self.f = (self.f & C) | szp(value);
-            if reg != 6 {
-                self.set_reg(reg, Index::Hl, value);
+            if let Some(reg) = reg {
+                reg.write(self, Index::Hl, value);
             }
         } else {
-            let value = if reg == 6 {
-                0
-            } else {
-                self.reg(reg, Index::Hl)
-            };
+            let value = reg.map_or(0, |reg| reg.read(self, Index::Hl));
             bus.output(self.ticks, self.bc, value);
         }
     }

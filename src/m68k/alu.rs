@@ -134,14 +134,13 @@ impl M68k {
         match op {
             Memory("1110 0 kind:b2 left:bool 11 ......") => {
                 let ea = self.ea(bus, op, Word);
-                self.shift_value(bus, ea, Word, kind, left, 1)
+                self.shift_value(bus, ea, kind, left, 1)
             }
             Short("1110 x:r3 left:bool 0 word:bool dynamic:bool kind:b2 y:r3") => {
                 let count = self.shift_count(x, dynamic);
                 self.shift_value(
                     bus,
-                    Ea::Reg(y),
-                    if word { Word } else { Byte },
+                    Ea::Reg(y, if word { Word } else { Byte }),
                     kind,
                     left,
                     count,
@@ -149,7 +148,7 @@ impl M68k {
             }
             LongRegister("1110 x:r3 left:bool 10 dynamic:bool kind:b2 y:r3") => {
                 let count = self.shift_count(x, dynamic);
-                self.shift_value(bus, Ea::Reg(y), Long, kind, left, count)
+                self.shift_value(bus, Ea::Reg(y, Long), kind, left, count)
             }
             _ => Err(Fault::Exception(4)),
         }
@@ -171,12 +170,12 @@ impl M68k {
         &mut self,
         bus: &mut impl Bus,
         ea: Ea,
-        size: Size,
         kind: u8,
         left: bool,
         count: u32,
     ) -> Exec {
-        let src = self.load(bus, ea, size)?;
+        let size = ea.size();
+        let src = self.load(bus, ea)?;
         let width = 8 * size as u32;
         let x = self.sr & X != 0;
         // Register counts are 0..=63. Widen before shifting so the count
@@ -213,7 +212,7 @@ impl M68k {
         if kind != 3 && count != 0 {
             self.flag(X, carry);
         }
-        self.store(bus, ea, size, value)
+        self.store(bus, ea, value)
     }
 }
 

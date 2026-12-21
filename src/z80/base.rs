@@ -2,15 +2,115 @@
 
 use super::*;
 
-impl Z80 {
-    // GX charges an additional T-state for operations on IXH/IXL/IYH/IYL.
-    pub(super) fn index_half_delay(&mut self, index: Index, dst: u8, src: u8) {
-        if index != Index::Hl && (matches!(dst, 4 | 5) || matches!(src, 4 | 5)) {
-            self.wait(1);
+// Selector 6 is never a register. Its meaning depends on the family:
+// indirect memory, HALT, no CB copy, or the undocumented ED port forms.
+#[derive(Clone, Copy)]
+pub(super) struct Reg(u8);
+
+impl Reg {
+    pub(super) fn decode(code: u8) -> Option<Self> {
+        debug_assert!(code < 8);
+        (code != 6).then_some(Self(code))
+    }
+
+    fn is_hl_half(self) -> bool {
+        matches!(self.0, 4 | 5)
+    }
+
+    pub(super) fn read(self, cpu: &Z80, index: Index) -> u8 {
+        let pair = match self.0 {
+            0 | 1 => cpu.bc,
+            2 | 3 => cpu.de,
+            4 | 5 => cpu.index(index),
+            7 => return cpu.a,
+            _ => unreachable!(),
+        };
+        pair.to_be_bytes()[usize::from(self.0 & 1)]
+    }
+
+    pub(super) fn write(self, cpu: &mut Z80, index: Index, value: u8) {
+        if self.0 == 7 {
+            cpu.a = value;
+        } else {
+            let pair = cpu.pair_mut(self.0 >> 1, index);
+            let mut bytes = pair.to_be_bytes();
+            bytes[usize::from(self.0 & 1)] = value;
+            *pair = u16::from_be_bytes(bytes);
+        }
+    }
+}
+
+// A resolved operand holds no CPU borrow. In particular, read-modify-write
+// instructions fetch the displacement only once, before either data cycle.
+#[derive(Clone, Copy)]
+pub(super) enum ByteOperand {
+    Register(Reg, Index),
+    Memory(u16),
+}
+
+impl ByteOperand {
+    #[inline(always)]
+    pub(super) fn read(self, cpu: &mut Z80, bus: &mut impl Bus) -> u8 {
+        match self {
+            Self::Register(reg, index) => reg.read(cpu, index),
+            Self::Memory(addr) => cpu.read(bus, addr),
         }
     }
 
-    pub(super) fn operand_addr(&mut self, bus: &mut impl Bus, index: Index, delay: u64) -> u16 {
+    #[inline(always)]
+    pub(super) fn write(self, cpu: &mut Z80, bus: &mut impl Bus, value: u8) {
+        match self {
+            Self::Register(reg, index) => reg.write(cpu, index, value),
+            Self::Memory(addr) => cpu.write(bus, addr, value),
+        }
+    }
+}
+
+impl Z80 {
+    #[inline(always)]
+    pub(super) fn resolve_byte(
+        &mut self,
+        bus: &mut impl Bus,
+        index: Index,
+        code: u8,
+        displacement_cycles: u64,
+    ) -> ByteOperand {
+        if let Some(reg) = Reg::decode(code) {
+            if index != Index::Hl && reg.is_hl_half() {
+                self.wait(1);
+            }
+            ByteOperand::Register(reg, index)
+        } else {
+            ByteOperand::Memory(self.operand_addr(bus, index, displacement_cycles))
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn move_or_halt(&mut self, bus: &mut impl Bus, index: Index, dst: u8, src: u8) {
+        // H and L beside an indexed memory operand are *not* index halves.
+        match (Reg::decode(dst), Reg::decode(src)) {
+            (None, None) => self.halted = true,
+            (None, Some(src)) => {
+                let addr = self.operand_addr(bus, index, 5);
+                self.write(bus, addr, src.read(self, Index::Hl));
+            }
+            (Some(dst), None) => {
+                let addr = self.operand_addr(bus, index, 5);
+                let value = self.read(bus, addr);
+                dst.write(self, Index::Hl, value);
+            }
+            (Some(dst), Some(src)) => {
+                // GX charges only one extra T-state even for LD IXH,IXL.
+                if index != Index::Hl && (dst.is_hl_half() || src.is_hl_half()) {
+                    self.wait(1);
+                }
+                let value = src.read(self, index);
+                dst.write(self, index, value);
+            }
+        }
+    }
+
+    fn operand_addr(&mut self, bus: &mut impl Bus, index: Index, delay: u64) -> u16 {
         if index == Index::Hl {
             return self.hl;
         }

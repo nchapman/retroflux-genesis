@@ -526,28 +526,4 @@ impl Z80 {
     fn af(&self) -> u16 {
         u16::from_be_bytes([self.a, self.f])
     }
-
-    // Register code 6 denotes memory and is handled separately by the decoder.
-    fn reg(&self, code: u8, index: Index) -> u8 {
-        let pair = match code {
-            0 | 1 => self.bc,
-            2 | 3 => self.de,
-            4 | 5 => self.index(index),
-            7 => return self.a,
-            _ => unreachable!(),
-        };
-        pair.to_be_bytes()[usize::from(code & 1)]
-    }
-
-    fn set_reg(&mut self, code: u8, index: Index, value: u8) {
-        if code == 7 {
-            self.a = value;
-            return;
-        }
-        debug_assert!(code < 6);
-        let pair = self.pair_mut(code >> 1, index);
-        let mut bytes = pair.to_be_bytes();
-        bytes[usize::from(code & 1)] = value;
-        *pair = u16::from_be_bytes(bytes);
-    }
 }

@@ -91,7 +91,7 @@ mise run lab -- profile explain --input "$map" --case genesis/sonic-md --first 1
 Contrast matches windows by mean work, not scene. Explain both intervals
 it suggests, then sample each with its own `--case` (omit the suite prefix).
 Exposure is the time of whole routes exhibiting a signal, **not** expected
-savings. See the [profiling guide](https://github.com/nchapman/retroflux/blob/9860adba9896a67b270f6f68f2dda54df8957a9b/docs/profiling.md)
+savings. See the [profiling guide](https://github.com/nchapman/retroflux/blob/b26a31f7bd36b71938ed270d4660a6421c6f9228/docs/profiling.md)
 for confidence intervals, missing data and limits on combined inputs.
 
 ### Counter semantics

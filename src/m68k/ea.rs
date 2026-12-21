@@ -18,6 +18,24 @@ impl Size {
         }
     }
 
+    fn stride(self, reg: usize) -> u32 {
+        if reg == SP && self == Byte {
+            2
+        } else {
+            self as u32
+        }
+    }
+
+    /// GX uses the program path for PC-relative data, bypassing odd-address
+    /// traps. Keep the unmodified address for control flow and MOVEM's tail.
+    pub(super) fn data_address(self, code: u16, addr: u32) -> u32 {
+        if matches!(code & 63, 58 | 59) && self != Byte {
+            addr & !1
+        } else {
+            addr
+        }
+    }
+
     pub(super) fn mask(self) -> u32 {
         match self {
             Byte => 0xff,
@@ -39,11 +57,21 @@ impl Size {
     }
 }
 
+/// A resolved operand captures its access width as well as its location.
+/// Reusing it for writeback cannot repeat an extension fetch or update An.
 #[derive(Clone, Copy)]
 pub(super) enum Ea {
-    Reg(usize),
-    Mem(u32),
-    Immediate(u32),
+    Reg(usize, Size),
+    Mem(u32, Size),
+    Immediate(u32, Size),
+}
+
+impl Ea {
+    pub(super) fn size(self) -> Size {
+        match self {
+            Self::Reg(_, size) | Self::Mem(_, size) | Self::Immediate(_, size) => size,
+        }
+    }
 }
 
 impl M68k {
@@ -106,96 +134,104 @@ impl M68k {
         self.write(bus, addr, Word, value >> 16)
     }
 
+    // Both updates commit before the data cycle, even if it traps.
+    pub(super) fn predecrement(&mut self, reg: usize, size: Size) -> u32 {
+        self.r[reg] = self.r[reg].wrapping_sub(size.stride(reg));
+        self.r[reg]
+    }
+
+    pub(super) fn postincrement(&mut self, reg: usize, size: Size) -> u32 {
+        let addr = self.r[reg];
+        self.r[reg] = addr.wrapping_add(size.stride(reg));
+        addr
+    }
+
     pub(super) fn push(&mut self, bus: &mut impl Bus, size: Size, value: u32) -> Exec {
-        self.r[SP] = self.r[SP].wrapping_sub(size as u32);
-        self.write(bus, self.r[SP], size, value)
+        let addr = self.predecrement(SP, size);
+        self.write(bus, addr, size, value)
     }
 
     pub(super) fn pop(&mut self, bus: &mut impl Bus, size: Size) -> Exec<u32> {
-        let addr = self.r[SP];
-        self.r[SP] = addr.wrapping_add(size as u32);
+        let addr = self.postincrement(SP, size);
         self.read(bus, addr, size)
     }
 
+    #[retroflux_cpu::decoder(16)]
     fn indexed(&mut self, bus: &mut impl Bus, base: u32) -> u32 {
-        let ext = self.fetch(bus);
-        let index = self.r[(ext >> 12) as usize];
-        let offset = if ext & 0x800 == 0 {
-            Word.extend(index)
-        } else {
-            index
-        };
-        base.wrapping_add(offset).wrapping_add(ext as i8 as u32)
+        let extension = self.fetch(bus);
+        match extension {
+            // No scale or full-format extension on the 68000.
+            Brief("index:r4 long:bool ... disp:s8") => {
+                let value = self.r[index];
+                let offset = if long { value } else { Word.extend(value) };
+                base.wrapping_add(offset).wrapping_add(disp)
+            }
+        }
     }
 
-    pub(super) fn address(&mut self, bus: &mut impl Bus, code: u16, size: Size) -> u32 {
-        let reg = 8 + (code & 7) as usize;
-        let base = self.r[reg];
-        let delta = if reg == SP && size == Byte {
-            2
-        } else {
-            size as u32
-        };
-        match code & 63 {
-            16..=23 => base,
-            24..=31 => {
-                self.r[reg] = base.wrapping_add(delta);
-                base
-            }
-            32..=39 => {
-                self.r[reg] = base.wrapping_sub(delta);
-                self.r[reg]
-            }
-            40..=47 => base.wrapping_add(self.fetch(bus) as i16 as u32),
-            48..=55 => self.indexed(bus, base),
-            56 => self.fetch(bus) as i16 as u32,
-            57 => self.immediate(bus, Long),
-            58 => self.pc.wrapping_add(self.fetch(bus) as i16 as u32),
-            59 => self.indexed(bus, self.pc),
+    pub(super) fn displaced(&mut self, bus: &mut impl Bus, base: u32) -> u32 {
+        base.wrapping_add(self.fetch(bus) as i16 as u32)
+    }
+
+    /// Control modes produce an address, not an aligned data access. For
+    /// PC-relative modes sample PC before consuming the extension word.
+    #[retroflux_cpu::decoder(16)]
+    pub(super) fn address(&mut self, bus: &mut impl Bus, code: u16) -> u32 {
+        match code {
+            Indirect(".......... 010 reg:r3") => self.r[8 + reg],
+            Displaced(".......... 101 reg:r3") => self.displaced(bus, self.r[8 + reg]),
+            Indexed(".......... 110 reg:r3") => self.indexed(bus, self.r[8 + reg]),
+            AbsoluteShort(".......... 111 000") => self.fetch(bus) as i16 as u32,
+            AbsoluteLong(".......... 111 001") => self.immediate(bus, Long),
+            PcDisplaced(".......... 111 010") => self.displaced(bus, self.pc),
+            PcIndexed(".......... 111 011") => self.indexed(bus, self.pc),
             _ => unreachable!("invalid control mode"),
         }
     }
 
+    #[retroflux_cpu::decoder(16)]
     pub(super) fn ea(&mut self, bus: &mut impl Bus, code: u16, size: Size) -> Ea {
-        match code & 63 {
-            r @ 0..=15 => Ea::Reg(r as usize),
-            60 => Ea::Immediate(self.immediate(bus, size)),
-            mode => {
-                let mut addr = self.address(bus, mode, size);
-                // PC-relative operands use the program path in GX.
-                if mode >= 58 && size != Byte {
-                    addr &= !1;
-                }
-                Ea::Mem(addr)
+        match code {
+            Direct(".......... 00 reg:r4") => Ea::Reg(reg, size),
+            Postincrement(".......... 011 reg:r3") => {
+                Ea::Mem(self.postincrement(8 + reg, size), size)
+            }
+            Predecrement(".......... 100 reg:r3") => {
+                Ea::Mem(self.predecrement(8 + reg, size), size)
+            }
+            Immediate(".......... 111 100") => Ea::Immediate(self.immediate(bus, size), size),
+            _ => {
+                let addr = self.address(bus, code);
+                Ea::Mem(size.data_address(code, addr), size)
             }
         }
     }
 
-    pub(super) fn load(&self, bus: &mut impl Bus, ea: Ea, size: Size) -> Exec<u32> {
+    pub(super) fn load(&self, bus: &mut impl Bus, ea: Ea) -> Exec<u32> {
         match ea {
-            Ea::Reg(r) => Ok(self.r[r] & size.mask()),
-            Ea::Mem(addr) => self.read(bus, addr, size),
-            Ea::Immediate(v) => Ok(v),
+            Ea::Reg(r, size) => Ok(self.r[r] & size.mask()),
+            Ea::Mem(addr, size) => self.read(bus, addr, size),
+            Ea::Immediate(v, _) => Ok(v),
         }
     }
 
     pub(super) fn source(&mut self, bus: &mut impl Bus, code: u16, size: Size) -> Exec<u32> {
         let ea = self.ea(bus, code, size);
-        self.load(bus, ea, size)
+        self.load(bus, ea)
     }
 
     pub(super) fn put(&mut self, r: usize, size: Size, value: u32) {
         self.r[r] = (self.r[r] & !size.mask()) | (value & size.mask());
     }
 
-    pub(super) fn store(&mut self, bus: &mut impl Bus, ea: Ea, size: Size, value: u32) -> Exec {
+    pub(super) fn store(&mut self, bus: &mut impl Bus, ea: Ea, value: u32) -> Exec {
         match ea {
-            Ea::Reg(r) => {
+            Ea::Reg(r, size) => {
                 self.put(r, size, value);
                 Ok(())
             }
-            Ea::Mem(addr) => self.write(bus, addr, size, value),
-            Ea::Immediate(_) => unreachable!("write to immediate"),
+            Ea::Mem(addr, size) => self.write(bus, addr, size, value),
+            Ea::Immediate(..) => unreachable!("write to immediate"),
         }
     }
 }
