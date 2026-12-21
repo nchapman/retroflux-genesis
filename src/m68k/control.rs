@@ -22,7 +22,7 @@ impl M68k {
                     self.ticks += 10 * CLOCK;
                     return Ok(());
                 }
-                Err(Fault::Exception(6))
+                Err(Fault::Check)
             }
             NegxOrFromSr("0100 0000 width:b2 ......") => {
                 if width != 3 {
@@ -105,14 +105,20 @@ impl M68k {
             System("0100 1110 01 ......") => self.system(bus, op),
             JsrOrJmp("0100 1110 1 jump:bool ......") => {
                 let target = self.address(bus, op);
-                if !jump {
-                    self.push(bus, Long, self.pc)?;
-                }
-                self.pc = target;
-                Ok(())
+                self.jump(bus, target, !jump)
             }
-            _ => Err(Fault::Exception(4)),
+            _ => Err(Fault::Illegal),
         }
+    }
+
+    // JSR and BSR stack the PC after any extensions. A fault during the
+    // push must leave that PC, not the target, in the address-error frame.
+    pub(super) fn jump(&mut self, bus: &mut impl Bus, target: u32, link: bool) -> Exec {
+        if link {
+            self.push(bus, Long, self.pc)?;
+        }
+        self.pc = target;
+        Ok(())
     }
 
     fn unary(&mut self, bus: &mut impl Bus, op: u16, size: Size, kind: alu::Arithmetic) -> Exec {
@@ -172,7 +178,7 @@ impl M68k {
     #[decoder(16)]
     fn system(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
-            Trap("0100 1110 0100 vector:b4") => Err(Fault::Exception(32 + vector)),
+            Trap("0100 1110 0100 n:b4") => Err(Fault::Trap(n)),
             Link("0100 1110 0101 0 y:r3") => {
                 let reg = 8 + y;
                 let addr = self.predecrement(SP, Long);
@@ -224,7 +230,7 @@ impl M68k {
             }
             Trapv(0x4e76) => {
                 if self.sr & V != 0 {
-                    return Err(Fault::Exception(7));
+                    return Err(Fault::TrapV);
                 }
                 self.ticks += 4 * CLOCK;
                 Ok(())
@@ -235,7 +241,7 @@ impl M68k {
                 self.pc = self.pop(bus, Long)?;
                 Ok(())
             }
-            _ => Err(Fault::Exception(4)),
+            _ => Err(Fault::Illegal),
         }
     }
 }

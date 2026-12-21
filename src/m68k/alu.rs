@@ -99,7 +99,7 @@ impl M68k {
     pub(super) fn divide(&mut self, reg: usize, src: u32, signed: bool) -> Exec {
         self.sr &= !C;
         if src == 0 {
-            return Err(Fault::Exception(5));
+            return Err(Fault::DivideByZero);
         }
         let dst = self.r[reg];
         let (quotient, remainder, overflow) = if signed {
@@ -150,7 +150,7 @@ impl M68k {
                 let count = self.shift_count(x, dynamic);
                 self.shift_value(bus, Ea::Reg(y, Long), kind, left, count)
             }
-            _ => Err(Fault::Exception(4)),
+            _ => Err(Fault::Illegal),
         }
     }
 

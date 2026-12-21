@@ -1,6 +1,7 @@
 //! NMOS Z80, ported from Genesis Plus GX core/z80 at
 //! 51348f65738b0c75f4b8b4488fbc67645e3769af. Changed: original Rust
-//! checked instruction families, timed prefix loop, per-instance registers and state codec.
+//! checked instruction families, timed prefix and interrupt boundaries, per-instance
+//! registers and state codec.
 //! Credits: Juergen Buchmueller (Portable Z80), Eke-Eke (GX changes).
 
 /*****************************************************************************
@@ -353,8 +354,10 @@ impl Z80 {
         self.pending_nmi = true;
     }
 
-    /// One instruction, one iteration of a repeating instruction, or interrupt entry.
+    /// One instruction, one block iteration, one HALT fetch, or interrupt entry.
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
+        // Only this boundary samples IRQ. EI protects the entire next prefix
+        // chain, but neither a subsequent block iteration nor an NMI.
         if self.pending_nmi || (self.iff1 && !self.after_ei && bus.irq()) {
             #[cfg(feature = "diagnostics")]
             bus.trace_pc(None);
@@ -362,17 +365,19 @@ impl Z80 {
             count!(interrupt);
             return;
         }
-        #[cfg(feature = "diagnostics")]
-        bus.trace_pc(Some(self.pc.wrapping_sub(u16::from(self.halted))));
         self.after_ei = false;
+
+        // Keep PC at the return address while HALT refetches its own byte.
+        let start = self.pc.wrapping_sub(u16::from(self.halted));
+        #[cfg(feature = "diagnostics")]
+        bus.trace_pc(Some(start));
         self.refresh();
         if self.halted {
             self.wait(4);
             count!(halt);
-            bus.fetch(self.ticks, self.pc.wrapping_sub(1));
+            bus.fetch(self.ticks, start);
             return;
         }
-        let start = self.pc;
         let mut index = Index::Hl;
         let mut op = self.fetch(bus);
         count!(z80);
@@ -416,19 +421,22 @@ impl Z80 {
     fn interrupt(&mut self, bus: &mut impl Bus) {
         self.halted = false;
         self.iff1 = false;
-        let nmi = std::mem::take(&mut self.pending_nmi);
-        if !nmi {
-            self.iff2 = false;
-        }
-        self.wait(if nmi { 5 } else { 7 });
-        self.push(bus, self.pc);
-        // The Sega IRQ callback drives FF: RST 38 in IM0, low vector byte in IM2.
-        self.pc = if nmi {
+        self.pc = if std::mem::take(&mut self.pending_nmi) {
+            // Preserve IFF2 for RETN, even when NMI interrupts an EI delay.
+            self.wait(5);
+            self.push(bus, self.pc);
             0x66
-        } else if self.im == 2 {
-            self.read_word(bus, u16::from_be_bytes([self.i, 0xff]))
         } else {
-            0x38
+            self.iff2 = false;
+            self.wait(7);
+            self.push(bus, self.pc);
+            // Sega drives FF: RST 38 in IM0, low vector byte in IM2.
+            // Read the vector *after* both stack writes, even on overlap.
+            if self.im == 2 {
+                self.read_word(bus, u16::from_be_bytes([self.i, 0xff]))
+            } else {
+                0x38
+            }
         };
         self.wz = self.pc;
     }

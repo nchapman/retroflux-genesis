@@ -38,6 +38,13 @@ impl Z80 {
         self.f = (self.f & C) | szp(self.a);
     }
 
+    // End this step after one iteration. An interrupt must stack the ED
+    // address, not the start of any preceding DD/FD chain.
+    pub(super) fn repeat_ed(&mut self) {
+        self.pc = self.pc.wrapping_sub(2);
+        self.wait(5);
+    }
+
     pub(super) fn block_memory(&mut self, bus: &mut impl Bus, delta: i16, compare: bool) -> bool {
         // LDI/LDD and CPI/CPD: T16, before any repeat penalty.
         bus.data_phase(self.ticks.wrapping_add(8 * 15));
@@ -57,6 +64,7 @@ impl Z80 {
             self.f &= S | Z | C;
             self.a.wrapping_add(value)
         };
+        self.hl = self.hl.wrapping_add_signed(delta);
         // Block instructions map bit 1 to Y, not bit 5.
         self.f |= (bits & 8) | ((bits & 2) << 4);
         if self.bc != 0 {
@@ -67,13 +75,14 @@ impl Z80 {
 
     pub(super) fn block_io(&mut self, bus: &mut impl Bus, delta: i16, output: bool) -> bool {
         let next_bc = self.bc.wrapping_sub(0x100);
+        let next_hl = self.hl.wrapping_add_signed(delta);
         let (value, addend) = if output {
             self.wait(1);
             let value = self.read(bus, self.hl);
             self.wait(4);
             self.wz = next_bc.wrapping_add_signed(delta);
             bus.output(self.ticks, next_bc, value);
-            (value, self.hl.wrapping_add_signed(delta) as u8)
+            (value, next_hl as u8)
         } else {
             // GX samples INI/IND at T16 and charges another four T-states
             // before the memory write (including the repeating variants).
@@ -84,6 +93,7 @@ impl Z80 {
             self.write(bus, self.hl, value);
             (value, self.wz as u8)
         };
+        self.hl = next_hl;
         self.bc = next_bc;
         let b = (next_bc >> 8) as u8;
         let (sum, carry) = value.overflowing_add(addend);

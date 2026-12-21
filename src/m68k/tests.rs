@@ -261,6 +261,46 @@ fn stop_unmasks_pending_irq_before_charging_instruction_and_rte_returns() {
 }
 
 #[test]
+fn stopped_user_waits_for_unmasked_irq_then_returns_on_the_user_stack() {
+    let (mut cpu, mut bus) = setup(&[0x4e72, 0x0410, 0x7007]);
+    cpu.other_sp = 0x600;
+    bus.words(15 * 4, &[0, 0x300]); // uninitialized autovector
+    bus.words(0x300, &[0x4e73]);
+    bus.level = 4;
+    cpu.step(&mut bus);
+    assert!(cpu.stopped);
+    assert_eq!((cpu.pc, cpu.r[SP], cpu.other_sp), (0x104, 0x600, 0x800));
+    bus.events.clear();
+    cpu.step(&mut bus);
+    assert!(bus.events.is_empty());
+    assert_eq!((cpu.ticks, bus.level), (48 * CLOCK, 4));
+    bus.level = 6;
+    cpu.step(&mut bus);
+    assert!(!cpu.stopped);
+    assert_eq!((cpu.pc, cpu.sr, cpu.ticks), (0x300, 0x2610, 100 * CLOCK));
+    let at = 48 * CLOCK;
+    assert_eq!(
+        bus.events,
+        [
+            (at, Read16(120)),
+            (at, Read16(122)),
+            (at, Read16(60)),
+            (at, Read16(62)),
+            (at, Write16(0x7fc, 0)),
+            (at, Write16(0x7fe, 0x104)),
+            (at, Write16(0x7fa, 0x0410)),
+        ]
+    );
+    cpu.step(&mut bus);
+    assert_eq!(
+        (cpu.pc, cpu.sr, cpu.r[SP], cpu.other_sp),
+        (0x104, 0x0410, 0x600, 0x800)
+    );
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[0], cpu.ticks), (7, 124 * CLOCK));
+}
+
+#[test]
 fn reset_prefetch_and_checkpoint_preserve_next_bus_access() {
     let (mut cpu, mut bus) = setup(&[0x7001, 0x5280, 0x4e71]); // MOVEQ; ADDQ.L; NOP
     assert_eq!(
@@ -447,6 +487,48 @@ fn division_overflow_and_zero_divisor_keep_destination() {
     cpu.step(&mut bus);
     assert_eq!((cpu.r[0], cpu.pc, cpu.ticks), (0x10000, 0x400, 88 * CLOCK));
     assert_eq!(bus.word(0x7fe), 0x104);
+}
+
+#[test]
+fn faulting_rts_commits_user_pop_then_stacks_address_frame_on_supervisor_stack() {
+    let (mut cpu, mut bus) = setup(&[0x4e75, 0x7005]);
+    cpu.other_sp = 0x601;
+    cpu.set_sr(0x8001);
+    bus.words(12, &[0, 0x300]);
+    bus.words(0x300, &[0x508f, 0x4e73]); // discard address details; RTE
+    bus.events.clear();
+    cpu.step(&mut bus);
+    assert_eq!(
+        (cpu.pc, cpu.sr, cpu.r[SP], cpu.other_sp),
+        (0x300, S | C, 0x7f2, 0x605)
+    );
+    assert_eq!(cpu.ticks, 74 * CLOCK); // address error cancels the RTS base cost
+    let at = 40 * CLOCK;
+    assert_eq!(
+        bus.events,
+        [
+            (at, Read16(0x100)),
+            (at, Read16(0x102)),
+            (at, Write16(0x7fc, 0)),
+            (at, Write16(0x7fe, 0x102)),
+            (at, Write16(0x7fa, 0x8001)),
+            (at, Write16(0x7f8, 0x4e75)),
+            (at, Write16(0x7f4, 0)),
+            (at, Write16(0x7f6, 0x601)),
+            (at, Write16(0x7f2, 0x11)),
+            (at, Read16(12)),
+            (at, Read16(14)),
+        ]
+    );
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert!(!cpu.address_frame);
+    assert_eq!(
+        (cpu.pc, cpu.sr, cpu.r[SP], cpu.other_sp),
+        (0x102, 0x8001, 0x605, 0x800)
+    );
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 5);
 }
 
 #[test]
@@ -756,6 +838,110 @@ fn delayed_irq_samples_e_clock_before_jsr_base_cycles() {
 }
 
 #[test]
+fn conditional_instructions_agree_on_all_flag_combinations() {
+    for flags in 0..=15 {
+        let (n, z, v, c) = (
+            flags & N != 0,
+            flags & Z != 0,
+            flags & V != 0,
+            flags & C != 0,
+        );
+        let conditions = [
+            true,
+            false,
+            !c && !z,
+            c || z,
+            !c,
+            c,
+            !z,
+            z,
+            !v,
+            v,
+            !n,
+            n,
+            n == v,
+            n != v,
+            !z && n == v,
+            z || n != v,
+        ];
+        for (cc, yes) in conditions.into_iter().enumerate() {
+            let field = (cc as u16) << 8;
+            let (mut cpu, mut bus) = setup(&[0x50c8 | field, 6, 0x7001]);
+            cpu.sr = S | X | flags;
+            cpu.r[0] = 2;
+            bus.events.clear();
+            cpu.step(&mut bus);
+            let expected = if yes {
+                (0x104, 2, 52 * CLOCK)
+            } else {
+                (0x108, 1, 50 * CLOCK)
+            };
+            assert_eq!(
+                (cpu.pc, cpu.r[0], cpu.ticks),
+                expected,
+                "DB{cc:x} flags={flags:x}"
+            );
+            assert_eq!(bus.events.contains(&(40 * CLOCK, Read16(0x104))), !yes);
+            assert_eq!(cpu.sr, S | X | flags);
+
+            let (mut cpu, mut bus) = setup(&[0x50c0 | field]); // Scc D0
+            cpu.sr = S | X | flags;
+            cpu.r[0] = 0x1234_5678;
+            cpu.step(&mut bus);
+            let cycles = if yes { 6 } else { 4 };
+            let result = if yes { 0x1234_56ff } else { 0x1234_5600 };
+            assert_eq!(
+                (cpu.r[0], cpu.sr, cpu.ticks),
+                (result, S | X | flags, (40 + cycles) * CLOCK),
+                "S{cc:x} flags={flags:x}"
+            );
+
+            if cc != 1 {
+                // BSR replaces BF.
+                let (mut cpu, mut bus) = setup(&[0x6004 | field, 0x7001, 0, 0x7002]);
+                cpu.sr = S | X | flags;
+                cpu.step(&mut bus);
+                assert_eq!(cpu.sr, S | X | flags);
+                cpu.step(&mut bus);
+                let expected = if yes {
+                    (2, 54 * CLOCK)
+                } else {
+                    (1, 52 * CLOCK)
+                };
+                assert_eq!((cpu.r[0], cpu.ticks), expected, "B{cc:x} flags={flags:x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn word_bsr_stacks_after_extension_and_rts_refetches_the_return_target() {
+    let (mut cpu, mut bus) = setup(&[0x6100, 6, 0x7001, 0, 0x4e75]);
+    bus.events.clear();
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!((cpu.pc, cpu.r[SP], cpu.ticks), (0x104, 0x800, 74 * CLOCK));
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 1);
+    assert_eq!(
+        bus.events,
+        [
+            (40 * CLOCK, Read16(0x100)),
+            (40 * CLOCK, Read16(0x102)),
+            (40 * CLOCK, Read16(0x104)),
+            (40 * CLOCK, Write16(0x7fc, 0)),
+            (40 * CLOCK, Write16(0x7fe, 0x104)),
+            (58 * CLOCK, Read16(0x108)),
+            (58 * CLOCK, Read16(0x10a)),
+            (58 * CLOCK, Read16(0x7fc)),
+            (58 * CLOCK, Read16(0x7fe)),
+            (74 * CLOCK, Read16(0x104)),
+            (74 * CLOCK, Read16(0x106)),
+        ]
+    );
+}
+
+#[test]
 fn dbra_uses_extension_address_and_expires_on_minus_one() {
     let (mut cpu, mut bus) = setup(&[0x51c8, 0xfffe]);
     cpu.r[0] = 0x1234_0001;
@@ -769,6 +955,27 @@ fn dbra_uses_extension_address_and_expires_on_minus_one() {
         (cpu.r[0], cpu.pc, cpu.ticks),
         (0x1234_ffff, 0x104, 64 * CLOCK)
     );
+}
+
+#[test]
+fn check_and_overflow_traps_resume_after_the_complete_instruction() {
+    for (program, vector, return_pc, cost) in [
+        ([0x41bc, 3, 0x7201], 6, 0x104, 42), // CHK #3,D0: 4 EA cycles + 38
+        ([0x4e76, 0x7201, 0], 7, 0x102, 34), // TRAPV
+    ] {
+        let (mut cpu, mut bus) = setup(&program);
+        bus.words(vector * 4, &[0, 0x500]);
+        bus.words(0x500, &[0x4e73]);
+        cpu.r[0] = 4;
+        cpu.sr = S | V;
+        cpu.step(&mut bus);
+        assert_eq!((cpu.pc, cpu.ticks), (0x500, (40 + cost) * CLOCK));
+        assert_eq!(bus.word(0x7fe), return_pc);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, u32::from(return_pc));
+        cpu.step(&mut bus);
+        assert_eq!(cpu.r[1], 1);
+    }
 }
 
 #[test]

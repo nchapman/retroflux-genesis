@@ -26,13 +26,25 @@ impl M68k {
                 self.quick(bus, op, if word { Word } else { Byte }, n, sub)
             }
             QuickLong("0101 n:u3 sub:bool 10 ......") => self.quick(bus, op, Long, n, sub),
-            SccOrDbcc("0101 cc:b4 11 ......") => self.conditional(bus, op, cc.into()),
+            SccOrDbcc("0101 cc:b4 11 mode:b3 reg:r3") => {
+                let yes = self.condition(cc);
+                if mode == 1 {
+                    self.dbcc(bus, reg, yes);
+                    return Ok(());
+                }
+                // ST and SF already have their full cost in the base table.
+                if mode == 0 && cc > 1 && yes {
+                    self.ticks += 2 * CLOCK;
+                }
+                let ea = self.ea(bus, op, Byte);
+                self.store(bus, ea, if yes { 255 } else { 0 })
+            }
             Branch("0110 cc:b4 disp:s8") => self.branch(bus, cc, disp),
             MoveQuick("0111 dst:r3 0 value:s8") => {
                 self.r[dst] = self.logic(Long, value);
                 Ok(())
             }
-            ReservedMoveQuick("0111 ... 1 ........") => Err(Fault::Exception(4)),
+            ReservedMoveQuick("0111 ... 1 ........") => Err(Fault::Illegal),
             OrDivSbcd("1000 x:r3 high:bool width:b2 mode:b3 ...") => {
                 if width == 3 {
                     let src = self.source(bus, op, Word)?;
@@ -54,7 +66,7 @@ impl M68k {
                     self.binary(bus, op, x, Size::decode(width), high, Arithmetic(kind))
                 }
             }
-            LineA("1010 ............") => Err(Fault::Exception(10)),
+            LineA("1010 ............") => Err(Fault::LineA),
             CompareOrEor("1011 x:r3 high:bool width:b2 mode:b3 ...") => {
                 if width == 3 {
                     self.address_arithmetic(bus, op, x, high, Compare)
@@ -82,7 +94,7 @@ impl M68k {
                 }
             }
             ShiftRotate("1110 ............") => self.shift(bus, op),
-            LineF("1111 ............") => Err(Fault::Exception(11)),
+            LineF("1111 ............") => Err(Fault::LineF),
         }
     }
 
@@ -109,7 +121,7 @@ impl M68k {
                     self.bit(bus, op, self.r[x], kind)
                 }
             }
-            _ => Err(Fault::Exception(4)),
+            _ => Err(Fault::Illegal),
         }
     }
 
@@ -205,33 +217,25 @@ impl M68k {
         self.apply_binary(bus, ea, src, Arithmetic(if sub { Sub } else { Add }))
     }
 
-    fn conditional(&mut self, bus: &mut impl Bus, op: u16, cc: u16) -> Exec {
-        let yes = self.condition(cc);
-        if op & 56 == 8 {
-            if !yes {
-                let r = (op & 7) as usize;
-                let count = (self.r[r] as u16).wrapping_sub(1);
-                self.put(r, Word, count.into());
-                if count != 0xffff {
-                    self.pc = self.displaced(bus, self.pc);
-                    self.ticks = self.ticks.wrapping_sub(2 * CLOCK);
-                    return Ok(());
-                }
-                self.ticks += 2 * CLOCK;
+    fn dbcc(&mut self, bus: &mut impl Bus, reg: usize, condition: bool) {
+        if !condition {
+            let count = (self.r[reg] as u16).wrapping_sub(1);
+            self.put(reg, Word, count.into());
+            if count != 0xffff {
+                self.pc = self.displaced(bus, self.pc);
+                self.ticks = self.ticks.wrapping_sub(2 * CLOCK);
+                return;
             }
-            self.pc = self.pc.wrapping_add(2);
-            return Ok(());
-        }
-        if yes && cc > 1 && op & 63 < 8 {
             self.ticks += 2 * CLOCK;
         }
-        let ea = self.ea(bus, op, Byte);
-        self.store(bus, ea, if yes { 255 } else { 0 })
+        // Falling through skips the displacement without refilling prefetch.
+        self.pc = self.pc.wrapping_add(2);
     }
 
     fn branch(&mut self, bus: &mut impl Bus, cc: u8, disp: u32) -> Exec {
         let word = disp == 0;
-        if cc != 1 && !self.condition(cc.into()) {
+        let link = cc == 1; // BSR occupies the false condition's encoding.
+        if !link && !self.condition(cc) {
             if word {
                 self.pc = self.pc.wrapping_add(2);
                 self.ticks += 2 * CLOCK;
@@ -240,17 +244,12 @@ impl M68k {
             }
             return Ok(());
         }
-        let base = self.pc;
-        let disp = if word {
-            self.fetch(bus) as i16 as u32
+        let target = if word {
+            self.displaced(bus, self.pc)
         } else {
-            disp
+            self.pc.wrapping_add(disp)
         };
-        if cc == 1 {
-            self.push(bus, Long, self.pc)?;
-        }
-        self.pc = base.wrapping_add(disp);
-        Ok(())
+        self.jump(bus, target, link)
     }
 
     fn binary(

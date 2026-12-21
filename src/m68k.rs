@@ -132,7 +132,14 @@ impl State for M68k {
 #[derive(Debug)]
 enum Fault {
     Address(u32, bool), // address, read rather than write
-    Exception(u8),
+    Illegal,
+    DivideByZero,
+    Check,
+    TrapV,
+    Privilege,
+    LineA,
+    LineF,
+    Trap(u8),
 }
 type Exec<T = ()> = Result<T, Fault>;
 
@@ -188,30 +195,31 @@ impl M68k {
             self.ticks = dispatch;
         }
         let Some(base) = timing::cycles(op) else {
-            self.handle_fault(bus, op, Fault::Exception(4), 0);
+            self.handle_fault(bus, op, Fault::Illegal, 0);
             return;
         };
-        bus.instruction(self.ticks, u64::from(base) * CLOCK);
-        match self.execute(bus, op) {
-            Ok(()) => {
-                // GX checks the delayed IRQ inside m68k_set_irq_delay, before
-                // the outer dispatcher charges the latency slot's base cycles.
-                if delayed == level && self.accepts(level) {
-                    self.service_irq(bus, level);
-                }
-                // GX delays an IRQ newly enabled by a VDP MOVE for one
-                // instruction, except for a long transfer (two writes).
-                if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 {
-                    let new_level = bus.irq() & 7;
-                    if new_level > level {
-                        self.delayed_irq = new_level;
-                    }
-                }
-                // Branch handlers can subtract two cycles before charging the base.
-                self.ticks = self.ticks.wrapping_add(u64::from(base) * CLOCK);
-            }
-            Err(fault) => self.handle_fault(bus, op, fault, base),
+        let duration = u64::from(base) * CLOCK;
+        bus.instruction(self.ticks, duration);
+        if let Err(fault) = self.execute(bus, op) {
+            self.handle_fault(bus, op, fault, base);
+            return;
         }
+
+        // GX checks the delayed IRQ inside m68k_set_irq_delay, before
+        // the outer dispatcher charges the latency slot's base cycles.
+        if delayed == level && self.accepts(level) {
+            self.service_irq(bus, level);
+        }
+        // GX delays an IRQ newly enabled by a VDP MOVE for one
+        // instruction, except for a long transfer (two writes).
+        if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 {
+            let new_level = bus.irq() & 7;
+            if new_level > level {
+                self.delayed_irq = new_level;
+            }
+        }
+        // Branch handlers can subtract two cycles before charging the base.
+        self.ticks = self.ticks.wrapping_add(duration);
     }
 
     // Long-running instructions can span a bus refresh without stalling.
@@ -248,7 +256,7 @@ impl M68k {
         if self.sr & S != 0 {
             Ok(())
         } else {
-            Err(Fault::Exception(8))
+            Err(Fault::Privilege)
         }
     }
 
@@ -260,7 +268,7 @@ impl M68k {
         }
     }
 
-    fn condition(&self, cc: u16) -> bool {
+    fn condition(&self, cc: u8) -> bool {
         let negative = self.sr & N != 0;
         let overflow = self.sr & V != 0;
         let yes = match (cc >> 1) & 7 {
@@ -284,11 +292,19 @@ impl M68k {
         }
     }
 
+    // Save the pre-exception SR, disable tracing and select the supervisor
+    // stack. Unlike an explicit SR write, entry must not poll for an IRQ.
+    fn enter_exception(&mut self) -> u16 {
+        let sr = self.sr;
+        self.set_sr((sr & !0x8000) | S);
+        sr
+    }
+
     fn interrupt(&mut self, bus: &mut impl Bus, level: u8) -> Exec {
         self.stopped = false;
         self.non_instruction = true;
-        let sr = self.sr;
-        self.set_sr(S | (sr & CCR) | (u16::from(level) << 8));
+        let sr = self.enter_exception();
+        self.sr = (self.sr & !0x0700) | (u16::from(level) << 8);
         #[cfg(feature = "diagnostics")]
         bus.trace_pc(None);
         bus.acknowledge(level);
@@ -296,8 +312,8 @@ impl M68k {
         if target == 0 {
             target = self.read(bus, 15 * 4, Long)?;
         }
-        self.push(bus, Long, self.pc)?;
-        self.push(bus, Word, sr.into())?;
+        // IRQs read the vector before stacking; synchronous faults do the reverse.
+        self.frame(bus, self.pc, sr)?;
         self.pc = target;
         // Autovector acknowledge waits for the next E-clock edge.
         // GX indexes the wait table after subtracting each completed raster.
@@ -307,39 +323,57 @@ impl M68k {
     }
 
     fn handle_fault(&mut self, bus: &mut impl Bus, op: u16, fault: Fault, base: u8) {
-        let mut result = Err(fault);
-        if let Err(Fault::Exception(vector)) = result {
-            let restart = matches!(vector, 4 | 8 | 10 | 11);
-            if matches!(vector, 4 | 8) {
+        // Restart faults replace the instruction cost; traps resume at the
+        // current PC and retain the base cost, including any EA cycles.
+        let restart = self.pc.wrapping_sub(2);
+        let (vector, pc, cycles) = match fault {
+            Fault::Illegal => {
                 self.non_instruction = true;
+                (4, restart, 34)
             }
-            let pc = if restart {
-                self.pc.wrapping_sub(2)
-            } else {
-                self.pc
-            };
-            result = self.frame(bus, pc).and_then(|()| self.vector(bus, vector));
-            if result.is_ok() {
-                let cycles = match vector {
-                    5 | 6 => 38 + base,
-                    4 | 8 | 10 | 11 => 34,
-                    _ => 34 + base,
-                };
-                self.ticks += u64::from(cycles) * CLOCK;
+            Fault::Privilege => {
+                self.non_instruction = true;
+                (8, restart, 34)
             }
-        }
-        if let Err(Fault::Address(address, read)) = result {
-            if self.address_frame || self.address_error(bus, op, address, read).is_err() {
-                self.halted = true;
+            Fault::LineA => (10, restart, 34),
+            Fault::LineF => (11, restart, 34),
+            Fault::DivideByZero => (5, self.pc, 38 + base),
+            Fault::Check => (6, self.pc, 38 + base),
+            Fault::TrapV => (7, self.pc, 34 + base),
+            Fault::Trap(n) => (32 + n, self.pc, 34 + base),
+            Fault::Address(address, read) => {
+                return self.handle_address_error(bus, op, base, address, read);
             }
-            // GX's address trap aborts dispatch before the base charge.
-            self.ticks += u64::from(50 - base) * CLOCK;
+        };
+        let sr = self.enter_exception();
+        match self
+            .frame(bus, pc, sr)
+            .and_then(|()| self.vector(bus, vector))
+        {
+            Ok(()) => self.ticks += u64::from(cycles) * CLOCK,
+            Err(Fault::Address(address, read)) => {
+                self.handle_address_error(bus, op, base, address, read)
+            }
+            Err(_) => unreachable!("exception entry only accesses memory"),
         }
     }
 
-    fn frame(&mut self, bus: &mut impl Bus, pc: u32) -> Exec {
-        let sr = self.sr;
-        self.set_sr((sr & !0x8000) | S);
+    fn handle_address_error(
+        &mut self,
+        bus: &mut impl Bus,
+        op: u16,
+        base: u8,
+        address: u32,
+        read: bool,
+    ) {
+        if self.address_frame || self.address_error(bus, op, address, read).is_err() {
+            self.halted = true;
+        }
+        // GX's address trap aborts dispatch before the base charge.
+        self.ticks += u64::from(50 - base) * CLOCK;
+    }
+
+    fn frame(&mut self, bus: &mut impl Bus, pc: u32, sr: u16) -> Exec {
         self.push(bus, Long, pc)?;
         self.push(bus, Word, sr.into())
     }
@@ -354,7 +388,8 @@ impl M68k {
         let status = (u32::from(read) << 4)
             | (u32::from(self.non_instruction) << 3)
             | if self.sr & S != 0 { 5 } else { 1 };
-        self.frame(bus, self.pc)?;
+        let sr = self.enter_exception();
+        self.frame(bus, self.pc, sr)?;
         self.push(bus, Word, op.into())?;
         self.push(bus, Long, address)?;
         self.push(bus, Word, status)?;

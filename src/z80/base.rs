@@ -130,9 +130,42 @@ impl Z80 {
         }
     }
 
-    pub(super) fn condition(&self, code: u8) -> bool {
-        let flag = [Z, C, PV, S][usize::from(code >> 1)];
-        (self.f & flag != 0) == (code & 1 != 0)
+    pub(super) fn condition(&self, flag: usize, set: bool) -> bool {
+        (self.f & [Z, C, PV, S][flag] != 0) == set
+    }
+
+    #[inline(always)]
+    pub(super) fn jump_relative(&mut self, bus: &mut impl Bus, taken: bool) {
+        let offset = self.byte(bus) as i8;
+        if taken {
+            self.wait(5);
+            self.pc = self.pc.wrapping_add_signed(i16::from(offset));
+            self.wz = self.pc;
+        }
+    }
+
+    // Unlike JR, even untaken JP and CALL latch the operand into WZ.
+    #[inline(always)]
+    pub(super) fn jump(&mut self, bus: &mut impl Bus, taken: bool) {
+        self.wz = self.word(bus);
+        if taken {
+            self.pc = self.wz;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn call(&mut self, bus: &mut impl Bus, taken: bool) {
+        self.wz = self.word(bus);
+        if taken {
+            self.call_wz(bus);
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn call_wz(&mut self, bus: &mut impl Bus) {
+        self.wait(1);
+        self.push(bus, self.pc);
+        self.pc = self.wz;
     }
 
     pub(super) fn ret(&mut self, bus: &mut impl Bus) {

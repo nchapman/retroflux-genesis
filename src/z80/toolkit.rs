@@ -34,7 +34,7 @@ impl Z80 {
                 self.jump_relative(bus, self.bc >> 8 != 0);
             }
             Jr(0x18) => self.jump_relative(bus, true),
-            JrIf("001 cc:b2 000") => self.jump_relative(bus, self.condition(cc)),
+            JrIf("001 flag:r1 set:bool 000") => self.jump_relative(bus, self.condition(flag, set)),
             LoadPair("00 pair:b2 0001") => *self.pair_mut(pair, index) = self.word(bus),
             AddPair("00 pair:b2 1001") => self.sum_pair(index, pair, false, false),
             IndirectA("000 de:bool load:bool 010") => {
@@ -78,9 +78,9 @@ impl Z80 {
                 self.alu(action, rhs);
             }
 
-            RetIf("11 cc:b3 000") => {
+            RetIf("11 flag:r2 set:bool 000") => {
                 self.wait(1);
-                if self.condition(cc) {
+                if self.condition(flag, set) {
                     self.ret(bus);
                 }
             }
@@ -96,10 +96,10 @@ impl Z80 {
                 self.wait(2);
                 self.sp = self.index(index);
             }
-            JumpIf("11 cc:b3 010") => self.branch(bus, self.condition(cc), false),
-            Jump(0xc3) => self.branch(bus, true, false),
-            CallIf("11 cc:b3 100") => self.branch(bus, self.condition(cc), true),
-            Call(0xcd) => self.branch(bus, true, true),
+            JumpIf("11 flag:r2 set:bool 010") => self.jump(bus, self.condition(flag, set)),
+            Jump(0xc3) => self.jump(bus, true),
+            CallIf("11 flag:r2 set:bool 100") => self.call(bus, self.condition(flag, set)),
+            Call(0xcd) => self.call(bus, true),
             Port("1101 input:bool 011") => self.immediate_port(bus, input),
             ExchangeSp(0xe3) => {
                 self.wz = self.pop(bus);
@@ -115,34 +115,10 @@ impl Z80 {
                 self.after_ei = enable;
             }
             Restart("11 vector:u3 111") => {
-                self.wait(1);
-                self.push(bus, self.pc);
-                self.pc = (vector << 3) as u16;
-                self.wz = self.pc;
+                self.wz = (vector << 3) as u16;
+                self.call_wz(bus);
             }
             _ => unreachable!("prefix consumed before base dispatch"),
-        }
-    }
-
-    #[inline(always)]
-    fn jump_relative(&mut self, bus: &mut impl Bus, taken: bool) {
-        let offset = self.byte(bus) as i8;
-        if taken {
-            self.wait(5);
-            self.pc = self.pc.wrapping_add_signed(i16::from(offset));
-            self.wz = self.pc;
-        }
-    }
-
-    #[inline(always)]
-    fn branch(&mut self, bus: &mut impl Bus, taken: bool, call: bool) {
-        self.wz = self.word(bus);
-        if taken {
-            if call {
-                self.wait(1);
-                self.push(bus, self.pc);
-            }
-            self.pc = self.wz;
         }
     }
 
@@ -192,21 +168,17 @@ impl Z80 {
                 }
             }
             Digits("0110 left:bool 111") => self.rotate_digits(bus, left),
-            Block("101 repeat:bool dec:bool 0 io:bool kind:bool") => {
-                let delta = if dec { -1 } else { 1 };
-                let more = if io {
-                    self.block_io(bus, delta, kind)
-                } else {
-                    self.block_memory(bus, delta, kind)
-                };
-                self.hl = self.hl.wrapping_add_signed(delta);
-                if more && repeat {
-                    // Refetch ED and the opcode next step, leaving an IRQ boundary.
-                    self.pc = self.pc.wrapping_sub(2);
-                    if !io {
-                        self.wz = self.pc.wrapping_add(1);
-                    }
-                    self.wait(5);
+            BlockMemory("101 repeat:bool dec:bool 00 compare:bool") => {
+                let more = self.block_memory(bus, if dec { -1 } else { 1 }, compare);
+                if repeat && more {
+                    self.repeat_ed();
+                    self.wz = self.pc.wrapping_add(1);
+                }
+            }
+            BlockIo("101 repeat:bool dec:bool 01 output:bool") => {
+                let more = self.block_io(bus, if dec { -1 } else { 1 }, output);
+                if repeat && more {
+                    self.repeat_ed(); // WZ retains the port-derived address.
                 }
             }
             _ => {} // Undefined ED: both fetches have already been charged.
