@@ -213,7 +213,7 @@ mod tests {
                 Expr::Input(0),
                 Expr::Input(1),
                 // Input 2 is the whole F register; carry is bit zero.
-                Expr::<u16, _>::Input(2).rotate_left(15).high_bit(),
+                Expr::Input(2).wrapping_bit(0),
                 sub,
                 PAIR_HALF,
             );

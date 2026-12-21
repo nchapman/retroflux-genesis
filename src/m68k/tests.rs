@@ -413,10 +413,7 @@ fn recorded_extend_matches_word_and_long_register_instructions() {
         T: CpuWord<Bits = T, Flag = bool> + Copy + From<u8> + Into<u32>,
     {
         for (opcode, op, direction) in [(add, AddX, 1), (sub, SubX, -1)] {
-            // Shift CCR bit 4 to the top of the recorded operand.
-            let x = Expr::<T, _>::Input(2)
-                .wrapping_shl(mask.ilog2() - 4)
-                .high_bit();
+            let x = Expr::<T, _>::Input(2).wrapping_bit(4);
             let (value, carry, overflow) = op.calculate(Expr::Input(0), Expr::Input(1), x);
             for (dst, src, flags) in operand_cases(values, [0, X, Z, X | Z]) {
                 let before = 0x2700 | flags | C | V | N;
