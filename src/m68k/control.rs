@@ -1,44 +1,64 @@
 //! Line 4: unary operations, register transfers, stack and privileged control.
 use super::{alu::Arithmetic::*, *};
+use retroflux_cpu::decoder;
 
 impl M68k {
-    pub(super) fn misc(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        let y = usize::from(op & 7);
-        if op & 0x100 != 0 {
-            if op & 64 != 0 {
-                self.r[x + 8] = self.address(bus, op, Long);
-                return Ok(());
-            }
-            let value = self.r[x] as i16;
-            let bound = self.source(bus, op, Word)? as i16;
-            self.sr &= !(C | V);
-            self.flag(Z, value == 0);
-            if value < 0 {
-                self.sr |= N;
-                self.ticks += 2 * CLOCK;
-            } else if value <= bound {
-                self.ticks += 10 * CLOCK;
-                return Ok(());
-            }
-            return Err(Fault::Exception(6));
-        }
+    #[decoder(16)]
+    pub(super) fn misc(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
-            0x40c0..=0x40ff => {
+            Lea("0100 x:r3 1 11 ......") => {
+                self.r[x + 8] = self.address(bus, op, Long);
+                Ok(())
+            }
+            Chk("0100 x:r3 1 10 ......") => {
+                let value = self.r[x] as i16;
+                let bound = self.source(bus, op, Word)? as i16;
+                self.sr &= !(C | V);
+                self.flag(Z, value == 0);
+                if value < 0 {
+                    self.sr |= N;
+                    self.ticks += 2 * CLOCK;
+                } else if value <= bound {
+                    self.ticks += 10 * CLOCK;
+                    return Ok(());
+                }
+                Err(Fault::Exception(6))
+            }
+            NegxOrFromSr("0100 0000 width:b2 ......") => {
+                if width != 3 {
+                    return self.unary(bus, op, Size::decode(width), SubX);
+                }
                 let ea = self.ea(bus, op, Word);
                 self.store(bus, ea, Word, self.sr.into())
             }
-            0x44c0..=0x44ff => {
+            Clr("0100 0010 width:b2 ......") => {
+                let size = Size::decode(width);
+                let ea = self.ea(bus, op, size);
+                self.store(bus, ea, size, 0)?;
+                self.logic(size, 0);
+                Ok(())
+            }
+            NegOrToCcr("0100 0100 width:b2 ......") => {
+                if width != 3 {
+                    return self.unary(bus, op, Size::decode(width), Sub);
+                }
                 let ccr = self.source(bus, op, Word)? as u16;
                 self.sr = (self.sr & !CCR) | (ccr & CCR);
                 Ok(())
             }
-            0x46c0..=0x46ff => {
+            NotOrToSr("0100 0110 width:b2 ......") => {
+                if width != 3 {
+                    let size = Size::decode(width);
+                    let ea = self.ea(bus, op, size);
+                    let value = self.load(bus, ea, size)?;
+                    let result = self.logic(size, !value);
+                    return self.store(bus, ea, size, result);
+                }
                 self.supervisor()?;
                 let sr = self.source(bus, op, Word)?;
-                self.load_sr(bus, sr as u16)?;
-                Ok(())
+                self.load_sr(bus, sr as u16)
             }
-            0x4800..=0x483f => {
+            Nbcd("0100 1000 00 ......") => {
                 let ea = self.ea(bus, op, Byte);
                 let src = self.load(bus, ea, Byte)?;
                 let write = src != 0 || self.sr & X != 0;
@@ -48,74 +68,62 @@ impl M68k {
                 }
                 Ok(())
             }
-            0x4840..=0x4847 => {
-                self.r[y] = self.logic(Long, self.r[y].rotate_left(16));
-                Ok(())
-            }
-            0x4848..=0x487f => {
+            SwapOrPea("0100 1000 01 mode:b3 y:r3") => {
+                if mode == 0 {
+                    self.r[y] = self.logic(Long, self.r[y].rotate_left(16));
+                    return Ok(());
+                }
                 let addr = self.address(bus, op, Long);
                 self.push(bus, Long, addr)
             }
-            0x4880..=0x4887 | 0x48c0..=0x48c7 => {
-                let (src, dst) = if op & 64 == 0 {
-                    (Byte, Word)
-                } else {
-                    (Word, Long)
-                };
+            ExtOrMovem("0100 1 read:bool 00 1 long:bool mode:b3 y:r3") => {
+                let (src, dst) = if long { (Word, Long) } else { (Byte, Word) };
+                if mode != 0 {
+                    return self.movem(bus, op, y + 8, dst, read);
+                }
                 let value = self.logic(dst, src.extend(self.r[y]));
                 self.put(y, dst, value);
                 Ok(())
             }
-            0x4888..=0x48ff | 0x4c80..=0x4cff => self.movem(bus, op, y + 8),
-            0x4ac0..=0x4aff => {
-                let ea = self.ea(bus, op, Byte);
-                let value = self.load(bus, ea, Byte)?;
-                self.logic(Byte, value);
+            TstOrTas("0100 1010 width:b2 ......") => {
+                let size = if width == 3 {
+                    Byte
+                } else {
+                    Size::decode(width)
+                };
+                let ea = self.ea(bus, op, size);
+                let value = self.load(bus, ea, size)?;
+                self.logic(size, value);
                 // The Mega Drive bus inhibits the TAS memory writeback.
-                if let Ea::Reg(r) = ea {
+                if width == 3
+                    && let Ea::Reg(r) = ea
+                {
                     self.r[r] |= 128;
                 }
                 Ok(())
             }
-            0x4e40..=0x4e7f => self.system(bus, op, y + 8),
-            0x4e80..=0x4eff => {
+            System("0100 1110 01 ......") => self.system(bus, op),
+            JsrOrJmp("0100 1110 1 jump:bool ......") => {
                 let target = self.address(bus, op, Long);
-                if op & 64 == 0 {
+                if !jump {
                     self.push(bus, Long, self.pc)?;
                 }
                 self.pc = target;
                 Ok(())
             }
-            _ => self.unary(bus, op),
+            _ => Err(Fault::Exception(4)),
         }
     }
 
-    fn unary(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        let size = Size::decode(op);
+    fn unary(&mut self, bus: &mut impl Bus, op: u16, size: Size, kind: alu::Arithmetic) -> Exec {
         let ea = self.ea(bus, op, size);
-        let kind = (op >> 8) & 15;
-        if kind == 2 {
-            self.store(bus, ea, size, 0)?;
-            self.logic(size, 0);
-            return Ok(());
-        }
         let value = self.load(bus, ea, size)?;
-        let result = match kind {
-            0 => self.arithmetic(SubX, size, 0, value),
-            4 => self.arithmetic(Sub, size, 0, value),
-            6 => self.logic(size, !value),
-            _ => {
-                self.logic(size, value);
-                return Ok(());
-            }
-        };
+        let result = self.arithmetic(kind, size, 0, value);
         self.store(bus, ea, size, result)
     }
 
-    fn movem(&mut self, bus: &mut impl Bus, op: u16, reg: usize) -> Exec {
+    fn movem(&mut self, bus: &mut impl Bus, op: u16, reg: usize, size: Size, read: bool) -> Exec {
         let list = self.fetch(bus);
-        let size = if op & 64 == 0 { Word } else { Long };
-        let read = op & 0x400 != 0;
         let pre = op & 56 == 32;
         let post = op & 56 == 24;
         let mut addr = if pre || post {
@@ -163,55 +171,73 @@ impl M68k {
         Ok(())
     }
 
-    fn system(&mut self, bus: &mut impl Bus, op: u16, reg: usize) -> Exec {
-        if (0x4e60..=0x4e70).contains(&op) || matches!(op, 0x4e72 | 0x4e73) {
-            self.supervisor()?;
-        }
+    #[decoder(16)]
+    fn system(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
-            0x4e40..=0x4e4f => return Err(Fault::Exception(32 + (op & 15) as u8)),
-            0x4e50..=0x4e57 => {
+            Trap("0100 1110 0100 vector:b4") => Err(Fault::Exception(32 + vector)),
+            Link("0100 1110 0101 0 y:r3") => {
+                let reg = 8 + y;
                 self.r[SP] = self.r[SP].wrapping_sub(4);
                 self.write(bus, self.r[SP], Long, self.r[reg])?;
                 self.r[reg] = self.r[SP];
                 self.r[SP] = self.r[SP].wrapping_add(self.fetch(bus) as i16 as u32);
+                Ok(())
             }
-            0x4e58..=0x4e5f => {
+            Unlink("0100 1110 0101 1 y:r3") => {
+                let reg = 8 + y;
                 self.r[SP] = self.r[reg];
                 self.r[reg] = self.pop(bus, Long)?;
+                Ok(())
             }
-            0x4e60..=0x4e67 => self.other_sp = self.r[reg],
-            0x4e68..=0x4e6f => self.r[reg] = self.other_sp,
-            0x4e70 => {
+            MoveUsp("0100 1110 0110 from_usp:bool y:r3") => {
+                self.supervisor()?;
+                if from_usp {
+                    self.r[8 + y] = self.other_sp;
+                } else {
+                    self.other_sp = self.r[8 + y];
+                }
+                Ok(())
+            }
+            Reset(0x4e70) => {
+                self.supervisor()?;
                 self.ticks += 132 * CLOCK;
                 self.refresh += REFRESH;
+                Ok(())
             }
-            0x4e71 => {}
-            0x4e72 => {
+            Nop(0x4e71) => Ok(()),
+            Stop(0x4e72) => {
+                self.supervisor()?;
                 let sr = self.fetch(bus);
                 self.stopped = true;
-                self.load_sr(bus, sr)?;
+                self.load_sr(bus, sr)
             }
-            0x4e73 => {
+            Rte(0x4e73) => {
+                self.supervisor()?;
                 let sr = self.pop(bus, Word)?;
                 self.pc = self.pop(bus, Long)?;
                 self.load_sr(bus, sr as u16)?;
                 self.address_frame = false;
                 self.non_instruction = false;
+                Ok(())
             }
-            0x4e75 => self.pc = self.pop(bus, Long)?,
-            0x4e76 => {
+            Rts(0x4e75) => {
+                self.pc = self.pop(bus, Long)?;
+                Ok(())
+            }
+            Trapv(0x4e76) => {
                 if self.sr & V != 0 {
                     return Err(Fault::Exception(7));
                 }
                 self.ticks += 4 * CLOCK;
+                Ok(())
             }
-            0x4e77 => {
+            Rtr(0x4e77) => {
                 let ccr = self.pop(bus, Word)? as u16;
                 self.sr = (self.sr & !CCR) | (ccr & CCR);
                 self.pc = self.pop(bus, Long)?;
+                Ok(())
             }
-            _ => return Err(Fault::Exception(4)),
+            _ => Err(Fault::Exception(4)),
         }
-        Ok(())
     }
 }

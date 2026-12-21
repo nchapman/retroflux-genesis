@@ -205,7 +205,11 @@ fn decimal_adjust_overflow_and_compare_operand_flags() {
 fn prefix_only_memory_yields_to_machine() {
     let mut bus = TestBus::new(&[]);
     bus.memory.fill(0xdd);
-    let mut cpu = Z80::default();
+    let mut cpu = Z80 {
+        pc: 0x4567,
+        r: 0xfe,
+        ..Z80::default()
+    };
     cpu.step(&mut bus);
-    assert_eq!(cpu.ticks, 65536 * 4 * 15);
+    assert_eq!((cpu.pc, cpu.r, cpu.ticks), (0x4567, 0x80, 65536 * 4 * 15));
 }

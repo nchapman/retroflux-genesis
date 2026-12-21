@@ -46,8 +46,8 @@ depends = ["build:export"]
 run = "sh tools/lab.sh --local retroflux.local.toml verify"
 
 [tasks."test:cpu"]
-description = "Compare the complete opt-in Z80 to stock, including timed bus events"
-run = "cargo test --release --locked --lib --features cpu-toolkit z80::"
+description = "Run release CPU tests including instruction and bus behavior"
+run = "cargo test --locked --release --lib"
 
 [tasks.test]
 depends = ["lock"]

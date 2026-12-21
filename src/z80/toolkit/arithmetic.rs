@@ -43,7 +43,7 @@ fn arithmetic<W: Word + Clone>(
 
 impl Z80 {
     #[inline(always)]
-    pub(super) fn toolkit_alu(&mut self, action: u8, rhs: u8) {
+    pub(super) fn alu(&mut self, action: u8, rhs: u8) {
         if matches!(action, 4..=6) {
             self.a = match action {
                 4 => self.a & rhs,
@@ -95,21 +95,65 @@ mod tests {
     use super::*;
     use retroflux_cpu::record::Expr;
 
+    // Independent range checks: test signed, unsigned and low-part math
+    // in a type wide enough to represent the exact answer in each case.
+    fn wide(lhs: i32, rhs: i32, carry: bool, sub: bool) -> i32 {
+        let amount = rhs + i32::from(carry);
+        if sub { lhs - amount } else { lhs + amount }
+    }
+
     #[test]
-    fn every_accumulator_operation_matches_stock_on_all_byte_pairs_and_carries() {
+    fn every_accumulator_operation_on_all_byte_pairs_and_carries() {
         for action in 0..8 {
             for (a, rhs, f) in retroflux_cpu::byte_cases([0, 0xff]) {
-                let mut stock = Z80 {
+                let mut cpu = Z80 {
                     a,
                     f,
                     ..Z80::default()
                 };
-                let mut toolkit = stock.clone();
-                stock.alu(action, rhs);
-                toolkit.toolkit_alu(action, rhs);
+                cpu.alu(action, rhs);
+                let sub = matches!(action, 2 | 3 | 7);
+                let carry = matches!(action, 1 | 3) && f != 0;
+                let calc = |x, y| wide(x, y, carry, sub);
+                let unsigned = calc(i32::from(a), i32::from(rhs));
+                let result = match action {
+                    4 => a & rhs,
+                    5 => a ^ rhs,
+                    6 => a | rhs,
+                    _ => unsigned as u8,
+                };
+                let mut flags = result & S;
+                if result == 0 {
+                    flags |= Z;
+                }
+                flags |= (if action == 7 { rhs } else { result }) & XY;
+                if matches!(action, 4..=6) {
+                    if action == 4 {
+                        flags |= H;
+                    }
+                    if result.count_ones().is_multiple_of(2) {
+                        flags |= PV;
+                    }
+                } else {
+                    let signed = calc(i32::from(a as i8), i32::from(rhs as i8));
+                    let low = calc(i32::from(a & 15), i32::from(rhs & 15));
+                    if sub {
+                        flags |= N;
+                    }
+                    if !(0..16).contains(&low) {
+                        flags |= H;
+                    }
+                    if i8::try_from(signed).is_err() {
+                        flags |= PV;
+                    }
+                    if u8::try_from(unsigned).is_err() {
+                        flags |= C;
+                    }
+                }
+                let expected = if action == 7 { a } else { result };
                 assert_eq!(
-                    stock.af(),
-                    toolkit.af(),
+                    (cpu.a, cpu.f),
+                    (expected, flags),
                     "action {action} A={a} rhs={rhs} F={f}"
                 );
             }
@@ -131,15 +175,14 @@ mod tests {
                 for rhs in values {
                     for carry in [false, true] {
                         let read = |id: usize| [lhs, rhs, u16::from(carry) << 15][id];
-                        let mut stock = Z80 {
-                            f: carry.into(),
-                            ..Z80::default()
-                        };
-                        let result = stock.add_word(lhs, rhs, true, sub);
-                        assert_eq!(expr.value.eval(read), result);
-                        assert_eq!(expr.half.eval(read), stock.f & H != 0);
-                        assert_eq!(expr.carry.eval(read), stock.f & C != 0);
-                        assert_eq!(expr.overflow.eval(read), stock.f & PV != 0);
+                        let calc = |x, y| wide(x, y, carry, sub);
+                        let unsigned = calc(i32::from(lhs), i32::from(rhs));
+                        let signed = calc(i32::from(lhs as i16), i32::from(rhs as i16));
+                        let low = calc(i32::from(lhs & 0xfff), i32::from(rhs & 0xfff));
+                        assert_eq!(expr.value.eval(read), unsigned as u16);
+                        assert_eq!(expr.half.eval(read), !(0..4096).contains(&low));
+                        assert_eq!(expr.carry.eval(read), u16::try_from(unsigned).is_err());
+                        assert_eq!(expr.overflow.eval(read), i16::try_from(signed).is_err());
                     }
                 }
             }

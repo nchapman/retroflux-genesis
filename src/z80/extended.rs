@@ -4,40 +4,6 @@ use super::alu::{sz, szp};
 use super::*;
 
 impl Z80 {
-    pub(super) fn extended(&mut self, bus: &mut impl Bus, op: u8) {
-        #[cfg(all(test, feature = "cpu-toolkit"))]
-        bus.stock_decode();
-        if op & 0xe4 == 0xa0 {
-            self.block(bus, op);
-            return;
-        }
-        // Undefined ED opcodes consume the two fetches and do nothing else.
-        if !(0x40..0x80).contains(&op) {
-            return;
-        }
-        let y = (op >> 3) & 7;
-        let odd = y & 1 != 0;
-        match op & 7 {
-            0 | 1 => self.register_port(bus, y, op & 1 != 0),
-            2 => {
-                self.wait(7);
-                let rhs = *self.pair_mut(y >> 1, Index::Hl);
-                self.hl = self.add_word(self.hl, rhs, true, !odd);
-            }
-            3 => self.transfer_word(bus, y >> 1, Index::Hl, odd),
-            4 => {
-                let old = std::mem::take(&mut self.a);
-                self.alu(2, old);
-            }
-            5 => {
-                self.ret(bus);
-                self.iff1 = self.iff2;
-            }
-            6 => self.im = [0, 0, 1, 2][usize::from(y & 3)],
-            _ => self.special(bus, y),
-        }
-    }
-
     pub(super) fn register_port(&mut self, bus: &mut impl Bus, reg: u8, output: bool) {
         self.wait(4);
         if reg == 7 {
@@ -73,41 +39,9 @@ impl Z80 {
         self.f = (self.f & C) | szp(self.a);
     }
 
-    fn special(&mut self, bus: &mut impl Bus, y: u8) {
-        if y < 4 {
-            self.wait(1);
-        }
-        match y {
-            0 => self.i = self.a,
-            1 => self.r = self.a,
-            2 | 3 => {
-                self.a = if y == 2 { self.i } else { self.r };
-                self.f = (self.f & C) | sz(self.a) | if self.iff2 { PV } else { 0 };
-            }
-            4 | 5 => self.rotate_digits(bus, y == 5),
-            _ => (),
-        }
-    }
-
-    fn block(&mut self, bus: &mut impl Bus, op: u8) {
-        let delta = if op & 8 == 0 { 1 } else { -1 };
-        let more = if op & 2 == 0 {
-            self.block_memory(bus, delta, op & 1 != 0)
-        } else {
-            self.block_io(bus, delta, op & 1 != 0)
-        };
-        self.hl = self.hl.wrapping_add_signed(delta);
-        if more && op & 0x10 != 0 {
-            // Refetch ED and the opcode next step, leaving an IRQ boundary.
-            self.pc = self.pc.wrapping_sub(2);
-            if op & 2 == 0 {
-                self.wz = self.pc.wrapping_add(1);
-            }
-            self.wait(5);
-        }
-    }
-
     pub(super) fn block_memory(&mut self, bus: &mut impl Bus, delta: i16, compare: bool) -> bool {
+        // LDI/LDD and CPI/CPD: T16, before any repeat penalty.
+        bus.data_phase(self.ticks.wrapping_add(8 * 15));
         let value = self.read(bus, self.hl);
         self.bc = self.bc.wrapping_sub(1);
         let bits = if compare {

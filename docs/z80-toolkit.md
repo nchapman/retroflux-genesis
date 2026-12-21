@@ -1,6 +1,10 @@
-# Z80 toolkit comparison
+# Historical Z80 toolkit comparison
 
-The opt-in [Z80](../src/z80/toolkit.rs) uses 32 base, nine ED and four CB
+These instructions, feature names and measurements describe the pilot
+before the single-interpreter migration. Use the parent of the migration
+commit to reproduce them.
+
+The opt-in [Z80](../src/z80.rs) uses 32 base, nine ED and four CB
 families. DD and FD select an index register, not a separate instruction
 table. The [common fetch path](../src/z80.rs) also handles repeated prefixes,
 refresh, HALT and interrupt boundaries. DDCB and FDCB fetch the displacement
@@ -37,7 +41,7 @@ The other 44 eight-bit routes had no observed save change. None of the 50
 Genesis recordings had save RAM; only synthetic lifecycle tests exercise
 Genesis SRAM. The Lab no-content conformance probe tests the export, not Z80
 execution. See [replay instructions](../suites/gameplay/README.md#verify) and
-[build selection](../README.md#opt-in-z80-interpreter).
+[build selection](../README.md#cpu-execution).
 
 Local SHA-256 digests:
 

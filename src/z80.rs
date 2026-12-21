@@ -1,6 +1,6 @@
 //! NMOS Z80, ported from Genesis Plus GX core/z80 at
 //! 51348f65738b0c75f4b8b4488fbc67645e3769af. Changed: original Rust
-//! instruction decoder, timed bus, per-instance registers and state codec.
+//! checked instruction families, timed prefix loop, per-instance registers and state codec.
 //! Credits: Juergen Buchmueller (Portable Z80), Eke-Eke (GX changes).
 
 /*****************************************************************************
@@ -177,7 +177,6 @@ mod base;
 mod extended;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "cpu-toolkit")]
 mod toolkit;
 
 const S: u8 = 0x80;
@@ -190,8 +189,6 @@ const C: u8 = 1;
 
 /// Absolute master ticks at the completion of each transfer.
 pub(crate) trait Bus {
-    #[cfg(all(test, feature = "cpu-toolkit"))]
-    fn stock_decode(&mut self) {}
     #[cfg(feature = "diagnostics")]
     fn trace_pc(&mut self, _pc: Option<u16>) {}
     // Some boards arbitrate data transfers after the full opcode cost,
@@ -358,12 +355,6 @@ impl Z80 {
 
     /// One instruction, one iteration of a repeating instruction, or interrupt entry.
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
-        self.step_with::<{ cfg!(feature = "cpu-toolkit") }>(bus);
-    }
-
-    // Prefixes are timed bus transactions, not lookahead into a byte slice.
-    // Both decoders receive exactly the bytes fetched by this machine.
-    fn step_with<const TOOLKIT: bool>(&mut self, bus: &mut impl Bus) {
         if self.pending_nmi || (self.iff1 && !self.after_ei && bus.irq()) {
             #[cfg(feature = "diagnostics")]
             bus.trace_pc(None);
@@ -385,56 +376,40 @@ impl Z80 {
         let mut index = Index::Hl;
         let mut op = self.fetch(bus);
         count!(z80);
-        // GX increments R only once more for a chain of DD/FD prefixes.
-        if matches!(op, 0xdd | 0xfd) {
-            self.refresh();
-        }
-        while matches!(op, 0xdd | 0xfd) {
-            // No instruction can terminate in an address space made entirely
-            // of prefixes. Yield after one complete pass rather than wedging the host.
-            if self.pc == start {
-                return;
-            }
-            index = if op == 0xdd { Index::Ix } else { Index::Iy };
-            op = self.fetch(bus);
-        }
-        match op {
-            0xed => {
-                self.refresh();
-                let code = self.fetch(bus);
-                if code & 0xe6 == 0xa0 {
-                    // LDI/LDD and CPI/CPD: T16, before any repeat penalty.
-                    bus.data_phase(self.ticks.wrapping_add(8 * 15));
-                }
-                #[cfg(feature = "cpu-toolkit")]
-                if TOOLKIT {
-                    return self.toolkit_ed(bus, code);
-                }
-                self.extended(bus, code);
-            }
-            0xcb => {
-                let (code, indexed) = if index == Index::Hl {
+        loop {
+            // Every prefix is a timed fetch. GX refreshes only once more for
+            // a chain of DD/FD bytes, and the last one selects the index.
+            let next = match op {
+                0xdd => Index::Ix,
+                0xfd => Index::Iy,
+                0xed => {
                     self.refresh();
-                    (self.fetch(bus), None)
-                } else {
+                    let code = self.fetch(bus);
+                    return self.ed(bus, code);
+                }
+                0xcb if index != Index::Hl => {
+                    // Both d and the final opcode are ordinary three-T reads.
                     let addr = self.displaced(bus, index);
                     let code = self.byte(bus);
                     self.wait(2);
-                    (code, Some(addr))
-                };
-                #[cfg(feature = "cpu-toolkit")]
-                if TOOLKIT {
-                    return self.toolkit_cb(bus, code, indexed);
+                    return self.cb(bus, code, Some(addr));
                 }
-                self.bit_op(bus, code, indexed);
-            }
-            _ => {
-                #[cfg(feature = "cpu-toolkit")]
-                if TOOLKIT {
-                    return self.toolkit_base(bus, op, index);
+                0xcb => {
+                    self.refresh();
+                    let code = self.fetch(bus);
+                    return self.cb(bus, code, None);
                 }
-                self.base(bus, op, index);
+                _ => return self.base(bus, op, index),
+            };
+            if index == Index::Hl {
+                self.refresh();
             }
+            index = next;
+            // Yield after one complete pass through prefix-only memory.
+            if self.pc == start {
+                return;
+            }
+            op = self.fetch(bus);
         }
     }
 

@@ -75,7 +75,7 @@ mise run lab -- --local retroflux.local.toml suite inspect --trial "$TRIAL"
 Watch the replay and record the observed event and frame. Retry menu-only
 runs in a fresh trial. Freeze only after review, then replay offline on the
 reference. Freezing does not promote a trial; follow the
-[project workflow](https://github.com/nchapman/retroflux/blob/a13f4aeeb9d5aae8702a282fd0ba77e21ead0495/docs/projects.md#prepare-a-new-trial)
+[project workflow](https://github.com/nchapman/retroflux/blob/6d6f40d912e9ed54c925f9316cdd26705e762d5b/docs/projects.md#prepare-a-new-trial)
 to install and pin the reviewed inputs.
 
 ## Verify

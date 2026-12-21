@@ -1,9 +1,9 @@
-//! Original Rust differential tests, not copied from upstream. Behavior reference:
-//! Genesis Plus GX core/z80/z80.c at 51348f65738b0c75f4b8b4488fbc67645e3769af,
-//! Juergen Buchmueller (Portable Z80), Eke-Eke (GX changes). See ../../z80.rs
-//! for the non-commercial freeware notice and GX license terms.
+//! Rust regression tests for Genesis Plus GX core/z80/z80.c at
+//! 51348f65738b0c75f4b8b4488fbc67645e3769af (Juergen Buchmueller, Eke-Eke).
+//! See ../../z80.rs for the non-commercial freeware notice and GX terms.
 
 use crate::z80::*;
+use Event::*;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -18,10 +18,8 @@ enum Event {
 struct TestBus<'a> {
     origin: u16,
     code: &'a [u8],
-    writes: Vec<(u16, u8)>,
     events: Vec<Event>,
     irq: bool,
-    stock_decodes: usize,
 }
 
 impl<'a> TestBus<'a> {
@@ -29,17 +27,18 @@ impl<'a> TestBus<'a> {
         Self {
             origin,
             code,
-            writes: vec![],
             events: vec![],
             irq: false,
-            stock_decodes: 0,
         }
     }
 
-    // A sparse overlay keeps writes visible across steps without copying 64 KiB per opcode.
     fn memory(&self, addr: u16) -> u8 {
-        if let Some(&(_, value)) = self.writes.iter().rev().find(|&&(a, _)| a == addr) {
-            return value;
+        for event in self.events.iter().rev() {
+            if let Write(_, a, value) = *event
+                && a == addr
+            {
+                return value;
+            }
         }
         let [hi, lo] = addr.to_be_bytes();
         self.code
@@ -50,72 +49,39 @@ impl<'a> TestBus<'a> {
 }
 
 impl Bus for TestBus<'_> {
-    fn stock_decode(&mut self) {
-        self.stock_decodes += 1;
-    }
-
     fn data_phase(&mut self, at: u64) {
-        self.events.push(Event::DataPhase(at));
+        self.events.push(DataPhase(at));
     }
 
     fn fetch(&mut self, at: u64, addr: u16) -> u8 {
         let value = self.memory(addr);
-        self.events.push(Event::Fetch(at, addr, value));
+        self.events.push(Fetch(at, addr, value));
         value
     }
 
     fn read(&mut self, at: u64, addr: u16) -> u8 {
         let value = self.memory(addr);
-        self.events.push(Event::Read(at, addr, value));
+        self.events.push(Read(at, addr, value));
         value
     }
 
     fn write(&mut self, at: u64, addr: u16, value: u8) {
-        self.events.push(Event::Write(at, addr, value));
-        self.writes.push((addr, value));
+        self.events.push(Write(at, addr, value));
     }
 
     fn input(&mut self, at: u64, port: u16) -> u8 {
         let [hi, lo] = port.to_be_bytes();
         let value = hi ^ lo.rotate_right(1) ^ 0x81;
-        self.events.push(Event::Input(at, port, value));
+        self.events.push(Input(at, port, value));
         value
     }
 
     fn output(&mut self, at: u64, port: u16, value: u8) {
-        self.events.push(Event::Output(at, port, value));
+        self.events.push(Output(at, port, value));
     }
 
     fn irq(&self) -> bool {
         self.irq
-    }
-}
-
-// Each step specifies the IRQ line and the expected number of terminal dispatches.
-// HALT refreshes, interrupt entry and a prefix-only address space have none.
-fn compare(initial: &Z80, code: &[u8], steps: &[(bool, usize)]) {
-    let mut stock = initial.clone();
-    let mut toolkit = initial.clone();
-    let mut reference = TestBus::new(initial.pc, code);
-    let mut actual = TestBus::new(initial.pc, code);
-    for (step, &(irq, decodes)) in steps.iter().enumerate() {
-        for bus in [&mut reference, &mut actual] {
-            bus.events.clear();
-            bus.stock_decodes = 0;
-            bus.irq = irq;
-        }
-        stock.step_with::<false>(&mut reference);
-        toolkit.step(&mut actual);
-        assert_eq!(
-            (reference.stock_decodes, actual.stock_decodes),
-            (decodes, 0),
-            "(stock, toolkit) handwritten dispatches for {code:02x?}, step {step}, {initial:?}"
-        );
-        assert_eq!(
-            actual.events, reference.events,
-            "{code:02x?}, step {step}, {initial:?}"
-        );
-        assert_eq!(toolkit, stock, "{code:02x?}, step {step}, {initial:?}");
     }
 }
 
@@ -141,11 +107,34 @@ fn registers() -> Z80 {
     }
 }
 
+// Freeze the fe4680d sweep: encoded CPU state followed by ordered transfer records
+// (kind, master tick, address, byte). No host layout or Debug formatting in the digest.
+fn fingerprint(hash: &mut blake3::Hasher, cpu: &Z80, events: &[Event]) {
+    let mut bytes = [0; Z80::SIZE];
+    state::encode(cpu, &mut bytes).unwrap();
+    hash.update(&bytes);
+    hash.update(&[events.len().try_into().unwrap()]);
+    for event in events {
+        let (kind, tick, addr, value) = match *event {
+            DataPhase(t) => (0, t, 0, 0),
+            Fetch(t, a, v) => (1, t, a, v),
+            Read(t, a, v) => (2, t, a, v),
+            Write(t, a, v) => (3, t, a, v),
+            Input(t, a, v) => (4, t, a, v),
+            Output(t, a, v) => (5, t, a, v),
+        };
+        hash.update(&[kind]);
+        hash.update(&tick.to_le_bytes());
+        hash.update(&addr.to_le_bytes());
+        hash.update(&[value]);
+    }
+}
+
 #[test]
 fn every_byte_in_all_seven_opcode_spaces() {
-    // Vary condition bits independently enough to distinguish all eight conditions,
-    // take both DJNZ paths, and cross the PC, SP, refresh and tick boundaries.
-    for (cpu, d) in [
+    let mut hashes: [blake3::Hasher; 7] = std::array::from_fn(|_| blake3::Hasher::new());
+    // Vary conditions, DJNZ outcomes and PC, SP, refresh and tick boundaries.
+    for (initial, d) in [
         (registers(), 0xff),
         (
             Z80 {
@@ -181,8 +170,7 @@ fn every_byte_in_all_seven_opcode_spaces() {
         ),
     ] {
         for op in 0..=u8::MAX {
-            // The suffix also terminates prefixes encountered in the swept slot.
-            for prefix in [
+            let prefixes = [
                 &[][..],
                 &[0xcb],
                 &[0xed],
@@ -190,100 +178,256 @@ fn every_byte_in_all_seven_opcode_spaces() {
                 &[0xfd],
                 &[0xdd, 0xcb, d],
                 &[0xfd, 0xcb, d],
-            ] {
+            ];
+            for (hash, prefix) in hashes.iter_mut().zip(prefixes) {
                 let mut code = [0; 7];
                 code[..prefix.len()].copy_from_slice(prefix);
                 code[prefix.len()..prefix.len() + 4].copy_from_slice(&[op, d, 0xff, 0x35]);
-                compare(&cpu, &code[..prefix.len() + 4], &[(false, 1)]);
+                let mut bus = TestBus::new(initial.pc, &code[..prefix.len() + 4]);
+                let mut cpu = initial.clone();
+                cpu.step(&mut bus);
+                fingerprint(hash, &cpu, &bus.events);
             }
+        }
+    }
+    let expected = [
+        (
+            "base",
+            "b8e9da13e0b71fd3d86500194a6dafe8e627fbc5f7303b4a23364c3d81d0446e",
+        ),
+        (
+            "CB",
+            "2baf56245c9a34cda954064e6e3945a9cd154a1229ad52510acd7229cb47a872",
+        ),
+        (
+            "ED",
+            "6dd2a57884c3177ad2d8278a753057a5dd976e31adb1dbecb8f49a8fdd85d53d",
+        ),
+        (
+            "DD",
+            "956a679010d43a5c95e2431946c63f6046993d29014f9065a5596d30d75fcfb7",
+        ),
+        (
+            "FD",
+            "5e5584fa7ae52b52780b1804d870bcb88e291e4a71e80316b68bef1ae3813be2",
+        ),
+        (
+            "DDCB",
+            "a7e4f64fb16763f42a51b1f112375a7366cfb921f134e069f0081063276737a9",
+        ),
+        (
+            "FDCB",
+            "d8ef9edca80876542a935d80cc76494a8dbe9edf29d93b338b9fd30309ae3c67",
+        ),
+    ];
+    for (hash, (space, digest)) in hashes.iter().zip(expected) {
+        assert_eq!(hash.finalize().to_hex().as_str(), digest, "{space}");
+    }
+}
+
+#[test]
+fn mixed_prefixes_select_the_last_index_and_displacement_keeps_plain_hl() {
+    let mut cpu = Z80 {
+        ticks: 0,
+        pc: 0,
+        ..registers()
+    };
+    let mut bus = TestBus::new(0, &[0xdd, 0xfd, 0xfd, 0x66, 0x7f, 0xfd, 0xdd, 0x75, 0x80]);
+    cpu.step(&mut bus);
+    assert_eq!(
+        (cpu.r, cpu.wz, cpu.hl, cpu.iy),
+        (0x80, 0x187d, 0x18f1, 0x17fe)
+    );
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r, cpu.wz, cpu.ix), (0x82, 0x2783, 0x2803));
+    assert_eq!(
+        bus.events,
+        [
+            Fetch(60, 0, 0xdd),
+            Fetch(120, 1, 0xfd),
+            Fetch(180, 2, 0xfd),
+            Fetch(240, 3, 0x66),
+            Fetch(285, 4, 0x7f),
+            Read(405, 0x187d, 0x18),
+            Fetch(465, 5, 0xfd),
+            Fetch(525, 6, 0xdd),
+            Fetch(585, 7, 0x75),
+            Fetch(630, 8, 0x80),
+            Write(750, 0x2783, 0xf1),
+        ]
+    );
+}
+
+#[test]
+fn indexed_cb_fetches_displacement_then_opcode_without_refresh() {
+    let mut cpu = Z80 {
+        ticks: 0,
+        pc: 0,
+        ..registers()
+    };
+    let mut bus = TestBus::new(0, &[0xdd, 0xfd, 0xdd, 0xcb, 0xfd, 0x04]);
+    cpu.step(&mut bus);
+    assert_eq!(
+        (cpu.r, cpu.wz, cpu.hl, cpu.ix),
+        (0x80, 0x2800, 0xc9f1, 0x2803)
+    );
+    assert_eq!(
+        bus.events,
+        [
+            Fetch(60, 0, 0xdd),
+            Fetch(120, 1, 0xfd),
+            Fetch(180, 2, 0xdd),
+            Fetch(240, 3, 0xcb),
+            Fetch(285, 4, 0xfd),
+            Fetch(330, 5, 0x04),
+            Read(420, 0x2800, 0xe4),
+            Write(465, 0x2800, 0xc9),
+        ]
+    );
+}
+
+#[test]
+fn ed_ignores_the_index_and_charges_a_further_refresh_even_for_holes() {
+    let mut cpu = Z80 {
+        ticks: 0,
+        pc: 0,
+        ..registers()
+    };
+    let mut bus = TestBus::new(
+        0,
+        &[0xfd, 0xdd, 0xed, 0x5f, 0xdd, 0xfd, 0xed, 0x63, 0xff, 0xff],
+    );
+    cpu.step(&mut bus);
+    assert_eq!((cpu.a, cpu.r, cpu.ticks), (0x81, 0x81, 17 * 15));
+    cpu.step(&mut bus);
+    assert_eq!(
+        &bus.events[10..],
+        &[
+            DataPhase(675),
+            Write(630, 0xffff, 0xf1),
+            Write(675, 0, 0x80)
+        ]
+    );
+    for op in [0x00, 0x77, 0x7f, 0xcb, 0xed, 0xff] {
+        let code = [0xdd, 0xfd, 0xed, op];
+        let mut cpu = registers();
+        let mut bus = TestBus::new(cpu.pc, &code);
+        cpu.step(&mut bus);
+        assert_eq!(
+            cpu,
+            Z80 {
+                pc: 0x456b,
+                ticks: 12347 + 16 * 15,
+                r: 0x81,
+                ..registers()
+            }
+        );
+        assert_eq!(bus.events.len(), 4);
+    }
+}
+
+#[test]
+fn indexed_store_overwrites_the_next_opcode_across_pc_wrap() {
+    let mut cpu = Z80 {
+        pc: 0xfffc,
+        ix: 1,
+        ticks: 0,
+        ..registers()
+    };
+    let mut bus = TestBus::new(cpu.pc, &[0xdd, 0x36, 0xff, 0x76, 0]);
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert!(cpu.halted);
+    assert_eq!((cpu.pc, cpu.r), (1, 0x82));
+    assert_eq!(
+        &bus.events[4..],
+        &[
+            Write(285, 0, 0x76),
+            Fetch(345, 0, 0x76),
+            Fetch(405, 0, 0x76)
+        ]
+    );
+}
+
+#[test]
+fn ei_delays_irq_through_the_entire_prefixed_halt() {
+    for im in 0..=2 {
+        let mut cpu = Z80 {
+            ticks: 0,
+            im,
+            i: 0xff,
+            ..registers()
+        };
+        let mut bus = TestBus::new(cpu.pc, &[0xfb, 0xdd, 0xfd, 0x76]);
+        bus.irq = true;
+        cpu.step(&mut bus);
+        cpu.step(&mut bus);
+        assert!(cpu.halted);
+        assert_eq!((cpu.pc, cpu.r, cpu.ticks), (0x456b, 0x81, 16 * 15));
+        cpu.step(&mut bus);
+        assert!(!cpu.halted && !cpu.iff1 && !cpu.iff2);
+        assert_eq!(
+            &bus.events[4..6],
+            &[Write(390, 0xdffd, 0x45), Write(435, 0xdffc, 0x6b)]
+        );
+        if im == 2 {
+            assert_eq!(
+                &bus.events[6..],
+                &[DataPhase(525), Read(480, 0xffff, 0xa5), Read(525, 0, 0xa5)]
+            );
+            assert_eq!((cpu.pc, cpu.ticks), (0xa5a5, 35 * 15));
+        } else {
+            assert_eq!((cpu.pc, cpu.ticks), (0x38, 29 * 15));
         }
     }
 }
 
 #[test]
-fn mixed_prefixes_select_the_last_index_or_yield_to_ed() {
-    for code in [
-        &[0xdd, 0xfd, 0xfd, 0x66, 0x7f][..],
-        &[0xfd, 0xdd, 0x75, 0x80],
-        &[0xdd, 0xfd, 0xdd, 0xcb, 0xfd, 0x04],
-        &[0xfd, 0xdd, 0xfd, 0xcb, 0x02, 0x7d],
-        &[0xdd, 0xfd, 0xed, 0x63, 0xff, 0xff],
-        &[0xfd, 0xdd, 0xed, 0x5f],
-    ] {
-        compare(&registers(), code, &[(false, 1)]);
-    }
-    compare(&registers(), &vec![0xdd; 65536], &[(false, 0)]);
-}
-
-#[test]
-fn indexed_store_overwrites_the_next_opcode_across_pc_wrap() {
-    let cpu = Z80 {
-        pc: 0xfffc,
-        ix: 1,
-        ..registers()
-    };
-    // LD (IX-1),76 turns the NOP at 0000 into HALT.
-    compare(
-        &cpu,
-        &[0xdd, 0x36, 0xff, 0x76, 0x00],
-        &[(false, 1), (false, 1), (false, 0)],
-    );
-}
-
-#[test]
-fn block_repeats_refetch_ed_then_finish_or_stop_on_a_match() {
+fn block_repeats_refetch_only_ed_then_finish_or_stop_on_a_match() {
     for op in [0xb0, 0xb1, 0xb2, 0xb3, 0xb8, 0xb9, 0xba, 0xbb] {
-        let cpu = Z80 {
+        let mut cpu = Z80 {
             bc: if op & 2 == 0 { 2 } else { 0x02ff },
             hl: if op & 8 == 0 { 0xffff } else { 0 },
+            ticks: 0,
             ..registers()
         };
-        compare(&cpu, &[0xfd, 0xed, op], &[(false, 1), (false, 1)]);
+        let code = [0xfd, 0xed, op];
+        let mut bus = TestBus::new(cpu.pc, &code);
+        let cost = if matches!(op, 0xb2 | 0xba) { 20 } else { 16 };
+        cpu.step(&mut bus);
+        assert_eq!((cpu.pc, cpu.r, cpu.ticks), (0x4568, 0x81, (cost + 9) * 15));
+        if op & 2 == 0 {
+            assert_eq!(bus.events[3], DataPhase(20 * 15));
+        }
+        let next = bus.events.len();
+        let start = cpu.ticks;
+        cpu.step(&mut bus);
+        assert_eq!(
+            &bus.events[next..next + 2],
+            &[
+                Fetch(start + 60, 0x4568, 0xed),
+                Fetch(start + 120, 0x4569, op)
+            ]
+        );
+        assert_eq!(
+            (cpu.pc, cpu.r, cpu.ticks),
+            (0x456a, 0x83, start + cost * 15)
+        );
+        assert_eq!(cpu.hl, if op & 8 == 0 { 1 } else { 0xfffe });
     }
     for op in [0xb1, 0xb9] {
-        // Compare against the ED byte itself, with BC still nonzero after the match.
-        let cpu = Z80 {
+        let mut cpu = Z80 {
             hl: 0x4000,
             pc: 0x4000,
             a: 0xed,
             ..registers()
         };
-        compare(
-            &cpu,
-            &[0xed, op, 0x76],
-            &[(false, 1), (false, 1), (false, 0)],
-        );
+        let code = [0xed, op, 0x76];
+        let mut bus = TestBus::new(cpu.pc, &code);
+        cpu.step(&mut bus);
+        assert_eq!((cpu.pc, cpu.bc, cpu.f & Z), (0x4002, 0x02bd, Z));
+        cpu.step(&mut bus);
+        assert!(cpu.halted);
     }
-}
-
-#[test]
-fn interrupt_boundaries_and_halt_refresh() {
-    for im in 0..=2 {
-        let cpu = Z80 {
-            im,
-            i: 0xff,
-            ..registers()
-        };
-        // EI delays the pending IRQ through HALT. IM2 reads across FFFF:0000.
-        compare(&cpu, &[0xfb, 0x76], &[(true, 1), (true, 1), (true, 0)]);
-    }
-    let cpu = Z80 {
-        iff1: true,
-        ..registers()
-    };
-    compare(&cpu, &[0x76], &[(false, 1), (false, 0), (true, 0)]);
-    compare(&cpu, &[0xed, 0xb0], &[(false, 1), (true, 0)]);
-
-    // NMI wins over IRQ, RETN restores IFF1, then IRQ can enter.
-    let cpu = Z80 {
-        pc: 0x64,
-        pending_nmi: true,
-        halted: true,
-        ..cpu
-    };
-    compare(
-        &cpu,
-        &[0, 0, 0xed, 0x45],
-        &[(true, 0), (true, 1), (true, 0)],
-    );
 }

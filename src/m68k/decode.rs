@@ -1,43 +1,132 @@
-//! Decode after timing::cycles has rejected invalid size and mode combinations.
+//! `timing::cycles` rejects illegal size/mode combinations before dispatch.
+//! Keep the opcode intact for EA helpers: only they consume EA extensions.
 use super::{alu::Arithmetic::*, *};
+use retroflux_cpu::decoder;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binary {
+    Or,
+    And,
+    Xor,
+    Arithmetic(alu::Arithmetic),
+    Decimal { add: bool },
+}
+use Binary::*;
 
 impl M68k {
+    #[decoder(16)]
     pub(super) fn execute(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        let x = usize::from((op >> 9) & 7);
-        match op >> 12 {
-            0 => self.group_zero(bus, op, x),
-            1..=3 => self.move_data(bus, op),
-            4 => self.misc(bus, op, x),
-            5 => self.quick(bus, op, x),
-            6 => self.branch(bus, op),
-            7 => {
-                self.r[x] = self.logic(Long, op as i8 as u32);
+        match op {
+            ImmediateAndBit("0000 ............") => self.group_zero(bus, op),
+            MoveByte("0001 dst:r3 mode:b3 ......") => self.move_data(bus, op, Byte, mode, dst),
+            MoveLong("0010 dst:r3 mode:b3 ......") => self.move_data(bus, op, Long, mode, dst),
+            MoveWord("0011 dst:r3 mode:b3 ......") => self.move_data(bus, op, Word, mode, dst),
+            Control("0100 ............") => self.misc(bus, op),
+            QuickShort("0101 n:u3 sub:bool 0 word:bool ......") => {
+                self.quick(bus, op, if word { Word } else { Byte }, n, sub)
+            }
+            QuickLong("0101 n:u3 sub:bool 10 ......") => self.quick(bus, op, Long, n, sub),
+            SccOrDbcc("0101 cc:b4 11 ......") => self.conditional(bus, op, cc.into()),
+            Branch("0110 cc:b4 disp:s8") => self.branch(bus, cc, disp),
+            MoveQuick("0111 dst:r3 0 value:s8") => {
+                self.r[dst] = self.logic(Long, value);
                 Ok(())
             }
-            10 => Err(Fault::Exception(10)),
-            14 => self.shift(bus, op),
-            15 => Err(Fault::Exception(11)),
-            _ => self.binary(bus, op, x),
+            ReservedMoveQuick("0111 ... 1 ........") => Err(Fault::Exception(4)),
+            OrDivSbcd("1000 x:r3 high:bool width:b2 mode:b3 ...") => {
+                if width == 3 {
+                    let src = self.source(bus, op, Word)?;
+                    self.divide(x, src, high)
+                } else if high && mode < 2 {
+                    self.pair(bus, op, x, Byte, Decimal { add: false })
+                } else {
+                    self.binary(bus, op, x, Size::decode(width), high, Or)
+                }
+            }
+            AddSub("1 add:bool 01 x:r3 high:bool width:b2 mode:b3 ...") => {
+                let kind = if add { Add } else { Sub };
+                if width == 3 {
+                    self.address_arithmetic(bus, op, x, high, kind)
+                } else if high && mode < 2 {
+                    let extend = if add { AddX } else { SubX };
+                    self.pair(bus, op, x, Size::decode(width), Arithmetic(extend))
+                } else {
+                    self.binary(bus, op, x, Size::decode(width), high, Arithmetic(kind))
+                }
+            }
+            LineA("1010 ............") => Err(Fault::Exception(10)),
+            CompareOrEor("1011 x:r3 high:bool width:b2 mode:b3 ...") => {
+                if width == 3 {
+                    self.address_arithmetic(bus, op, x, high, Compare)
+                } else if high && mode == 1 {
+                    self.pair(bus, op, x, Size::decode(width), Arithmetic(Compare))
+                } else {
+                    let kind = if high { Xor } else { Arithmetic(Compare) };
+                    self.binary(bus, op, x, Size::decode(width), high, kind)
+                }
+            }
+            AndMulAbcdExg("1100 x:r3 high:bool width:b2 y:r6") => {
+                if width == 3 {
+                    let src = self.source(bus, op, Word)?;
+                    self.multiply(x, src, high);
+                    Ok(())
+                } else if high && y < 16 {
+                    match width {
+                        0 => return self.pair(bus, op, x, Byte, Decimal { add: true }),
+                        1 => self.r.swap(x + (y & 8), y), // Dn,Dm or An,Am
+                        _ => self.r.swap(x, y),           // Dn,Am
+                    }
+                    Ok(())
+                } else {
+                    self.binary(bus, op, x, Size::decode(width), high, And)
+                }
+            }
+            ShiftRotate("1110 ............") => self.shift(bus, op),
+            LineF("1111 ............") => Err(Fault::Exception(11)),
         }
     }
 
-    fn group_zero(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        if op & 0x138 == 0x108 {
-            return self.movep(bus, op, x);
+    #[decoder(16)]
+    fn group_zero(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
+        match op {
+            Ori("0000 0000 width:b2 ......") => self.immediate_op(bus, op, width, Or),
+            Andi("0000 0010 width:b2 ......") => self.immediate_op(bus, op, width, And),
+            Subi("0000 0100 width:b2 ......") => self.immediate_op(bus, op, width, Arithmetic(Sub)),
+            Addi("0000 0110 width:b2 ......") => self.immediate_op(bus, op, width, Arithmetic(Add)),
+            StaticBit("0000 1000 kind:b2 ......") => {
+                let index = u32::from(self.fetch(bus));
+                self.bit(bus, op, index, kind)
+            }
+            Eori("0000 1010 width:b2 ......") => self.immediate_op(bus, op, width, Xor),
+            Cmpi("0000 1100 width:b2 ......") => {
+                self.immediate_op(bus, op, width, Arithmetic(Compare))
+            }
+            DynamicBitOrMovep("0000 x:r3 1 kind:b2 mode:b3 ...") => {
+                if mode == 1 {
+                    let size = if kind & 1 == 0 { Word } else { Long };
+                    self.movep(bus, op, x, size, kind >= 2)
+                } else {
+                    self.bit(bus, op, self.r[x], kind)
+                }
+            }
+            _ => Err(Fault::Exception(4)),
         }
-        if op & 0x100 != 0 || x == 4 {
-            return self.bit(bus, op, x);
-        }
+    }
+
+    fn immediate_op(&mut self, bus: &mut impl Bus, op: u16, width: u8, kind: Binary) -> Exec {
         if op & 63 == 60 {
-            let full = op & 64 != 0;
+            let full = width == 1;
             if full {
                 self.supervisor()?;
             }
             let value = self.fetch(bus);
-            let sr = match x {
-                0 => self.sr | value,
-                1 => self.sr & value,
-                _ => self.sr ^ value,
+            let sr = match kind {
+                Or => self.sr | value,
+                And => self.sr & value,
+                Xor => self.sr ^ value,
+                Arithmetic(_) | Decimal { .. } => {
+                    unreachable!("arithmetic immediate to status register")
+                }
             };
             if full {
                 return self.load_sr(bus, sr);
@@ -45,54 +134,36 @@ impl M68k {
             self.sr = self.sr & !CCR | sr & CCR;
             return Ok(());
         }
-        let size = Size::decode(op);
+        let size = Size::decode(width);
         let src = self.immediate(bus, size);
         let ea = self.ea(bus, op, size);
-        let dst = self.load(bus, ea, size)?;
-        let result = match x {
-            0 => self.logic(size, dst | src),
-            1 => self.logic(size, dst & src),
-            2 => self.arithmetic(Sub, size, dst, src),
-            3 => self.arithmetic(Add, size, dst, src),
-            5 => self.logic(size, dst ^ src),
-            _ => {
-                self.arithmetic(Compare, size, dst, src);
-                return Ok(());
-            }
-        };
-        self.store(bus, ea, size, result)
+        self.apply_binary(bus, ea, size, src, kind)
     }
 
-    fn movep(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        let size = if op & 64 != 0 { Long } else { Word };
+    fn movep(&mut self, bus: &mut impl Bus, op: u16, x: usize, size: Size, write: bool) -> Exec {
         let mut addr = self.address(bus, 40 | (op & 7), size);
         let mut result = 0;
         for i in (0..size as u32).rev() {
-            if op & 128 != 0 {
+            if write {
                 self.write(bus, addr, Byte, self.r[x] >> (8 * i))?;
             } else {
                 result = result << 8 | self.read(bus, addr, Byte)?;
             }
             addr = addr.wrapping_add(2);
         }
-        if op & 128 == 0 {
+        if !write {
             self.put(x, size, result);
         }
         Ok(())
     }
 
-    fn bit(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        let index = if op & 0x100 != 0 {
-            self.r[x]
-        } else {
-            u32::from(self.fetch(bus))
-        };
+    fn bit(&mut self, bus: &mut impl Bus, op: u16, index: u32, kind: u8) -> Exec {
         let size = if op & 63 < 8 { Long } else { Byte };
         let mask = 1 << (index & (8 * size as u32 - 1));
         let ea = self.ea(bus, op, size);
         let dst = self.load(bus, ea, size)?;
         self.flag(Z, dst & mask == 0);
-        let result = match (op >> 6) & 3 {
+        let result = match kind {
             0 => return Ok(()),
             1 => dst ^ mask,
             2 => dst & !mask,
@@ -104,32 +175,22 @@ impl M68k {
         self.store(bus, ea, size, result)
     }
 
-    fn move_data(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        let size = match op >> 12 {
-            1 => Byte,
-            2 => Long,
-            _ => Word,
-        };
+    fn move_data(&mut self, bus: &mut impl Bus, op: u16, size: Size, mode: u8, dst: usize) -> Exec {
         let src = self.source(bus, op, size)?;
-        let code = ((op >> 3) & 56) | ((op >> 9) & 7);
-        if (8..16).contains(&code) {
-            self.r[code as usize] = size.extend(src);
+        if mode == 1 {
+            self.r[8 + dst] = size.extend(src);
             return Ok(());
         }
-        let ea = self.ea(bus, code, size);
+        let ea = self.ea(bus, u16::from(mode) << 3 | dst as u16, size);
         self.logic(size, src);
-        if size == Long && (32..40).contains(&code) {
-            return self.write_reverse(bus, self.r[8 + (code & 7) as usize], src);
+        if size == Long && mode == 4 {
+            return self.write_reverse(bus, self.r[8 + dst], src);
         }
         self.store(bus, ea, size, src)
     }
 
-    fn quick(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        if op & 0xc0 == 0xc0 {
-            return self.conditional(bus, op);
-        }
-        let src = if x == 0 { 8 } else { x as u32 };
-        let sub = op & 0x100 != 0;
+    fn quick(&mut self, bus: &mut impl Bus, op: u16, size: Size, n: u32, sub: bool) -> Exec {
+        let src = if n == 0 { 8 } else { n };
         if op & 56 == 8 {
             let dst = &mut self.r[8 + (op & 7) as usize];
             *dst = if sub {
@@ -139,15 +200,11 @@ impl M68k {
             };
             return Ok(());
         }
-        let size = Size::decode(op);
         let ea = self.ea(bus, op, size);
-        let dst = self.load(bus, ea, size)?;
-        let result = self.arithmetic(if sub { Sub } else { Add }, size, dst, src);
-        self.store(bus, ea, size, result)
+        self.apply_binary(bus, ea, size, src, Arithmetic(if sub { Sub } else { Add }))
     }
 
-    fn conditional(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        let cc = (op >> 8) & 15;
+    fn conditional(&mut self, bus: &mut impl Bus, op: u16, cc: u16) -> Exec {
         let yes = self.condition(cc);
         if op & 56 == 8 {
             if !yes {
@@ -171,10 +228,9 @@ impl M68k {
         self.store(bus, ea, Byte, if yes { 255 } else { 0 })
     }
 
-    fn branch(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        let cc = (op >> 8) & 15;
-        let word = op as u8 == 0;
-        if cc != 1 && !self.condition(cc) {
+    fn branch(&mut self, bus: &mut impl Bus, cc: u8, disp: u32) -> Exec {
+        let word = disp == 0;
+        if cc != 1 && !self.condition(cc.into()) {
             if word {
                 self.pc = self.pc.wrapping_add(2);
                 self.ticks += 2 * CLOCK;
@@ -187,7 +243,7 @@ impl M68k {
         let disp = if word {
             self.fetch(bus) as i16 as u32
         } else {
-            op as i8 as u32
+            disp
         };
         if cc == 1 {
             self.push(bus, Long, self.pc)?;
@@ -196,91 +252,79 @@ impl M68k {
         Ok(())
     }
 
-    fn binary(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        let group = op >> 12;
-        let reverse = op & 0x100 != 0;
-        if op & 0xc0 == 0xc0 {
-            return self.address_or_product(bus, op, x);
-        }
-        let size = Size::decode(op);
-        if reverse && op & 63 < 16 && (group != 11 || op & 8 != 0) {
-            return self.pair(bus, op, x, size);
-        }
+    fn binary(
+        &mut self,
+        bus: &mut impl Bus,
+        op: u16,
+        x: usize,
+        size: Size,
+        reverse: bool,
+        kind: Binary,
+    ) -> Exec {
         let ea = self.ea(bus, op, size);
         let (src, dest) = if reverse {
             (self.r[x] & size.mask(), ea)
         } else {
             (self.load(bus, ea, size)?, Ea::Reg(x))
         };
+        self.apply_binary(bus, dest, size, src, kind)
+    }
+
+    fn apply_binary(
+        &mut self,
+        bus: &mut impl Bus,
+        dest: Ea,
+        size: Size,
+        src: u32,
+        kind: Binary,
+    ) -> Exec {
         let dst = self.load(bus, dest, size)?;
-        let result = match group {
-            8 => self.logic(size, dst | src),
-            9 => self.arithmetic(Sub, size, dst, src),
-            11 if reverse => self.logic(size, dst ^ src),
-            11 => {
+        let result = match kind {
+            Or => self.logic(size, dst | src),
+            Xor => self.logic(size, dst ^ src),
+            And => self.logic(size, dst & src),
+            Arithmetic(Compare) => {
                 self.arithmetic(Compare, size, dst, src);
                 return Ok(());
             }
-            12 => self.logic(size, dst & src),
-            _ => self.arithmetic(Add, size, dst, src),
+            Arithmetic(op) => self.arithmetic(op, size, dst, src),
+            Decimal { add } => self.decimal(add, dst, src),
         };
         self.store(bus, dest, size, result)
     }
 
-    fn address_or_product(&mut self, bus: &mut impl Bus, op: u16, x: usize) -> Exec {
-        let group = op >> 12;
-        let high = op & 0x100 != 0;
-        if group == 8 || group == 12 {
-            let src = self.source(bus, op, Word)?;
-            if group == 8 {
-                return self.divide(x, src, high);
+    fn address_arithmetic(
+        &mut self,
+        bus: &mut impl Bus,
+        op: u16,
+        x: usize,
+        long: bool,
+        kind: alu::Arithmetic,
+    ) -> Exec {
+        let size = if long { Long } else { Word };
+        let src = size.extend(self.source(bus, op, size)?);
+        let dst = self.r[x + 8];
+        match kind {
+            Sub => self.r[x + 8] = dst.wrapping_sub(src),
+            Compare => {
+                self.arithmetic(Compare, Long, dst, src);
             }
-            self.multiply(x, src, high);
-        } else {
-            let size = if high { Long } else { Word };
-            let src = size.extend(self.source(bus, op, size)?);
-            let dst = self.r[x + 8];
-            match group {
-                9 => self.r[x + 8] = dst.wrapping_sub(src),
-                11 => {
-                    self.arithmetic(Compare, Long, dst, src);
-                }
-                _ => self.r[x + 8] = dst.wrapping_add(src),
-            }
+            _ => self.r[x + 8] = dst.wrapping_add(src),
         }
         Ok(())
     }
 
-    // Register pairs, predecrement pairs and CMPM's postincrement pair.
-    fn pair(&mut self, bus: &mut impl Bus, op: u16, x: usize, size: Size) -> Exec {
-        let group = op >> 12;
-        let y = usize::from(op & 7);
-        if group == 12 && size != Byte {
-            match op & 0xf8 {
-                0x40 => self.r.swap(x, y),
-                0x48 => self.r.swap(x + 8, y + 8),
-                _ => self.r.swap(x, y + 8),
-            }
-            return Ok(());
-        }
-        let mode = if group == 11 {
+    fn pair(&mut self, bus: &mut impl Bus, op: u16, x: usize, size: Size, kind: Binary) -> Exec {
+        // CMPM postincrements both operands; memory X/BCD pairs predecrement.
+        let mode = if kind == Arithmetic(Compare) {
             24
         } else if op & 8 != 0 {
             32
         } else {
             0
         };
-        let src = self.source(bus, mode | y as u16, size)?;
+        let src = self.source(bus, mode | (op & 7), size)?;
         let ea = self.ea(bus, mode | x as u16, size);
-        let dst = self.load(bus, ea, size)?;
-        let result = match group {
-            8 | 12 => self.decimal(group == 12, dst, src),
-            11 => {
-                self.arithmetic(Compare, size, dst, src);
-                return Ok(());
-            }
-            _ => self.arithmetic(if group == 9 { SubX } else { AddX }, size, dst, src),
-        };
-        self.store(bus, ea, size, result)
+        self.apply_binary(bus, ea, size, src, kind)
     }
 }

@@ -132,29 +132,54 @@ impl M68k {
         Ok(())
     }
 
+    #[retroflux_cpu::decoder(16)]
     pub(super) fn shift(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        let (ea, size, kind, count) = if op & 0xc0 == 0xc0 {
-            (self.ea(bus, op, Word), Word, (op >> 9) & 3, 1)
+        match op {
+            Memory("1110 0 kind:b2 left:bool 11 ......") => {
+                let ea = self.ea(bus, op, Word);
+                self.shift_value(bus, ea, Word, kind, left, 1)
+            }
+            Short("1110 x:r3 left:bool 0 word:bool dynamic:bool kind:b2 y:r3") => {
+                let count = self.shift_count(x, dynamic);
+                self.shift_value(
+                    bus,
+                    Ea::Reg(y),
+                    if word { Word } else { Byte },
+                    kind,
+                    left,
+                    count,
+                )
+            }
+            LongRegister("1110 x:r3 left:bool 10 dynamic:bool kind:b2 y:r3") => {
+                let count = self.shift_count(x, dynamic);
+                self.shift_value(bus, Ea::Reg(y), Long, kind, left, count)
+            }
+            _ => Err(Fault::Exception(4)),
+        }
+    }
+
+    fn shift_count(&mut self, reg: usize, dynamic: bool) -> u32 {
+        if dynamic {
+            let count = self.r[reg] & 63;
+            self.variable_cycles(count * 2);
+            count
         } else {
-            let reg = usize::from((op >> 9) & 7);
-            let count = if op & 32 != 0 {
-                let count = self.r[reg] & 63;
-                self.variable_cycles(count * 2);
-                count
-            } else {
-                let count = if reg == 0 { 8 } else { reg as u32 };
-                self.ticks += u64::from(count * 2) * CLOCK;
-                count
-            };
-            (
-                Ea::Reg(usize::from(op & 7)),
-                Size::decode(op),
-                (op >> 3) & 3,
-                count,
-            )
-        };
+            let count = if reg == 0 { 8 } else { reg as u32 };
+            self.ticks += u64::from(count * 2) * CLOCK;
+            count
+        }
+    }
+
+    fn shift_value(
+        &mut self,
+        bus: &mut impl Bus,
+        ea: Ea,
+        size: Size,
+        kind: u8,
+        left: bool,
+        count: u32,
+    ) -> Exec {
         let mut value = self.load(bus, ea, size)?;
-        let left = op & 0x100 != 0;
         let mut carry = kind == 2 && self.sr & X != 0;
         let mut overflow = false;
         // The serial path also handles counts >= width, including ROX's extra bit.

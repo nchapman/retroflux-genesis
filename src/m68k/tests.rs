@@ -206,6 +206,133 @@ fn double_address_fault_halts_until_reset() {
 }
 
 #[test]
+fn base_cycles_and_illegal_encodings_match_gx() {
+    // FNV-1a per line over GX m68ki_cycles / 7, substituting 255 for
+    // m68k_op_illegal in m68ki_instruction_jump_table (not dynamic zero).
+    let expected = [
+        0xcc94e7cf4f1750ed,
+        0x7c5f9f514a8b3e7d,
+        0x87ff2dc00d718cdd,
+        0x2e362fbb17aaddf5,
+        0x3f232e7cf56f5ba2,
+        0x8ab3a047aafbbec5,
+        0x65a6b11f7cb89b25,
+        0x723e23cdbcb5cb25,
+        0x3ca9a482f9b4bd85,
+        0x48db6bfad51eee25,
+        0x215646dc29a3a325,
+        0xf20ed91eeddc5a75,
+        0x11f7fb1ef06decc5,
+        0x48db6bfad51eee25,
+        0xa1130720d6928a35,
+        0x215646dc29a3a325,
+    ];
+    for (line, digest) in expected.into_iter().enumerate() {
+        let mut hash = 0xcbf29ce484222325_u64;
+        for low in 0..4096 {
+            let op = (line as u16) << 12 | low;
+            hash ^= u64::from(timing::cycles(op).unwrap_or(255));
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        assert_eq!(hash, digest, "line {line:x}");
+    }
+}
+
+#[test]
+fn extension_fetches_stop_at_branch_privilege_and_illegal_boundaries() {
+    for (op, pc, cycles) in [
+        (0x6600, 0x104, 12), // BNE.W not taken (Z set)
+        (0x6000, 0x108, 10), // BRA.W from extension address
+        (0x60ff, 0x101, 10), // -1, not a long extension on 68000
+        (0x007c, 0x500, 34), // ORI to SR in user mode
+        (0x00bc, 0x400, 34), // invalid long immediate destination
+        (0x4e74, 0x400, 34), // RTD requires 68010
+        (0x7100, 0x400, 34), // reserved MOVEQ bit
+    ] {
+        let (mut cpu, mut bus) = setup(&[op, 6, 0]);
+        cpu.sr = Z;
+        cpu.other_sp = 0x800;
+        bus.words(16, &[0, 0x400]);
+        bus.words(32, &[0, 0x500]);
+        bus.reads.clear();
+        cpu.step(&mut bus);
+        assert_eq!((cpu.pc, cpu.ticks), (pc, (40 + cycles) * CLOCK), "{op:04x}");
+        assert_eq!(
+            bus.reads.contains(&(40 * CLOCK, 0x104)),
+            op == 0x6000,
+            "{op:04x}"
+        );
+    }
+}
+
+#[test]
+fn move_consumes_both_long_extensions_before_writing() {
+    // Overwrite the next opcode; its old value must already be prefetched.
+    let (mut cpu, mut bus) = setup(&[0x23fc, 0x8123, 0x4567, 0, 0x10a, 0x70ff]);
+    bus.reads.clear();
+    cpu.step(&mut bus);
+    let at = 40 * CLOCK;
+    assert_eq!(
+        bus.reads,
+        [0x100, 0x102, 0x104, 0x106, 0x108, 0x10a].map(|addr| (at, addr))
+    );
+    assert_eq!(bus.writes, [(at, 0x10a, 0x8123), (at, 0x10c, 0x4567)]);
+    assert_eq!((cpu.pc, cpu.ticks, cpu.sr & CCR), (0x10a, 68 * CLOCK, N));
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], u32::MAX);
+}
+
+#[test]
+fn movep_uses_displacement_and_spaced_bytes_not_bit_operands() {
+    let (mut cpu, mut bus) = setup(&[0x05cb, 0xfffd, 0x074b, 0xfffd]); // D2 -> d16(A3) -> D3
+    cpu.r[2] = 0x12345678;
+    cpu.r[11] = 0x304;
+    cpu.step(&mut bus);
+    let at = 40 * CLOCK;
+    assert_eq!(
+        bus.writes,
+        [
+            (at, 0x301, 0x12),
+            (at, 0x303, 0x34),
+            (at, 0x305, 0x56),
+            (at, 0x307, 0x78)
+        ]
+    );
+    cpu.step(&mut bus);
+    assert_eq!(
+        (cpu.r[3], cpu.pc, cpu.ticks),
+        (0x12345678, 0x108, 88 * CLOCK)
+    );
+}
+
+#[test]
+fn paired_modes_sequence_both_updates_on_the_same_register() {
+    // ADDX.W -(A0),-(A0); CMPM.W (A0)+,(A0)+
+    let (mut cpu, mut bus) = setup(&[0xd148, 0xb148]);
+    cpu.r[8] = 0x304;
+    bus.words(0x300, &[2, 3]);
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[8], bus.word(0x300)), (0x300, 5));
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[8], cpu.sr & CCR), (0x304, N | C));
+    assert_eq!(bus.writes, [(40 * CLOCK, 0x300, 5)]);
+}
+
+#[test]
+fn shift_count_and_width_depend_on_register_or_memory_form() {
+    // LSR.L #8,D1; ASR.W (A0)
+    let (mut cpu, mut bus) = setup(&[0xe089, 0xe0d0]);
+    cpu.r[1] = 0x81123456;
+    cpu.r[8] = 0x300;
+    bus.words(0x300, &[0x8001]);
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[1], cpu.ticks), (0x811234, 64 * CLOCK));
+    cpu.step(&mut bus);
+    assert_eq!(bus.writes, [(64 * CLOCK, 0x300, 0xc000)]);
+    assert_eq!((cpu.sr & CCR, cpu.ticks), (X | C | N, 76 * CLOCK));
+}
+
+#[test]
 fn every_encoding_executes_or_vectors_and_advances_time() {
     let (_, mut bus) = setup(&[]);
     for op in 0..=u16::MAX {
@@ -219,6 +346,13 @@ fn every_encoding_executes_or_vectors_and_advances_time() {
         };
         cpu.r[SP] = 0x800;
         cpu.step(&mut bus);
+        // In supervisor mode with no IRQ, only vector 4 sets this marker.
+        // Every word admitted by the GX table must reach a checked handler.
+        assert_eq!(
+            cpu.non_instruction,
+            timing::cycles(op).is_none(),
+            "{op:04x}"
+        );
         assert!(
             cpu.ticks >= 4 * CLOCK && cpu.ticks <= 160 * CLOCK,
             "{op:04x}"

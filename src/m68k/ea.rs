@@ -9,11 +9,12 @@ pub(super) enum Size {
 }
 
 impl Size {
-    pub(super) fn decode(op: u16) -> Self {
-        match (op >> 6) & 3 {
+    pub(super) fn decode(width: u8) -> Self {
+        match width {
             0 => Byte,
             1 => Word,
-            _ => Long,
+            2 => Long,
+            _ => unreachable!("reserved operand size"),
         }
     }
 

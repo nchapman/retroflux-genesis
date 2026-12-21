@@ -15,20 +15,20 @@ impl Z80 {
     // operation selectors. Keep the less frequent CB and ED maps compact.
     #[inline(always)]
     #[retroflux_cpu::decoder(8, specialize, identify = base_row)]
-    pub(super) fn toolkit_base(&mut self, bus: &mut impl Bus, op: u8, index: Index) {
+    pub(super) fn base(&mut self, bus: &mut impl Bus, op: u8, index: Index) {
         match op {
-            Nop("00000000") => {}
-            ExchangeAf("00001000") => {
+            Nop(0x00) => {}
+            ExchangeAf(0x08) => {
                 let old = self.af();
                 [self.a, self.f] = self.shadow[0].to_be_bytes();
                 self.shadow[0] = old;
             }
-            Djnz("00010000") => {
+            Djnz(0x10) => {
                 self.wait(1);
                 self.bc = self.bc.wrapping_sub(0x100);
                 self.jump_relative(bus, self.bc >> 8 != 0);
             }
-            Jr("00011000") => self.jump_relative(bus, true),
+            Jr(0x18) => self.jump_relative(bus, true),
             JrIf("001 cc:b2 000") => self.jump_relative(bus, self.condition(cc)),
             LoadPair("00 pair:b2 0001") => *self.pair_mut(pair, index) = self.word(bus),
             AddPair("00 pair:b2 1001") => self.sum_pair(index, pair, false, false),
@@ -52,11 +52,11 @@ impl Z80 {
             Move("01 dst:b3 src:b3") => self.move_or_halt(bus, index, dst, src),
             Register("10 action:b3 src:b3") => {
                 let rhs = self.alu_source(bus, index, src);
-                self.toolkit_alu(action, rhs);
+                self.alu(action, rhs);
             }
             Immediate("11 action:b3 110") => {
                 let rhs = self.byte(bus);
-                self.toolkit_alu(action, rhs);
+                self.alu(action, rhs);
             }
 
             RetIf("11 cc:b3 000") => {
@@ -65,31 +65,31 @@ impl Z80 {
                     self.ret(bus);
                 }
             }
-            Return("11001001") => self.ret(bus),
+            Return(0xc9) => self.ret(bus),
             Stack("11 pair:b2 0 push:bool 01") => self.stack_pair(bus, index, pair, push),
-            Exx("11011001") => {
+            Exx(0xd9) => {
                 swap(&mut self.bc, &mut self.shadow[1]);
                 swap(&mut self.de, &mut self.shadow[2]);
                 swap(&mut self.hl, &mut self.shadow[3]);
             }
-            JumpIndex("11101001") => self.pc = self.index(index),
-            LoadSp("11111001") => {
+            JumpIndex(0xe9) => self.pc = self.index(index),
+            LoadSp(0xf9) => {
                 self.wait(2);
                 self.sp = self.index(index);
             }
             JumpIf("11 cc:b3 010") => self.branch(bus, self.condition(cc), false),
-            Jump("11000011") => self.branch(bus, true, false),
+            Jump(0xc3) => self.branch(bus, true, false),
             CallIf("11 cc:b3 100") => self.branch(bus, self.condition(cc), true),
-            Call("11001101") => self.branch(bus, true, true),
+            Call(0xcd) => self.branch(bus, true, true),
             Port("1101 input:bool 011") => self.immediate_port(bus, input),
-            ExchangeSp("11100011") => {
+            ExchangeSp(0xe3) => {
                 self.wz = self.pop(bus);
                 self.wait(1);
                 self.push(bus, self.index(index));
                 self.wait(2);
                 *self.pair_mut(2, index) = self.wz;
             }
-            ExchangeDeHl("11101011") => swap(&mut self.de, &mut self.hl),
+            ExchangeDeHl(0xeb) => swap(&mut self.de, &mut self.hl),
             Interrupts("1111 enable:bool 011") => {
                 self.iff1 = enable;
                 self.iff2 = enable;
@@ -208,14 +208,14 @@ impl Z80 {
     }
 
     #[retroflux_cpu::decoder(8, identify = ed_row)]
-    pub(super) fn toolkit_ed(&mut self, bus: &mut impl Bus, op: u8) {
+    pub(super) fn ed(&mut self, bus: &mut impl Bus, op: u8) {
         match op {
             Port("01 reg:b3 00 output:bool") => self.register_port(bus, reg, output),
             Arithmetic("01 pair:b2 add:bool 010") => self.sum_pair(Index::Hl, pair, true, !add),
             Transfer("01 pair:b2 load:bool 011") => self.transfer_word(bus, pair, Index::Hl, load),
             Neg("01 ... 100") => {
                 let value = std::mem::take(&mut self.a);
-                self.toolkit_alu(2, value);
+                self.alu(2, value);
             }
             Retn("01 ... 101") => {
                 self.ret(bus);
@@ -242,6 +242,7 @@ impl Z80 {
                 };
                 self.hl = self.hl.wrapping_add_signed(delta);
                 if more && repeat {
+                    // Refetch ED and the opcode next step, leaving an IRQ boundary.
                     self.pc = self.pc.wrapping_sub(2);
                     if !io {
                         self.wz = self.pc.wrapping_add(1);
@@ -253,10 +254,11 @@ impl Z80 {
         }
     }
 
-    pub(super) fn toolkit_cb(&mut self, bus: &mut impl Bus, op: u8, indexed: Option<u16>) {
+    pub(super) fn cb(&mut self, bus: &mut impl Bus, op: u8, indexed: Option<u16>) {
         let reg = op & 7;
         let addr = indexed.or_else(|| (reg == 6).then_some(self.hl));
         let value = if let Some(addr) = addr {
+            // GX samples memory-mapped status after charging the CB cycle.
             self.wait(1);
             self.read(bus, addr)
         } else {
@@ -274,7 +276,7 @@ impl Z80 {
         }
     }
 
-    #[retroflux_cpu::decoder(8, identify = cb_row)]
+    #[retroflux_cpu::decoder(8)]
     fn cb_result(&mut self, op: u8, value: u8, memory: bool) -> Option<u8> {
         match op {
             Shift("00 action:b3 ...") => Some(self.rotate(action, value)),
@@ -289,14 +291,12 @@ impl Z80 {
             }
             Reset("10 bit:u3 ...") => Some(value & !(1 << bit)),
             Set("11 bit:u3 ...") => Some(value | (1 << bit)),
-            _ => unreachable!("complete CB map"),
         }
     }
 }
 
 // Only prefixes escape the base map. ED 77 and 7F are undefined.
 retroflux_cpu::assert_byte_map!(Z80::base_row, except 0xcb | 0xdd | 0xed | 0xfd);
-retroflux_cpu::assert_byte_map!(Z80::cb_row);
 retroflux_cpu::assert_byte_map!(
     Z80::ed_row,
     only 0x40..=0x76 | 0x78..=0x7e | 0xa0..=0xa3 | 0xa8..=0xab | 0xb0..=0xb3 | 0xb8..=0xbb,
