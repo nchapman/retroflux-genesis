@@ -11,6 +11,28 @@ pub(super) enum Arithmetic {
     SubX,
 }
 
+impl Arithmetic {
+    fn uses_extend(self) -> bool {
+        matches!(self, Self::AddX | Self::SubX)
+    }
+
+    pub(super) fn calculate<W>(self, dst: W, src: W, x: W::Flag) -> (W, W::Flag, W::Flag)
+    where
+        W: CpuWord + Clone,
+        W::Bits: From<u8>,
+    {
+        let x = if self.uses_extend() { x } else { false.into() };
+        if matches!(self, Self::Add | Self::AddX) {
+            let sum = dst.add_flags(src, x, 0.into());
+            (sum.value, sum.carry, sum.overflow)
+        } else {
+            // X in and C out both mean borrow, not no-borrow.
+            let diff = dst.sub_flags(src, x, 0.into());
+            (diff.value, diff.borrow, diff.overflow)
+        }
+    }
+}
+
 impl M68k {
     pub(super) fn logic(&mut self, size: Size, value: u32) -> u32 {
         let value = value & size.mask();
@@ -33,21 +55,14 @@ impl M68k {
     where
         W: CpuWord<Bits = W, Flag = bool> + Copy + From<u8> + Into<u32>,
     {
-        use Arithmetic::*;
-        let extend = matches!(op, AddX | SubX);
-        let x = extend && self.sr & X != 0;
-        let (result, carry, overflow) = if matches!(op, Add | AddX) {
-            let sum = dst.add_flags(src, x, W::from(0));
-            (sum.value, sum.carry, sum.overflow)
-        } else {
-            // X in and C out both mean borrow, not no-borrow.
-            let diff = dst.sub_flags(src, x, W::from(0));
-            (diff.value, diff.borrow, diff.overflow)
-        };
+        let (result, carry, overflow) = op.calculate(dst, src, self.sr & X != 0);
         self.flag(N, result.high_bit());
-        self.flag(Z, result.is_zero() && (!extend || self.sr & Z != 0));
+        self.flag(
+            Z,
+            result.is_zero() && (!op.uses_extend() || self.sr & Z != 0),
+        );
         self.flag(V, overflow);
-        self.flag(if op == Compare { C } else { X | C }, carry);
+        self.flag(if op == Arithmetic::Compare { C } else { X | C }, carry);
         result.into()
     }
 

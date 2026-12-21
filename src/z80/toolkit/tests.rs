@@ -400,7 +400,7 @@ fn ed_port_selector_six_discards_input_and_outputs_zero_without_touching_memory(
 }
 
 #[test]
-fn ed_ignores_the_index_and_charges_a_further_refresh_even_for_holes() {
+fn ed_ignores_the_index_and_charges_a_further_refresh() {
     let mut cpu = Z80 {
         ticks: 0,
         pc: 0,
@@ -421,21 +421,56 @@ fn ed_ignores_the_index_and_charges_a_further_refresh_even_for_holes() {
             Write(675, 0, 0x80)
         ]
     );
-    for op in [0x00, 0x77, 0x7f, 0xcb, 0xed, 0xff] {
-        let code = [0xdd, 0xfd, 0xed, op];
-        let mut cpu = registers();
-        let mut bus = TestBus::new(cpu.pc, &code);
-        cpu.step(&mut bus);
-        assert_eq!(
-            cpu,
-            Z80 {
-                pc: 0x456b,
-                ticks: 12347 + 16 * 15,
-                r: 0x81,
+}
+
+#[test]
+fn prefixed_ed_mode_aliases_and_holes_preserve_everything_else() {
+    // GX ed:46..7e includes two encodings of IM 0 in each group of four.
+    for initial in 0..=2 {
+        for op in 0..=u8::MAX {
+            let im = match op {
+                0x46 | 0x4e | 0x66 | 0x6e => 0,
+                0x56 | 0x76 => 1,
+                0x5e | 0x7e => 2,
+                0x00..=0x3f
+                | 0x77
+                | 0x7f..=0x9f
+                | 0xa4..=0xa7
+                | 0xac..=0xaf
+                | 0xb4..=0xb7
+                | 0xbc..=0xff => initial,
+                _ => continue,
+            };
+            let code = [0xdd, 0xfd, 0xed, op];
+            let mut cpu = Z80 {
+                im: initial,
                 ..registers()
-            }
-        );
-        assert_eq!(bus.events.len(), 4);
+            };
+            let mut bus = TestBus::new(cpu.pc, &code);
+            cpu.step(&mut bus);
+            assert_eq!(
+                cpu,
+                Z80 {
+                    pc: 0x456b,
+                    ticks: 12347 + 16 * 15,
+                    r: 0x81,
+                    im,
+                    ..registers()
+                },
+                "DD FD ED {op:02X} from IM {initial}: {:?}",
+                bus.events
+            );
+            assert_eq!(
+                bus.events,
+                [
+                    Fetch(12347 + 60, 0x4567, 0xdd),
+                    Fetch(12347 + 120, 0x4568, 0xfd),
+                    Fetch(12347 + 180, 0x4569, 0xed),
+                    Fetch(12347 + 240, 0x456a, op),
+                ],
+                "DD FD ED {op:02X} from IM {initial}: {cpu:?}"
+            );
+        }
     }
 }
 

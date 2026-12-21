@@ -205,28 +205,49 @@ mod tests {
 
     #[test]
     fn recorded_pair_arithmetic_tracks_live_carry_and_both_overflow_boundaries() {
-        let values = [0, 1, 0xff, 0x0fff, 0x1000, 0x7fff, 0x8000, 0xfffe, 0xffff];
-        for sub in [false, true] {
+        let values = [
+            0u16, 1, 0xff, 0x0fff, 0x1000, 0x7fff, 0x8000, 0xfffe, 0xffff,
+        ];
+        for (op, sub) in [("ADC", false), ("SBC", true)] {
             let expr = arithmetic(
                 Expr::Input(0),
                 Expr::Input(1),
-                Expr::<u16, _>::Input(2).high_bit(),
+                // Input 2 is the whole F register; carry is bit zero.
+                Expr::<u16, _>::Input(2).rotate_left(15).high_bit(),
                 sub,
-                0x0fff,
+                PAIR_HALF,
             );
-            for lhs in values {
-                for rhs in values {
-                    for carry in [false, true] {
-                        let read = |id: usize| [lhs, rhs, u16::from(carry) << 15][id];
-                        let calc = |x, y| wide(x, y, carry, sub);
-                        let unsigned = calc(i32::from(lhs), i32::from(rhs));
-                        let signed = calc(i32::from(lhs as i16), i32::from(rhs as i16));
-                        let low = calc(i32::from(lhs & 0xfff), i32::from(rhs & 0xfff));
-                        assert_eq!(expr.value.eval(read), unsigned as u16);
-                        assert_eq!(expr.half.eval(read), !(0..4096).contains(&low));
-                        assert_eq!(expr.carry.eval(read), u16::try_from(unsigned).is_err());
-                        assert_eq!(expr.overflow.eval(read), i16::try_from(signed).is_err());
-                    }
+            for (lhs, rhs, f) in retroflux_cpu::operand_cases(values, [0, 1, 0xfe, 0xff]) {
+                let read = |id: usize| [lhs, rhs, u16::from(f)][id];
+                let calc = |x, y| wide(x, y, f & 1 != 0, sub);
+                let unsigned = calc(i32::from(lhs), i32::from(rhs));
+                let signed = calc(i32::from(lhs as i16), i32::from(rhs as i16));
+                let low = calc(i32::from(lhs & 0xfff), i32::from(rhs & 0xfff));
+                let expected = (
+                    unsigned as u16,
+                    !(0..4096).contains(&low),
+                    u16::try_from(unsigned).is_err(),
+                    i16::try_from(signed).is_err(),
+                );
+                let recorded = (
+                    expr.value.eval(read),
+                    expr.half.eval(read),
+                    expr.carry.eval(read),
+                    expr.overflow.eval(read),
+                );
+                let mut cpu = Z80 {
+                    hl: lhs,
+                    sp: rhs,
+                    f,
+                    ..Z80::default()
+                };
+                cpu.sum_pair(Index::Hl, 3, true, sub);
+                let direct = (cpu.hl, cpu.f & H != 0, cpu.f & C != 0, cpu.f & PV != 0);
+                for (path, actual) in [("recorded", recorded), ("direct", direct)] {
+                    assert_eq!(
+                        actual, expected,
+                        "{path} {op} HL,SP: HL={lhs:04x} SP={rhs:04x} F={f:02x} (result,H,C,PV)"
+                    );
                 }
             }
         }

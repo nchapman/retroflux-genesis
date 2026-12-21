@@ -362,39 +362,113 @@ fn privilege_violation_switches_stack_and_restarts_faulting_instruction() {
     assert_eq!((bus.word(0x7fa), bus.word(0x7fe)), (1, 0x104));
 }
 
+// Use mathematical ranges, not the toolkit's bitwise overflow predicates.
+fn expected_extend(mask: u32, direction: i64, dst: u32, src: u32, sr: u16) -> (u32, u16) {
+    let sign = i64::from(mask / 2 + 1);
+    let signed = |v: u32| (i64::from(v) ^ sign) - sign;
+    let x = i64::from(sr & X != 0);
+    let wide = i64::from(dst) + direction * (i64::from(src) + x);
+    let sum = signed(dst) + direction * (signed(src) + x);
+    let result = wide as u32 & mask;
+    let mut expected = sr & !CCR;
+    if !(0..=i64::from(mask)).contains(&wide) {
+        expected |= X | C;
+    }
+    if !(-sign..sign).contains(&sum) {
+        expected |= V;
+    }
+    if signed(result) < 0 {
+        expected |= N;
+    }
+    if result == 0 {
+        expected |= sr & Z;
+    }
+    (result, expected)
+}
+
 #[test]
 fn byte_extend_matches_unsigned_and_signed_ranges() {
     use alu::Arithmetic::{AddX, SubX};
     let mut cpu = M68k::default();
     for (dst, src, x) in retroflux_cpu::byte_cases([false, true]) {
-        let unsigned = i16::from(src) + i16::from(x);
-        let signed = i16::from(src as i8) + i16::from(x);
+        let (dst, src) = (dst.into(), src.into());
         for (op, direction) in [(AddX, 1), (SubX, -1)] {
-            let wide = i16::from(dst) + direction * unsigned;
-            let signed = i16::from(dst as i8) + direction * signed;
-            let byte = wide as u8;
-            let mut expected = S;
-            if !(0..=255).contains(&wide) {
-                expected |= X | C;
-            }
-            if !(-128..=127).contains(&signed) {
-                expected |= V;
-            }
-            if byte >= 128 {
-                expected |= N;
-            }
-            if byte == 0 {
-                expected |= Z;
-            }
             cpu.sr = S | Z | if x { X } else { 0 };
-            let result = cpu.arithmetic(op, Byte, dst.into(), src.into());
-            assert_eq!(
-                (result, cpu.sr),
-                (byte.into(), expected),
-                "{dst} {direction} {src} X={x}"
-            );
+            let expected = expected_extend(255, direction, dst, src, cpu.sr);
+            let result = cpu.arithmetic(op, Byte, dst, src);
+            assert_eq!((result, cpu.sr), expected, "{dst} {direction} {src} X={x}");
         }
     }
+}
+
+#[test]
+fn recorded_extend_matches_word_and_long_register_instructions() {
+    use alu::Arithmetic::{AddX, SubX};
+    use retroflux_cpu::{Word as CpuWord, operand_cases, record::Expr};
+
+    // ADDX/SUBX D0,D7. Bind the operands and incoming X afresh, without
+    // recording register access, sticky Z or partial register writeback.
+    fn check<T>(values: [T; 6], mask: u32, add: u16, sub: u16, cycles: u64)
+    where
+        T: CpuWord<Bits = T, Flag = bool> + Copy + From<u8> + Into<u32>,
+    {
+        for (opcode, op, direction) in [(add, AddX, 1), (sub, SubX, -1)] {
+            // Shift CCR bit 4 to the top of the recorded operand.
+            let x = Expr::<T, _>::Input(2)
+                .wrapping_shl(mask.ilog2() - 4)
+                .high_bit();
+            let (value, carry, overflow) = op.calculate(Expr::Input(0), Expr::Input(1), x);
+            for (dst, src, flags) in operand_cases(values, [0, X, Z, X | Z]) {
+                let before = 0x2700 | flags | C | V | N;
+                let inputs = [dst, src, T::from(before as u8)];
+                let read = |i: usize| inputs[i];
+                let (dst, src) = (dst.into(), src.into());
+                let (result, sr) = expected_extend(mask, direction, dst, src, before);
+                assert_eq!(
+                    (
+                        value.eval(read).into(),
+                        carry.eval(read),
+                        overflow.eval(read)
+                    ),
+                    (result, sr & C != 0, sr & V != 0),
+                    "recorded {opcode:04x}: D7={dst:08x} D0={src:08x} flags={flags:02x}"
+                );
+
+                let (mut cpu, mut bus) = setup(&[opcode]);
+                let upper = 0xa5a5_0000 & !mask;
+                cpu.r[7] = upper | dst;
+                cpu.r[0] = src;
+                cpu.sr = before;
+                bus.events.clear();
+                cpu.step(&mut bus);
+                assert_eq!(
+                    (cpu.r[7], cpu.r[0], cpu.sr, cpu.pc, cpu.ticks),
+                    (upper | result, src, sr, 0x102, (40 + cycles) * CLOCK),
+                    "{opcode:04x}: D7={dst:08x} D0={src:08x} sr={before:04x} bus={:?}",
+                    bus.events
+                );
+                assert_eq!(
+                    bus.events,
+                    [(40 * CLOCK, Read16(0x100)), (40 * CLOCK, Read16(0x102))],
+                    "{opcode:04x}: D7={dst:08x} D0={src:08x} sr={before:04x}"
+                );
+            }
+        }
+    }
+    check(
+        [0u16, 1, 0x7fff, 0x8000, 0xfffe, 0xffff],
+        0xffff,
+        0xdf40,
+        0x9f40,
+        4,
+    );
+    check(
+        [0u32, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, u32::MAX],
+        u32::MAX,
+        0xdf80,
+        0x9f80,
+        8,
+    );
 }
 
 #[test]
@@ -796,11 +870,18 @@ fn every_encoding_executes_or_vectors_and_advances_time() {
         assert_eq!(
             cpu.non_instruction,
             timing::cycles(op).is_none(),
-            "{op:04x}"
+            "{op:04x}: pc={:08x} sr={:04x} bus={:?}",
+            cpu.pc,
+            cpu.sr,
+            bus.events
         );
         assert!(
             cpu.ticks >= 4 * CLOCK && cpu.ticks <= 160 * CLOCK,
-            "{op:04x}"
+            "{op:04x}: ticks={} pc={:08x} sr={:04x} bus={:?}",
+            cpu.ticks,
+            cpu.pc,
+            cpu.sr,
+            bus.events
         );
     }
 }
