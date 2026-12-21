@@ -132,6 +132,19 @@ fn exercise(content: Content<'_>, save_len: usize) -> (Vec<u8>, Vec<u8>) {
     let initial = native.save_ram().unwrap();
     assert_eq!(initial.len(), save_len);
     branch(&mut native, &mut witness);
+    let playing = check_boundary(&mut native);
+    let mut invalid = cold.clone();
+    if invalid.len() == 1 {
+        invalid[0] = 0xff; // fixture column
+    } else {
+        // Force rejection at the last decoded device, not the outer digest.
+        let (body, digest) = invalid.split_at_mut(cold.len() - 32);
+        let seed = body.len() - 4;
+        body[seed..].fill(0); // invalid reset clock
+        digest.copy_from_slice(blake3::hash(body).as_bytes());
+    }
+    assert!(!support::restore(&invalid));
+    assert!(check_boundary(&mut native) == playing);
     branch(&mut native, &mut witness);
     let mut save = native.save_ram().unwrap();
     if !save.is_empty() {
@@ -200,8 +213,7 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         support::unload();
     }
 
-    // A rejected restore ends the SDK session, so test it last. Both
-    // 8-bit systems use the same state size; length alone cannot guard them.
+    // Both 8-bit systems use the same state size; length alone cannot guard them.
     let mut source = Native::load(Content::Bytes(&sms)).unwrap();
     let foreign = source.capture_state().unwrap();
     let mut target = Native::load(Content::Bytes(&gg)).unwrap();
@@ -209,6 +221,90 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     assert_eq!(target.session().state_bytes(), foreign.len());
     assert!(target.restore_state(&foreign).is_err());
     assert!(!support::restore(&foreign));
+    step(&mut target);
     support::unload();
+    mixed_pads();
     support::deinit();
+}
+
+// Read the third TH low from both ports every scan: 00DU on a three-button
+// pad versus 0000 on a six-button pad. Start with a six-button header.
+fn pad_probe() -> Vec<u8> {
+    let mut rom = genesis();
+    rom[0x190] = b'6';
+    let mut code = Vec::new();
+    for port in [3, 5] {
+        code.extend([0x13fc, 64, 0xa1, port, 0x13fc, 64, 0xa1, port + 6]);
+    }
+    let scan = code.len();
+    for port in [3, 5] {
+        for _ in 0..2 {
+            code.extend([0x13fc, 0, 0xa1, port, 0x13fc, 64, 0xa1, port]);
+        }
+        code.extend([0x13fc, 0, 0xa1, port]);
+        code.extend([0x13f9, 0xa1, port, 0xff, (port - 3) / 2]);
+        code.extend([0x13fc, 64, 0xa1, port]);
+    }
+    code.extend(std::iter::repeat_n(0x4e71, 3500)); // wait for timeout
+    code.push(0x6000);
+    code.push((-2 * (code.len() - scan) as i16) as u16);
+    for (dst, word) in rom[0x200..].as_chunks_mut::<2>().0.iter_mut().zip(code) {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
+    rom
+}
+
+fn mixed_pads() {
+    let rom = pad_probe();
+    let content = Content::Bytes(&rom);
+    let mut native = Native::load(content).unwrap();
+    support::load(content);
+    let select = |native: &mut Native, port, choice| {
+        native.session().set_joypad_subclass(port, choice).unwrap();
+        support::controller(
+            port,
+            match choice {
+                None => 1,
+                Some(0) => 257,
+                Some(1) => 513,
+                _ => unreachable!(),
+            },
+        );
+    };
+    let read = |native: &mut Native, expected: [u8; 2]| {
+        let state = step(native);
+        assert_eq!(&native.session().system_ram()[..2], &expected);
+        state
+    };
+    read(&mut native, [0x30, 0x30]);
+    select(&mut native, 1, Some(0));
+    let mixed = read(&mut native, [0x30, 0x33]);
+    native.reset().unwrap();
+    support::reset();
+    read(&mut native, [0x30, 0x33]);
+    select(&mut native, 0, Some(0));
+    read(&mut native, [0x33, 0x33]);
+    select(&mut native, 1, Some(1));
+    let opposite = read(&mut native, [0x33, 0x30]);
+    assert!(!support::restore(&mixed));
+    assert!(native.restore_state(&mixed).is_err());
+    assert!(check_boundary(&mut native) == opposite);
+    read(&mut native, [0x33, 0x30]);
+    select(&mut native, 0, Some(1));
+    select(&mut native, 1, Some(0));
+    assert!(support::restore(&mixed));
+    native.restore_state(&mixed).unwrap();
+    assert!(check_boundary(&mut native) == mixed);
+    read(&mut native, [0x30, 0x33]);
+    support::unload();
+
+    // The export remembers host selections, not the previous guest's TH phase.
+    support::load(content);
+    let mut native = Native::load(content).unwrap();
+    native.session().set_joypad_subclass(1, Some(0)).unwrap();
+    read(&mut native, [0x30, 0x33]);
+    select(&mut native, 0, None);
+    select(&mut native, 1, None);
+    read(&mut native, [0x30, 0x30]);
+    support::unload();
 }

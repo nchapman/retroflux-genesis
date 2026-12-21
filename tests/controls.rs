@@ -147,3 +147,42 @@ fn genesis_six_button_timeout_restores_directions_without_a_th_edge() {
     // Third low, extended Z twice, ordinary Right, ordinary low and high.
     assert_eq!(&ram[5..11], &[0x30, 0x7e, 0x7e, 0x77, 0x33, 0x77]);
 }
+
+#[test]
+fn only_loaded_genesis_offers_extra_pad_types() {
+    for mut host in [
+        z80_probe(4),
+        z80_probe(6),
+        TestHost::load(Content::None).unwrap(),
+    ] {
+        assert!(host.session().joypad_subclasses().is_empty());
+        assert!(host.session().set_joypad_subclass(0, Some(0)).is_err());
+    }
+    let mut host = genesis_probe(b"J6", "auto", false);
+    assert_eq!(
+        host.session().joypad_subclasses(),
+        ["MD Joypad 3 Button", "MD Joypad 6 Button"]
+    );
+    assert!(host.session().set_joypad_subclass(2, Some(0)).is_err());
+    assert!(host.session().set_joypad_subclass(0, Some(2)).is_err());
+}
+
+#[test]
+fn returning_to_retropad_uses_the_loaded_default() {
+    for (header, option, default_six) in [
+        ("J", "auto", false),
+        ("J6", "auto", true),
+        ("J6", "3-button", false),
+        ("J", "6-button", true),
+    ] {
+        let mut host = genesis_probe(header.as_bytes(), option, false);
+        for choice in [Some(0), None, Some(1), None] {
+            host.session().set_joypad_subclass(0, choice).unwrap();
+            let six = choice.map_or(default_six, |id| id == 1);
+            assert_eq!(
+                frame(&mut host, &[Button::L])[6],
+                if six { 0x7b } else { 0x7f }
+            );
+        }
+    }
+}

@@ -6,7 +6,7 @@ needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and
 Sega CD are outside the [acceptance scope](ROADMAP.md).
 
 [The 8-bit machines](src/sms.rs) and [Genesis](src/genesis.rs) share one
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/CORE_SDK.md)
 adapter in `src/lib.rs`. [The libretro export](libretro/) uses the same
 machines. With no content, the core runs a moving bar and stereo tone for
 ROM-free checks.
@@ -14,8 +14,15 @@ ROM-free checks.
 Load a `.sms`, `.gg`, `.md`, `.gen` or `.bin` image. If the header is ambiguous,
 set `retroflux_genesis_system` to `sms`, `gg` or `genesis` before loading.
 `retroflux_genesis_pad` selects `auto` (cartridge header), `3-button` or
-`6-button` at startup. Snapshots are bound to the cartridge and profile;
-save RAM belongs to the host. Restore both for a full replay.
+`6-button` at startup. On Genesis, switch either port at runtime to MD Joypad
+3 Button (257) or 6 Button (513). RetroPad (1) returns that port to the
+startup choice. Soft reset keeps the selection. Snapshots require the same
+cartridge and effective pad types in the same ports. Reselect them before
+restoring; a rejected restore leaves the core playable.
+
+Save RAM belongs to the host. Restore both state and save RAM for a full
+replay. Parallel SRAM is supported; serial EEPROM is not. See the
+[ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
 
 Install mise and a C compiler/linker (on Linux also install `pkg-config`,
 `libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:

@@ -25,6 +25,7 @@ pub(crate) struct Genesis {
     pub bus: Bus,
     deadline: u64,
     reset_clock: ResetClock,
+    default_six: bool,
 }
 
 pub(crate) struct Bus {
@@ -49,7 +50,7 @@ pub(crate) struct Bus {
     io: [u8; 16],
     pads: [Pad; 2],
     input: [u16; 2],
-    six: bool,
+    six: [bool; 2],
 }
 
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
@@ -78,7 +79,7 @@ impl Genesis {
             io: IO,
             pads: [Pad::default(); 2],
             input: [0; 2],
-            six,
+            six: [six; 2],
         };
         let mut main = M68k::default();
         main.ticks = POWER_ON;
@@ -89,6 +90,30 @@ impl Genesis {
             bus,
             deadline: 0,
             reset_clock: ResetClock::NEW,
+            default_six: six,
+        }
+    }
+
+    pub fn pad_types(&self) -> [bool; 2] {
+        self.bus.six
+    }
+
+    pub fn select_pad(&mut self, port: usize, six: Option<bool>) {
+        let Some(current) = self.bus.six.get_mut(port) else {
+            return;
+        };
+        let next = six.unwrap_or(self.default_six);
+        if *current != next {
+            *current = next;
+            // A replacement pad starts a new handshake on the existing TH line.
+            let mut pad = Pad::default();
+            pad.drive(
+                self.deadline,
+                self.bus.io[port + 1],
+                self.bus.io[port + 4],
+                next,
+            );
+            self.bus.pads[port] = pad;
         }
     }
 
@@ -217,7 +242,7 @@ impl Genesis {
         w.write(&b.pads)?;
         w.write(&self.reset_clock)
     }
-    pub fn restore(&mut self, r: &mut Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
+    pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let main: M68k = r.read()?;
         let sub: Z80 = r.read()?;
         let video: Vdp = r.read()?;
@@ -247,6 +272,7 @@ impl Genesis {
         {
             return Err("inconsistent Genesis state".into());
         }
+        r.finish()?;
         self.main = main;
         self.sub = sub;
         self.deadline = deadline;
@@ -309,7 +335,7 @@ impl Bus {
         };
         if matches!(i, 1 | 2 | 4 | 5) {
             let p = (i - 1) % 3;
-            self.pads[p].drive(at, self.io[p + 1], self.io[p + 4], self.six);
+            self.pads[p].drive(at, self.io[p + 1], self.io[p + 4], self.six[p]);
         }
     }
     fn physical(&self, a: u32) -> u8 {
@@ -701,7 +727,7 @@ mod tests {
         let mut previous = None;
         for pad in [0, 1, 8] {
             for machine in [&mut batched, &mut split] {
-                machine.restore(&mut Reader::new(&checkpoint)).unwrap();
+                machine.restore(Reader::new(&checkpoint)).unwrap();
             }
             let mut expected = Vec::new();
             batched.frame([pad, 0], &mut expected);
@@ -727,6 +753,25 @@ mod tests {
             assert!(previous.as_ref() != Some(&state), "guest ignored pad input");
             previous = Some(state);
         }
+    }
+
+    #[test]
+    fn swapping_a_pad_discards_only_its_handshake_and_preserves_driven_th() {
+        let mut md = Genesis::new(&[0; 512], true);
+        for port in [1, 2] {
+            md.bus.io_write(0, port + 3, 64); // TH output, initially low
+            for _ in 0..2 {
+                md.bus.io_write(0, port, 64);
+                md.bus.io_write(0, port, 0);
+            }
+            assert_eq!(md.bus.io_read(0, port), 0x30); // third low
+        }
+        md.select_pad(0, Some(false));
+        md.select_pad(1, Some(true)); // reasserting the type is not a swap
+        assert_eq!(md.bus.io_read(0, 1), 0x33);
+        assert_eq!(md.bus.io_read(0, 2), 0x30);
+        md.select_pad(0, None);
+        assert_eq!(md.bus.io_read(0, 1), 0x33);
     }
 
     #[test]
@@ -772,7 +817,7 @@ mod tests {
         let mut state = vec![0; Genesis::SIZE];
         md.encode(&mut Writer::new(&mut state[..])).unwrap();
         let mut restored = Genesis::new(&[0x55; 512], false);
-        restored.restore(&mut Reader::new(&state[..])).unwrap();
+        restored.restore(Reader::new(&state[..])).unwrap();
         assert_eq!(restored.sub.ticks, md.main.ticks);
         assert_eq!(
             restored.bus.video.z80_dma_wait(FRAME),
@@ -783,7 +828,7 @@ mod tests {
         md.main.ticks += 15;
         md.sub.ticks += 15;
         md.encode(&mut Writer::new(&mut state[..])).unwrap();
-        assert!(restored.restore(&mut Reader::new(&state[..])).is_err());
+        assert!(restored.restore(Reader::new(&state[..])).is_err());
     }
 
     #[test]

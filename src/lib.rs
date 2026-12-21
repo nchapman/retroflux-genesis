@@ -35,7 +35,7 @@ use genesis::Genesis;
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
     AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator,
-    FrameContext, Geometry, Joypad, Pixels, Step, StereoSample,
+    FrameContext, Geometry, InputDescriptor, Joypad, Pixels, Step, StereoSample,
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
@@ -67,22 +67,56 @@ enum Hardware {
 pub struct Core {
     hardware: Hardware,
     image: [u8; 32],
-    profile: u8,
     // Host negotiation is not guest state. Reset and restore must retain
     // this mode until the next frame can call configure.
     configured: AvInfo,
     audio: Vec<[i16; 2]>,
 }
 
-fn buttons(pad: Joypad) -> u16 {
+// Bit order follows the guest pad lines. Labels are static across loads.
+const BUTTONS: [(Button, &str); 12] = {
     use Button::*;
-    [Up, Down, Left, Right, B, A, Y, Start, R, X, L, Select]
+    [
+        (Up, "Up"),
+        (Down, "Down"),
+        (Left, "Left"),
+        (Right, "Right"),
+        (B, "B / 1"),
+        (A, "C / 2"),
+        (Y, "A"),
+        (Start, "Start / Pause"),
+        (R, "Z"),
+        (X, "Y"),
+        (L, "X"),
+        (Select, "Mode"),
+    ]
+};
+
+fn buttons(pad: Joypad) -> u16 {
+    BUTTONS
         .into_iter()
         .enumerate()
-        .fold(0, |bits, (i, b)| bits | (u16::from(pad.pressed(b)) << i))
+        .fold(0, |bits, (i, (b, _))| {
+            bits | (u16::from(pad.pressed(b)) << i)
+        })
 }
 
 impl Hardware {
+    fn profile(&self) -> u8 {
+        match self {
+            Self::Fixture(_) => 0,
+            Self::Eight(m) if m.bus.video.is_gear() => 2,
+            Self::Eight(_) => 1,
+            // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
+            Self::Sixteen(m) => match m.pad_types() {
+                [false, false] => 3,
+                [true, true] => 4,
+                [true, false] => 5,
+                [false, true] => 6,
+            },
+        }
+    }
+
     fn mode(&self) -> AvInfo {
         let (w, h) = match self {
             Hardware::Fixture(_) => {
@@ -125,6 +159,41 @@ impl Emulator for Core {
         extensions: &["sms", "gg", "md", "gen", "bin"],
         supports_no_content: true,
     };
+    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &{
+        let mut labels = [InputDescriptor {
+            port: 0,
+            control: REVERSE,
+            description: "",
+        }; 2 * BUTTONS.len()];
+        let mut i = 0;
+        while i < labels.len() {
+            let (button, description) = BUTTONS[i % BUTTONS.len()];
+            labels[i] = InputDescriptor {
+                port: (i / BUTTONS.len()) as u32,
+                control: button.control(),
+                description,
+            };
+            i += 1;
+        }
+        labels
+    };
+    fn joypad_subclasses(&self) -> &'static [&'static str] {
+        match self.hardware {
+            Hardware::Sixteen(_) => &["MD Joypad 3 Button", "MD Joypad 6 Button"],
+            _ => &[],
+        }
+    }
+    fn set_joypad_subclass(&mut self, port: u32, subclass: Option<u8>) {
+        if let Hardware::Sixteen(m) = &mut self.hardware {
+            let six = match subclass {
+                None => None,
+                Some(0) => Some(false),
+                Some(1) => Some(true),
+                _ => return,
+            };
+            m.select_pad(port as usize, six);
+        }
+    }
     const OPTIONS: &'static [CoreOption] = &[
         CoreOption {
             key: SYSTEM,
@@ -158,12 +227,12 @@ impl Emulator for Core {
                 _ => return Err("unknown Sega option".into()),
             }
         }
-        let (hardware, profile, image) = match content {
-            Content::None => (Hardware::Fixture(Machine::default()), 0, [0; 32]),
+        let (hardware, image) = match content {
+            Content::None => (Hardware::Fixture(Machine::default()), [0; 32]),
             Content::Bytes(rom) => {
-                let (hw, id) = match System::resolve(rom, system)? {
-                    System::Sms => (Hardware::Eight(Box::new(Sms::new(rom, false))), 1),
-                    System::Gear => (Hardware::Eight(Box::new(Sms::new(rom, true))), 2),
+                let hw = match System::resolve(rom, system)? {
+                    System::Sms => Hardware::Eight(Box::new(Sms::new(rom, false))),
+                    System::Gear => Hardware::Eight(Box::new(Sms::new(rom, true))),
                     System::Genesis => {
                         let six = match pad {
                             "auto" => rom[0x190..0x1a0].contains(&b'6'),
@@ -171,19 +240,15 @@ impl Emulator for Core {
                             "6-button" => true,
                             _ => return Err("unknown controller".into()),
                         };
-                        (
-                            Hardware::Sixteen(Box::new(Genesis::new(rom, six))),
-                            if six { 4 } else { 3 },
-                        )
+                        Hardware::Sixteen(Box::new(Genesis::new(rom, six)))
                     }
                 };
-                (hw, id, *blake3::hash(rom).as_bytes())
+                (hw, *blake3::hash(rom).as_bytes())
             }
         };
         Ok(Self {
             configured: hardware.mode(),
             hardware,
-            profile,
             image,
             audio: Vec::with_capacity(800),
         })
@@ -230,7 +295,7 @@ impl Emulator for Core {
         w.bytes(b"RFLXSEGA")?;
         w.version(2)?;
         w.bytes(&self.image)?;
-        w.write(&self.profile)?;
+        w.write(&self.hardware.profile())?;
         match &self.hardware {
             Hardware::Eight(m) => m.encode(&mut w)?,
             Hardware::Sixteen(m) => m.encode(&mut w)?,
@@ -240,6 +305,8 @@ impl Emulator for Core {
         hash.copy_from_slice(blake3::hash(body).as_bytes());
         Ok(())
     }
+    // Both machines consume and validate the entire reader before committing.
+    const ATOMIC_RESTORE: bool = true;
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         if bytes.len() != self.state_bytes() {
             return Err("wrong state length".into());
@@ -260,16 +327,14 @@ impl Emulator for Core {
             return Err("not a Sega state".into());
         }
         r.version(2)?;
-        if r.bytes(32)? != self.image || r.read::<u8>()? != self.profile {
+        if r.bytes(32)? != self.image || r.read::<u8>()? != self.hardware.profile() {
             return Err("wrong cartridge or profile".into());
         }
         match &mut self.hardware {
-            Hardware::Eight(m) => m.restore(&mut r)?,
-            Hardware::Sixteen(m) => m.restore(&mut r)?,
+            Hardware::Eight(m) => m.restore(r),
+            Hardware::Sixteen(m) => m.restore(r),
             Hardware::Fixture(_) => unreachable!(),
         }
-        r.finish()?;
-        Ok(())
     }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         if let Hardware::Fixture(m) = &mut self.hardware {

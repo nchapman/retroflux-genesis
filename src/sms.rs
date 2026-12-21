@@ -116,7 +116,7 @@ impl Sms {
         w.bytes(&[b.memory, b.control, b.h_latch])?;
         w.write(&self.reset_clock)
     }
-    pub fn restore(&mut self, r: &mut Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
+    pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let cpu: Z80 = r.read()?;
         let video: Vdp = r.read()?;
         let sound: Sound = r.read()?;
@@ -143,6 +143,7 @@ impl Sms {
         {
             return Err("inconsistent Sega 8-bit state".into());
         }
+        r.finish()?;
         self.cpu = cpu;
         self.deadline = deadline;
         self.pause = pause;
@@ -314,7 +315,7 @@ mod tests {
             let mut previous = None;
             for pad in [0, 1, 8] {
                 for machine in [&mut batched, &mut stepped] {
-                    machine.restore(&mut Reader::new(&checkpoint)).unwrap();
+                    machine.restore(Reader::new(&checkpoint)).unwrap();
                 }
                 let mut expected = Vec::new();
                 batched.frame([pad, 0], &mut expected);
@@ -392,7 +393,7 @@ mod tests {
         // Z80 cycles read immediately after retro_reset in the pinned macOS GX.
         for phase in [0, 117855, 677040, 410955, 477375, 196185, 42135] {
             b.reset();
-            b.restore(&mut Reader::new(&snapshot(&a))).unwrap();
+            b.restore(Reader::new(&snapshot(&a))).unwrap();
             a.reset();
             b.reset();
             assert_eq!(a.cpu.ticks, FRAME + phase);
@@ -401,7 +402,7 @@ mod tests {
         let mut invalid = snapshot(&a);
         for value in [0, i32::MAX as u32] {
             invalid[Sms::SIZE - u32::SIZE..].copy_from_slice(&value.to_le_bytes());
-            assert!(b.restore(&mut Reader::new(&invalid)).is_err());
+            assert!(b.restore(Reader::new(&invalid)).is_err());
         }
     }
 

@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn retro_serialize(data: *mut c_void, len: usize) -> bool;
     fn retro_unserialize(data: *const c_void, len: usize) -> bool;
     fn retro_run();
+    fn retro_set_controller_port_device(port: u32, device: u32);
     fn retro_reset();
     fn retro_unload_game();
     fn retro_deinit();
@@ -94,6 +95,11 @@ pub fn init() {
         retro_set_input_state(Some(input));
         retro_init();
     }
+}
+
+pub fn controller(port: u32, device: u32) {
+    // SAFETY: owner-thread call between frames with a loaded machine.
+    unsafe { retro_set_controller_port_device(port, device) };
 }
 
 pub fn load(content: Content<'_>) {

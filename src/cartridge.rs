@@ -262,6 +262,13 @@ mod tests {
         assert_eq!(board.read(0x8000), 1);
     }
     #[test]
+    fn serial_eeprom_header_does_not_allocate_parallel_sram() {
+        let mut rom = vec![0; 512];
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
+        assert!(Linear::new(&rom).save.is_empty());
+    }
+
+    #[test]
     fn odd_lane_sram_respects_write_protection() {
         let mut rom = vec![0; 512];
         rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");

@@ -26,11 +26,9 @@ See [replay instructions](suites/gameplay/README.md#verify) to repeat the checks
 
 Synthetic probes matched SMS Pause, GG Start and Genesis three- and six-button
 reads, including extra buttons, TH sequencing and timeout (64/64 Genesis
-comparisons using startup configuration). Select `retroflux_genesis_pad`
-before loading. Lab sends ordinary Joypad. The pinned SDK export does not
-propagate post-load libretro device subclasses 257 and 513 to the machine.
-Forcing a pad via that callback remains **blocked**; startup selection and
-ordinary Joypad replays are not evidence for callback support.
+comparisons using startup configuration). At `2b82916`, Lab sent ordinary
+Joypad and the export could not forward subclasses. Those runs
+did not exercise runtime switching; see the ROM-free follow-up below.
 
 ## Build and frozen inputs
 
@@ -50,3 +48,36 @@ Lab reports separate identities for these builds:
 reference   b8f7330b915fa60d359e8fb6194d0bd802dd8ae412b7d08e7671c5a07f4335d9
 candidate   8b0fc8d37d0fb17d91550c48cd4bc349899621c02656b2d28d9c90001436bef2
 ```
+
+## ROM-free follow-up (SDK 5f0edbb)
+
+These checks are separate from the historical replay above. The source for
+pad IDs, polling and TH reads is Genesis Plus GX `51348f65738b0c75f4b8b4488fbc67645e3769af`,
+`libretro/libretro.c` and `core/input_hw/gamepad.c` (Eke-Eke; see the
+[port notice](NOTICE-Genesis-Plus-GX.md) and [noncommercial license](LICENSE-Genesis-Plus-GX.txt)).
+
+- `tests/controls.rs` exercises header and startup defaults, live selection,
+  extended buttons and timeout. `libretro/tests/parity.rs` calls the exported
+  controller setter with IDs 257, 513 and 1. A synthetic 68000 guest records
+  the third TH low on both ports (released: `33` vs `30` hex). The test
+  compares native and exported output, RAM and snapshots across switches,
+  reset, restore and reload. Uniform v2 profiles retain their tags; mixed
+  types have distinct tags for each port order. State never overrides the host.
+- Restore checks length, digest, cartridge and profile before device decode.
+  Both machine readers validate local values and finish before assigning any
+  live field; the fixture checks its column before assignment. The parity
+  test rejects an invalid final reset-clock field with a recomputed digest,
+  checks unchanged state and saves, then runs against an uninterrupted witness.
+  The same lifecycle covers parallel SRAM guest writes, state-only ownership,
+  full-context replay and cold reload on all three systems. This tests the
+  core ABI, not a frontend's policy after `retro_unserialize` returns false.
+- **Serial EEPROM is outside the standard-board implementation.** In the
+  same GX revision, `core/cart_hw/eeprom_i2c.c` uses a product/mapper table
+  plus an `RA` fallback (`0xe8` at `0x1b2` or end minus start below two);
+  `md_cart.c` selects SPI for T-5740 and `sms_cart.c` selects Game Gear
+  93C46 by CRC. No obvious I²C or 93C46 table title matches the public
+  Genesis or GG acceptance plans. Titles alone cannot exclude a board or
+  header fallback. `src/cartridge.rs` tests that an `RA e8` header exposes
+  no parallel RAM, but has no serial protocol or mapper database. Other
+  short ranges and large 8-bit images can still expose ordinary SRAM; its
+  presence does not imply EEPROM support. No private images were inspected.

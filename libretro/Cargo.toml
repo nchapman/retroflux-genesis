@@ -12,6 +12,7 @@ native_core = { package = "retroflux-genesis", path = ".." }
 retroflux-libretro-export.workspace = true
 
 [dev-dependencies]
+blake3 = "1.8"
 retroflux-sdk.workspace = true
 retroflux-test-host.workspace = true
 
