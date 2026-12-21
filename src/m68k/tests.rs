@@ -166,6 +166,107 @@ fn privilege_violation_switches_stack_and_restarts_faulting_instruction() {
 }
 
 #[test]
+fn byte_extend_matches_unsigned_and_signed_ranges() {
+    use alu::Arithmetic::{AddX, SubX};
+    let mut cpu = M68k::default();
+    for (dst, src, x) in retroflux_cpu::byte_cases([false, true]) {
+        let unsigned = i16::from(src) + i16::from(x);
+        let signed = i16::from(src as i8) + i16::from(x);
+        for (op, direction) in [(AddX, 1), (SubX, -1)] {
+            let wide = i16::from(dst) + direction * unsigned;
+            let signed = i16::from(dst as i8) + direction * signed;
+            let byte = wide as u8;
+            let mut expected = S;
+            if !(0..=255).contains(&wide) {
+                expected |= X | C;
+            }
+            if !(-128..=127).contains(&signed) {
+                expected |= V;
+            }
+            if byte >= 128 {
+                expected |= N;
+            }
+            if byte == 0 {
+                expected |= Z;
+            }
+            cpu.sr = S | Z | if x { X } else { 0 };
+            let result = cpu.arithmetic(op, Byte, dst.into(), src.into());
+            assert_eq!(
+                (result, cpu.sr),
+                (byte.into(), expected),
+                "{dst} {direction} {src} X={x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn carry_borrow_and_compare_at_each_width() {
+    use alu::Arithmetic::*;
+    let mut cpu = M68k::default();
+    for (size, sign, max) in [
+        (Byte, 0x80, 255),
+        (Word, 0x8000, 65535),
+        (Long, 0x8000_0000, u32::MAX),
+    ] {
+        for (op, dst, src, before, value, flags) in [
+            (Add, sign, sign, X, 0, X | Z | V | C),
+            (AddX, 0, max, X, 0, X | C),
+            (Sub, sign, 1, X, sign - 1, V),
+            (SubX, max, max, X | Z, max, X | N | C),
+            (Compare, 0, 1, 0, max, N | C),
+            (Compare, sign, sign, X, 0, X | Z),
+        ] {
+            cpu.sr = S | before;
+            let result = cpu.arithmetic(op, size, dst, src);
+            assert_eq!((result, cpu.sr), (value, S | flags));
+        }
+    }
+}
+
+#[test]
+fn valid_packed_decimal_matches_base_100() {
+    fn packed(value: i32) -> u32 {
+        ((value / 10) * 16 + value % 10) as u32
+    }
+    let mut cpu = M68k::default();
+    for dst in 0..100 {
+        for src in 0..100 {
+            for x in [0, 1] {
+                for (add, total) in [(true, dst + src + x), (false, dst - src - x)] {
+                    cpu.sr = Z | if x == 1 { X } else { 0 };
+                    let value = cpu.decimal(add, packed(dst), packed(src));
+                    let expected = packed(total.rem_euclid(100));
+                    assert_eq!(value, expected);
+                    assert_eq!(cpu.sr & Z != 0, expected == 0);
+                    let carry = !(0..100).contains(&total);
+                    assert_eq!(cpu.sr & (X | C), if carry { X | C } else { 0 });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_decimal_corrections_and_gx_undefined_flags() {
+    let mut cpu = M68k::default();
+    for (add, dst, src, before, value, flags) in [
+        (true, 0x79, 0, X, 0x80, N | V),
+        (true, 0x99, 0x99, X, 0x99, N | X | C | V),
+        (false, 0, 0, X, 0x99, X | N | C),
+        (false, 0x80, 1, 0, 0x79, 0),
+        (false, 0x10, 9, X, 0, 0),
+        // Invalid digits: correction alone can borrow without a binary byte borrow.
+        (false, 0x10, 0x0f, 0, 0xfb, X | N | C),
+        (false, 0, 0x21, 0, 0x79, X | C | V),
+    ] {
+        cpu.sr = S | before;
+        let result = cpu.decimal(add, dst, src);
+        assert_eq!((result, cpu.sr), (value, S | flags), "{dst:x} {src:x}");
+    }
+}
+
+#[test]
 fn decimal_extend_and_sticky_zero_across_registers() {
     let (mut cpu, mut bus) = setup(&[0xc101, 0xc503, 0xc905]); // ABCD D1,D0; D3,D2; D5,D4
     cpu.r[0] = 0xff00_0099;
@@ -316,6 +417,68 @@ fn paired_modes_sequence_both_updates_on_the_same_register() {
     cpu.step(&mut bus);
     assert_eq!((cpu.r[8], cpu.sr & CCR), (0x304, N | C));
     assert_eq!(bus.writes, [(40 * CLOCK, 0x300, 5)]);
+}
+
+#[test]
+fn bit_index_wraps_at_register_or_memory_width_and_tests_old_value() {
+    // BSET D1,D0; BCHG D1,(A0)+; BTST #31,D0
+    let (mut cpu, mut bus) = setup(&[0x03c0, 0x0358, 0x0800, 31]);
+    cpu.r[1] = 63;
+    cpu.r[8] = 0x300;
+    bus.bytes[0x300] = 0x81;
+    let preserved = S | X | N | V | C;
+    cpu.sr = preserved;
+    let start = cpu.ticks;
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[0], cpu.sr), (0x8000_0000, preserved | Z));
+    assert_eq!(cpu.ticks - start, 8 * CLOCK);
+    let at = cpu.ticks;
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[8], cpu.sr), (0x301, preserved));
+    assert_eq!(bus.reads.last(), Some(&(at, 0x300)));
+    assert_eq!(bus.writes, [(at, 0x300, 1)]);
+    cpu.step(&mut bus);
+    assert_eq!((cpu.r[0], cpu.sr), (0x8000_0000, preserved));
+}
+
+#[test]
+fn dynamic_shifts_distinguish_zero_count_from_full_turns() {
+    // D1 supplies the count, D0 the operand. Check X independently of C.
+    for (op, count, input, before, value, flags) in [
+        (0xe320, 0, 0x81, X | C | V, 0x81, N | X), // ASL.B
+        (0xe320, 2, 0x40, 0, 0, Z | V | X | C),
+        (0xe320, 8, 0x01, 0, 0, Z | V | X | C),
+        (0xe320, 9, 0xff, 0, 0, Z | V),
+        (0xe260, 63, 0x1234_8000, 0, 0x1234_ffff, N | X | C), // ASR.W
+        (0xe2a8, 32, 0x8000_0000, 0, 0, Z | X | C),           // LSR.L
+        (0xe3a8, 33, 1, X, 0, Z),                             // LSL.L
+        (0xe230, 1, 0x02, X, 0x81, N),                        // ROXR.B
+        (0xe230, 64, 0, X, 0, Z | X | C),
+        (0xe330, 9, 0x80, X, 0x80, N | X | C),      // ROXL.B
+        (0xe2b0, 33, 1, X, 1, X | C),               // ROXR.L
+        (0xe3b0, 34, 0x8000_0000, 0, 0, Z | X | C), // ROXL.L
+        (0xe238, 8, 0x80, 0, 0x80, N | C),          // ROR.B
+        (0xe378, 17, 0x8000, 0, 1, C),              // ROL.W
+        (0xe3b8, 0, 1, X | C, 1, X),                // ROL.L
+    ] {
+        let (mut cpu, mut bus) = setup(&[op]);
+        cpu.r[0] = input;
+        cpu.r[1] = count;
+        cpu.sr = S | before;
+        let start = cpu.ticks;
+        cpu.step(&mut bus);
+        // Timing uses the original six-bit count, not the reduced turn count.
+        let base = if op & 0x80 == 0 { 6 } else { 8 };
+        assert_eq!(
+            cpu.ticks - start,
+            u64::from(base + 2 * (count & 63)) * CLOCK
+        );
+        assert_eq!(
+            (cpu.r[0], cpu.sr),
+            (value, S | flags),
+            "{op:04x} count={count}"
+        );
+    }
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! ED instructions. Rust port with changes; credits and terms in ../z80.rs.
 
-use super::alu::{sz, szp};
+use super::alu::{BYTE_HALF, parity, sz, szp};
 use super::*;
+use retroflux_cpu::Word;
 
 impl Z80 {
     pub(super) fn register_port(&mut self, bus: &mut impl Bus, reg: u8, output: bool) {
@@ -47,10 +48,10 @@ impl Z80 {
         let bits = if compare {
             self.wait(5);
             self.wz = self.wz.wrapping_add_signed(delta);
-            let diff = self.a.wrapping_sub(value);
-            let half = (diff ^ self.a ^ value) & H;
-            self.f = (self.f & C) | N | half | (sz(diff) & (S | Z));
-            diff.wrapping_sub(half >> 4)
+            let (diff, half_borrow, _) = self.a.sub_with_borrow(value, false, BYTE_HALF);
+            self.f = (self.f & C) | N | (u8::from(half_borrow) * H) | (sz(diff) & (S | Z));
+            // CPI/CPD source X/Y from the half-borrow-adjusted difference.
+            diff.wrapping_sub(u8::from(half_borrow))
         } else {
             self.write(bus, self.de, value);
             self.wait(2);
@@ -58,6 +59,7 @@ impl Z80 {
             self.f &= S | Z | C;
             self.a.wrapping_add(value)
         };
+        // Block instructions map bit 1 to Y, not bit 5.
         self.f |= (bits & 8) | ((bits & 2) << 4);
         if self.bc != 0 {
             self.f |= PV;
@@ -87,7 +89,7 @@ impl Z80 {
         self.bc = next_bc;
         let b = (next_bc >> 8) as u8;
         let (sum, carry) = value.overflowing_add(addend);
-        self.f = sz(b) | ((value & S) >> 6) | (szp((sum & 7) ^ b) & PV);
+        self.f = sz(b) | ((value & S) >> 6) | parity((sum & 7) ^ b);
         if carry {
             self.f |= H | C;
         }

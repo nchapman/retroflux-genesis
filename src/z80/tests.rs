@@ -202,6 +202,97 @@ fn decimal_adjust_overflow_and_compare_operand_flags() {
 }
 
 #[test]
+fn pair_arithmetic_uses_bit_11_for_half_and_the_whole_word_for_zero() {
+    // ED 4A/42: ADC/SBC HL,BC. DD 09: ADD IX,BC ignores carry and preserves SZPV.
+    for (code, lhs, bc, f, result, flags) in [
+        ([0xed, 0x4a], 0x7fff, 0, C, 0x8000, S | H | PV),
+        ([0xed, 0x4a], 0, 0xffff, C, 0, Z | H | C),
+        ([0xed, 0x4a], 0x00ff, 1, !C, 0x0100, 0),
+        ([0xed, 0x42], 0x8000, 0, C, 0x7fff, XY | H | PV | N),
+        ([0xed, 0x42], 0, 0xffff, C, 0, Z | H | N | C),
+        ([0xed, 0x42], 0, 0, C, 0xffff, S | XY | H | N | C),
+        ([0xdd, 0x09], 0x27ff, 1, 0xff, 0x2800, S | Z | PV | XY),
+        ([0xdd, 0x09], 0xffff, 1, 0, 0, H | C),
+    ] {
+        let mut bus = TestBus::new(&code);
+        let mut cpu = Z80 {
+            hl: lhs,
+            ix: lhs,
+            bc,
+            f,
+            ..Z80::default()
+        };
+        cpu.step(&mut bus);
+        let pairs = if code[0] == 0xdd {
+            (lhs, result)
+        } else {
+            (result, lhs)
+        };
+        assert_eq!((cpu.hl, cpu.ix), pairs);
+        assert_eq!(
+            (cpu.f, cpu.wz, cpu.ticks),
+            (flags, lhs.wrapping_add(1), 15 * 15)
+        );
+    }
+}
+
+#[test]
+fn block_compare_adjusts_xy_for_half_borrow_and_uses_count_for_pv() {
+    let mut bus = TestBus::new(&[0xed, 0xa1, 0xed, 0xa9]); // CPI; CPD
+    bus.memory[0x100..0x102].copy_from_slice(&[8, 8]);
+    let mut cpu = Z80 {
+        hl: 0x100,
+        a: 0x10,
+        f: C,
+        bc: 2,
+        ..Z80::default()
+    };
+    // Difference 8, adjusted to 7: bit 1 becomes Y and X clears.
+    cpu.step(&mut bus);
+    assert_eq!(cpu.f, 0x20 | H | PV | N | C);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.f, 0x20 | H | N | C);
+    assert_eq!(
+        (cpu.a, cpu.hl, cpu.bc, cpu.ticks),
+        (0x10, 0x100, 0, 32 * 15)
+    );
+}
+
+#[test]
+fn accumulator_rotates_preserve_status_while_cb_recomputes_parity() {
+    for (op, a, carry, result, flags) in [
+        (0, 0xa9, 0, 0x53, C | PV),
+        (1, 0xa9, 0, 0xd4, S | C | PV),
+        (2, 0xa9, 0, 0x52, C),
+        (3, 0xa9, 0, 0x54, C),
+        (2, 0x14, C, 0x29, XY),
+        (3, 0x14, C, 0x8a, S | 8),
+        (4, 0xa9, 0, 0x52, C),
+        (5, 0xa9, 0, 0xd4, S | C | PV),
+        (6, 0xa9, 0, 0x53, C | PV),
+        (7, 0xa9, 0, 0x54, C),
+    ] {
+        let initial = Z80 {
+            a,
+            f: Z | H | N | XY | carry,
+            ..Z80::default()
+        };
+        let mut cpu = initial.clone();
+        cpu.step(&mut TestBus::new(&[0xcb, op * 8 + 7]));
+        assert_eq!((cpu.a, cpu.f), (result, flags), "CB action {op}");
+        if op < 4 {
+            let mut cpu = initial;
+            cpu.step(&mut TestBus::new(&[op * 8 + 7]));
+            assert_eq!(
+                (cpu.a, cpu.f),
+                (result, Z | (flags & (XY | C))),
+                "action {op}"
+            );
+        }
+    }
+}
+
+#[test]
 fn prefix_only_memory_yields_to_machine() {
     let mut bus = TestBus::new(&[]);
     bus.memory.fill(0xdd);

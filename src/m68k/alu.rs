@@ -1,5 +1,6 @@
 //! Integer, packed decimal and shift units, including GX's undocumented flags.
 use super::*;
+use retroflux_cpu::Word as CpuWord;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Arithmetic {
@@ -20,69 +21,65 @@ impl M68k {
     }
 
     pub(super) fn arithmetic(&mut self, op: Arithmetic, size: Size, dst: u32, src: u32) -> u32 {
+        // Signed overflow and carry are both relative to the operand width.
+        match size {
+            Byte => self.arithmetic_at_width(op, dst as u8, src as u8),
+            Word => self.arithmetic_at_width(op, dst as u16, src as u16),
+            Long => self.arithmetic_at_width(op, dst, src),
+        }
+    }
+
+    fn arithmetic_at_width<W>(&mut self, op: Arithmetic, dst: W, src: W) -> u32
+    where
+        W: CpuWord<Bits = W, Flag = bool> + Copy + From<u8> + Into<u32>,
+    {
         use Arithmetic::*;
         let extend = matches!(op, AddX | SubX);
-        let extra = u32::from(extend && self.sr & X != 0);
+        let x = extend && self.sr & X != 0;
         let (result, carry, overflow) = if matches!(op, Add | AddX) {
-            let sum = u64::from(dst) + u64::from(src) + u64::from(extra);
-            let result = sum as u32;
-            (
-                result,
-                sum > u64::from(size.mask()),
-                (src ^ result) & (dst ^ result),
-            )
+            let sum = dst.add_flags(src, x, W::from(0));
+            (sum.value, sum.carry, sum.overflow)
         } else {
-            let result = dst.wrapping_sub(src).wrapping_sub(extra);
-            (
-                result,
-                dst < src || (dst == src && extra != 0),
-                (src ^ dst) & (result ^ dst),
-            )
+            // X in and C out both mean borrow, not no-borrow.
+            let diff = dst.sub_flags(src, x, W::from(0));
+            (diff.value, diff.borrow, diff.overflow)
         };
-        let result = result & size.mask();
-        self.flag(N, result & size.sign() != 0);
-        self.flag(Z, result == 0 && (!extend || self.sr & Z != 0));
-        self.flag(V, overflow & size.sign() != 0);
-        self.flag(C, carry);
-        if op != Compare {
-            self.flag(X, carry);
-        }
-        result
+        self.flag(N, result.high_bit());
+        self.flag(Z, result.is_zero() && (!extend || self.sr & Z != 0));
+        self.flag(V, overflow);
+        self.flag(if op == Compare { C } else { X | C }, carry);
+        result.into()
     }
 
     pub(super) fn decimal(&mut self, add: bool, dst: u32, src: u32) -> u32 {
-        let extra = u32::from(self.sr & X != 0);
+        let x = self.sr & X != 0;
+        // GX derives V from a sign transition during decimal adjustment.
         let (result, carry, overflow) = if add {
-            let correction = if (src & 15) + (dst & 15) + extra > 9 {
-                6
-            } else {
-                0
-            };
-            let raw = src + dst + extra;
-            let sum = raw + correction;
+            // Decimal carry starts at ten, before a binary nibble carry.
+            let raw = dst + src + u32::from(x);
+            let adjust = (dst & 15) + (src & 15) + u32::from(x) > 9;
+            let sum = raw + if adjust { 6 } else { 0 };
             let carry = sum > 0x9f;
-            let result = if carry { sum - 0xa0 } else { sum };
-            (result, carry, !raw & result)
+            let result = if carry { sum - 0xa0 } else { sum } as u8;
+            (result, carry, !(raw as u8) & result)
         } else {
-            let correction = if (dst & 15) < (src & 15) + extra {
-                6
-            } else {
-                0
-            };
-            let raw = dst.wrapping_sub(src + extra);
+            let diff = (dst as u8).sub_flags(src as u8, x, 0x0f);
+            let raw = diff.value;
+            let correction = if diff.low_borrow { 6 } else { 0 };
+            // For invalid digits the correction alone can set C, but only
+            // a binary byte borrow adjusts the tens digit.
             let result = raw
-                .wrapping_add(if raw > 255 { 0xa0 } else { 0 })
+                .wrapping_add(if diff.borrow { 0xa0 } else { 0 })
                 .wrapping_sub(correction);
-            (result, raw > 255 || raw < correction, raw & !result)
+            (result, diff.borrow || raw < correction, raw & !result)
         };
-        let result = result & 0xff;
         self.flag(X | C, carry);
-        self.flag(N, result & 0x80 != 0);
-        self.flag(V, overflow & 0x80 != 0);
+        self.flag(N, result.high_bit());
+        self.flag(V, overflow.high_bit());
         if result != 0 {
             self.sr &= !Z;
         }
-        result
+        result.into()
     }
 
     pub(super) fn multiply(&mut self, reg: usize, src: u32, signed: bool) {
@@ -179,28 +176,38 @@ impl M68k {
         left: bool,
         count: u32,
     ) -> Exec {
-        let mut value = self.load(bus, ea, size)?;
-        let mut carry = kind == 2 && self.sr & X != 0;
-        let mut overflow = false;
-        // The serial path also handles counts >= width, including ROX's extra bit.
-        for _ in 0..count {
-            let sign = value & size.sign() != 0;
-            let out = if left { sign } else { value & 1 != 0 };
-            let incoming = match kind {
-                0 => !left && sign,
-                1 => false,
-                2 => carry,
-                _ => out,
-            };
-            if left {
-                value = ((value << 1) & size.mask()) | u32::from(incoming);
-                overflow |= kind == 0 && sign != (value & size.sign() != 0);
+        let src = self.load(bus, ea, size)?;
+        let width = 8 * size as u32;
+        let x = self.sr & X != 0;
+        // Register counts are 0..=63. Widen before shifting so the count
+        // never wraps at the operand width and the outgoing bit survives.
+        let (result, carry, overflow) = if count == 0 {
+            (src, kind == 2 && x, false)
+        } else if kind == 2 {
+            // ROX rotates a 9-, 17- or 33-bit ring including X.
+            let bits = u64::from(src) | (u64::from(x) << width);
+            let ring = width + 1;
+            let rotated = rotate(bits, ring, left, count % ring);
+            (rotated as u32, rotated >> width & 1 != 0, false)
+        } else if kind == 3 {
+            let rotated = rotate(src.into(), width, left, count & (width - 1)) as u32;
+            let carry_bit = if left { 1 } else { size.sign() };
+            (rotated, rotated & carry_bit != 0, false)
+        } else if left {
+            let shifted = u64::from(src) << count;
+            // ASL sets V if the sign changed at *any* intermediate step.
+            let changes = (src ^ (src << 1)) & size.mask();
+            let overflow = kind == 0 && u64::from(changes) >> width.saturating_sub(count) != 0;
+            (shifted as u32, shifted >> width & 1 != 0, overflow)
+        } else {
+            let bits = if kind == 0 {
+                i64::from(size.extend(src) as i32)
             } else {
-                value = (value >> 1) | if incoming { size.sign() } else { 0 };
-            }
-            carry = out;
-        }
-        self.logic(size, value);
+                i64::from(src)
+            };
+            ((bits >> count) as u32, bits >> (count - 1) & 1 != 0, false)
+        };
+        let value = self.logic(size, result);
         self.flag(C, carry);
         self.flag(V, overflow);
         if kind != 3 && count != 0 {
@@ -208,6 +215,12 @@ impl M68k {
         }
         self.store(bus, ea, size, value)
     }
+}
+
+// Only the low `width` bits are significant; shift_value masks on writeback.
+fn rotate(bits: u64, width: u32, left: bool, turns: u32) -> u64 {
+    let shift = if left { turns } else { width - turns };
+    (bits << shift) | (bits >> (width - shift))
 }
 
 // Timing of the restoring divide loop (GX UseDivuCycles/UseDivsCycles).
