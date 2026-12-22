@@ -12,7 +12,7 @@ retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "5f0e
 retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "5f0edbb64e400f819bf04ff0456f3364cce81fd8" }
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 license-file = "LICENSE-Genesis-Plus-GX.txt"
 edition = "2024"
 publish = false

@@ -1,6 +1,6 @@
 # retroflux-genesis
 
-[Download v0.2.0](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.0) · Technical preview (non-commercial use only)
+[Download v0.2.1](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.1) · Technical preview (non-commercial use only)
 
 A Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for NTSC-U
 Master System, Game Gear and Genesis (Mega Drive) cartridges. No BIOS is
