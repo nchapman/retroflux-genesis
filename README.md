@@ -22,6 +22,13 @@ startup choice. Soft reset keeps the selection. Snapshots require the same
 cartridge and effective pad types in the same ports. Reselect them before
 restoring; a rejected restore leaves the core playable.
 
+`retroflux_genesis_audio_filter` defaults to `disabled`. Select `low-pass`
+before loading a Genesis cartridge for Model 1 voicing at the Genesis Plus GX
+default strength (60%). This filters the final stereo mix without changing
+sample timing. Restore with the same setting: filtered snapshots include the
+last output pair, while disabled mode keeps the original snapshot format.
+Master System, Game Gear and the no-content fixture ignore this option.
+
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported; serial EEPROM is not. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).

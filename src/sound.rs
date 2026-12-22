@@ -60,6 +60,21 @@ const VOLUME: [i32; 16] = [
     4200, 3336, 2649, 2104, 1671, 1327, 1054, 837, 664, 528, 420, 333, 264, 210, 166, 0,
 ];
 
+// GX system.c applies this pole after resampling. libretro.c truncates the
+// default 60% history weight to Q16. The sum fits i32 even at -32768 since
+// the weights total exactly 65536; signed shift rounds down per sample.
+pub(crate) fn model_one_low_pass(history: &mut [i16; 2], audio: &mut [[i16; 2]]) {
+    const UNITY: i32 = 1 << 16;
+    const KEEP: i32 = UNITY * 60 / 100;
+    for pair in audio {
+        for (sample, previous) in pair.iter_mut().zip(history.iter_mut()) {
+            let mix = i32::from(*previous) * KEEP + i32::from(*sample) * (UNITY - KEEP);
+            *sample = (mix >> 16) as i16;
+            *previous = *sample;
+        }
+    }
+}
+
 pub(crate) struct Sound {
     gg: bool,
     pan: u8,
@@ -324,6 +339,19 @@ impl State for Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_one_rounds_down_and_keeps_the_channels_independent() {
+        let mut history = [i16::MIN, i16::MAX];
+        let mut samples = [history, [i16::MAX, i16::MIN]];
+        model_one_low_pass(&mut history, &mut samples);
+        assert_eq!(samples, [[i16::MIN, i16::MAX], [-6554, 6552]]);
+        assert_eq!(history, samples[1]);
+
+        let mut impulse = [[-1, 0], [0, 0], [0, 5]];
+        model_one_low_pass(&mut [0; 2], &mut impulse);
+        assert_eq!(impulse, [[-1, 0], [-1, 0], [-1, 2]]);
+    }
 
     #[test]
     fn tone_matches_gx_stereo_impulse_and_sample_cadence() {

@@ -47,6 +47,7 @@ const FRAME: u64 = 3420 * 262;
 const POWER_ON: u64 = ((262 - 192 + 159) * 3420 + 1004) / 7 * 7;
 const SYSTEM: &str = "retroflux_genesis_system";
 const PAD: &str = "retroflux_genesis_pad";
+const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
 
@@ -207,13 +208,20 @@ impl Emulator for Core {
             default: "auto",
             values: &["auto", "3-button", "6-button"],
         },
+        CoreOption {
+            key: AUDIO_FILTER,
+            description: "Genesis audio filter (Model 1)",
+            default: "disabled",
+            values: &["disabled", "low-pass"],
+        },
     ];
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD];
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD, AUDIO_FILTER];
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         Self::load_configured(content, &[])
     }
     fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
         let (mut system, mut pad) = ("auto", "auto");
+        let mut low_pass = false;
         for &(key, value) in options {
             if !Self::OPTIONS
                 .iter()
@@ -224,6 +232,7 @@ impl Emulator for Core {
             match key {
                 SYSTEM => system = value,
                 PAD => pad = value,
+                AUDIO_FILTER => low_pass = value == "low-pass",
                 _ => return Err("unknown Sega option".into()),
             }
         }
@@ -240,7 +249,11 @@ impl Emulator for Core {
                             "6-button" => true,
                             _ => return Err("unknown controller".into()),
                         };
-                        Hardware::Sixteen(Box::new(Genesis::new(rom, six)))
+                        let mut md = Genesis::new(rom, six);
+                        if low_pass {
+                            md.enable_low_pass();
+                        }
+                        Hardware::Sixteen(Box::new(md))
                     }
                 };
                 (hw, *blake3::hash(rom).as_bytes())
@@ -276,10 +289,10 @@ impl Emulator for Core {
     fn state_bytes(&self) -> usize {
         HEADER
             + DIGEST
-            + match self.hardware {
+            + match &self.hardware {
                 Hardware::Fixture(_) => return 1,
                 Hardware::Eight(_) => Sms::SIZE,
-                Hardware::Sixteen(_) => Genesis::SIZE,
+                Hardware::Sixteen(m) => m.state_bytes(),
             }
     }
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {

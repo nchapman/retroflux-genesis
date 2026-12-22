@@ -26,6 +26,7 @@ pub(crate) struct Genesis {
     deadline: u64,
     reset_clock: ResetClock,
     default_six: bool,
+    low_pass: Option<[i16; 2]>,
 }
 
 pub(crate) struct Bus {
@@ -91,7 +92,12 @@ impl Genesis {
             deadline: 0,
             reset_clock: ResetClock::NEW,
             default_six: six,
+            low_pass: None,
         }
+    }
+
+    pub fn enable_low_pass(&mut self) {
+        self.low_pass = Some([0; 2]);
     }
 
     pub fn pad_types(&self) -> [bool; 2] {
@@ -160,6 +166,9 @@ impl Genesis {
             b.sound.fm(at, sample);
         }
         b.sound.end_frame(self.deadline, audio);
+        if let Some(history) = &mut self.low_pass {
+            crate::sound::model_one_low_pass(history, audio);
+        }
     }
 
     fn run_until(&mut self, end: u64) {
@@ -224,6 +233,13 @@ impl Genesis {
         + 16
         + 2 * Pad::SIZE
         + ResetClock::SIZE;
+
+    // Only filtered snapshots carry the stereo tail. The envelope checks
+    // exact length before decoding, keeping unfiltered v2 states unchanged.
+    pub fn state_bytes(&self) -> usize {
+        Self::SIZE + self.low_pass.map_or(0, |_| <[i16; 2]>::SIZE)
+    }
+
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         let b = &self.bus;
         w.write(&self.main)?;
@@ -240,7 +256,11 @@ impl Genesis {
         w.write(&b.board.control)?;
         w.bytes(&b.io)?;
         w.write(&b.pads)?;
-        w.write(&self.reset_clock)
+        w.write(&self.reset_clock)?;
+        if let Some(history) = &self.low_pass {
+            w.write(history)?;
+        }
+        Ok(())
     }
     pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let main: M68k = r.read()?;
@@ -258,6 +278,7 @@ impl Genesis {
         let io = r.read()?;
         let pads = r.read()?;
         let reset_clock = r.read()?;
+        let low_pass = self.low_pass.map(|_| r.read()).transpose()?;
         if !deadline.is_multiple_of(FRAME)
             || deadline > u64::MAX / 2
             || video.time() != deadline
@@ -277,6 +298,7 @@ impl Genesis {
         self.sub = sub;
         self.deadline = deadline;
         self.reset_clock = reset_clock;
+        self.low_pass = low_pass;
         let b = &mut self.bus;
         b.video = video;
         b.sound = sound;
