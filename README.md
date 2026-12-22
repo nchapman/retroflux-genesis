@@ -1,97 +1,97 @@
-# retroflux-genesis
+# Retroflux Genesis
 
-[Download v0.2.1](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.2.1) · Technical preview (non-commercial use only)
+Play Sega Genesis (Mega Drive), Master System and Game Gear cartridges with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
 
-A Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for NTSC-U
-Master System, Game Gear and Genesis (Mega Drive) cartridges. No BIOS is
-needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and
-Sega CD are outside the [acceptance scope](ROADMAP.md).
+[Releases](https://github.com/nchapman/retroflux-genesis/releases) · Technical preview · Non-commercial use only
 
-[The 8-bit machines](src/sms.rs) and [Genesis](src/genesis.rs) share one
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
-adapter in `src/lib.rs`. [The libretro export](libretro/) uses the same
-machines. With no content, the core runs a moving bar and stereo tone for
-ROM-free checks.
+## Quick start
 
-Load a `.sms`, `.gg`, `.md`, `.gen` or `.bin` image. If the header is ambiguous,
-set `retroflux_genesis_system` to `sms`, `gg` or `genesis` before loading.
-`retroflux_genesis_pad` selects `auto` (cartridge header), `3-button` or
-`6-button` at startup. On Genesis, switch either port at runtime to MD Joypad
-3 Button (257) or 6 Button (513). RetroPad (1) returns that port to the
-startup choice. Soft reset keeps the selection. Snapshots require the same
-cartridge and effective pad types in the same ports. Reselect them before
-restoring; a rejected restore leaves the core playable.
+1. Download the core ZIP for your frontend’s platform and CPU. Verify it
+   against `SHA256SUMS` before extracting it.
+2. Load `retroflux_genesis_libretro` (`.dll`, `.dylib` or `.so`) in a matching
+   libretro frontend. In RetroArch, put the library in **Cores** and the
+   `.info` file in **Core Info**.
+3. Open your own NTSC-U cartridge image (`.md`, `.gen`, `.bin`, `.sms` or
+   `.gg`). **No BIOS is needed.** If the header is missing or ambiguous,
+   choose the system in [Settings](#settings) and reload.
 
-Genesis / Mega Drive play defaults to `retroflux_genesis_audio_filter=low-pass`
-in both native and libretro frontends. This gives the final stereo mix Model 1
-voicing at the Genesis Plus GX default strength (60%) without changing sample
-timing. Master System, Game Gear and the no-content fixture ignore the option.
+Without content, the core displays a moving bar and plays a stereo tone.
+Genesis FM is enabled. Master System FM, PAL, specialty boards and Sega CD
+are outside the [acceptance scope](ROADMAP.md).
 
-**For existing unfiltered save states**, select `disabled` before loading the
-cartridge. Restore with the same setting used to save: filtered states include
-the last stereo pair, while `disabled` retains the original state format.
-Frozen Genesis comparisons explicitly use `disabled` to match the reference.
+## Settings
+
+Set these core options before loading a cartridge:
+
+| Option | Values |
+| --- | --- |
+| `retroflux_genesis_system` | `auto` (default, reads the header), `sms`, `gg`, `genesis` |
+| `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
+| `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
+
+On Genesis, switch either port during play to MD Joypad 3 Button (257) or
+6 Button (513). RetroPad (1) returns that port to the startup choice.
+Soft reset keeps the selection.
+
+**v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
+Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis
+Plus GX default strength (60%) without changing sample timing. Master System,
+Game Gear and the no-content test ignore the filter.
+
+## Saves
+
+**To restore a v0.2.1 Genesis state on `main`, set the filter to `disabled`
+before loading the cartridge.** Filtered states include the last stereo pair;
+`disabled` retains the original format. Restore with the same filter, cartridge
+and effective pad types in the same ports. Reselect the pads if necessary;
+a rejected restore leaves the core playable.
 
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported; serial EEPROM is not. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
 
-Install mise and a C compiler/linker (on Linux also install `pkg-config`,
-`libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
+## Build and test
+
+For a ROM-free build, install mise, Python 3 and a C compiler/linker. On
+Debian or Ubuntu, also install `pkg-config`, `libasound2-dev` and `libudev-dev`.
+Review [mise.toml](mise.toml), then run from the repository root:
 
 ```sh
 mise trust
 mise install
-mise tasks
 mise run check
 mise run build:export
 ```
 
-Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
-builds the pinned release with Cargo and caches it across projects. No global
-install or sibling checkout is needed. For a trusted development build, set
-`RETROFLUX_LAB` to its executable path.
+`check` verifies formatting, runs Clippy, builds docs and code, and runs tests.
+`build:export` builds the locked workspace in release mode.
+Find the library in `target/release/` (macOS and Linux add a `lib` prefix).
+See [quality checks](docs/quality.md) for export tests, metadata generation,
+transaction diagnostics, coverage, audits and benchmarks.
 
-For native transaction diagnostics, enable `--features diagnostics` and pass
-`retroflux_trace::watch::Watch` or `native_retroflux_genesis::diagnostics::Trace::new(limit)?`
-to `NativeSession::step_observed`. Watch `system` at a physical byte offset in
-`system_ram()` (`display` byte zero for the no-content fixture). Traces retain
-the first `limit` events across observed steps; check `dropped()` before drawing
-conclusions. See [the synthetic guests](tests/diagnostics.rs) for examples.
+## Verification
 
-See [quality checks](docs/quality.md) for coverage, dependency audits,
-advisory lints and ROM-free benchmark comparisons.
-`mise run build:export` builds the locked workspace in release mode. Try the
-export with the Retroflux frontend on PATH (Linux: use `.so`):
+**Public:** `mise run doctor:public` checks suite plans and pins without
+private assets. Neither CI nor `check` proves gameplay parity.
 
-```sh
-retroflux run --core target/release/libretroflux_genesis_libretro.dylib --headless --frames 60
-```
+**Private:** [Frozen replay](suites/gameplay/README.md#verify) requires
+trusted cores, cartridges, recordings and locks. Copy `retroflux.local.example.toml`
+to `retroflux.local.toml` and review every path. After `build:export`, run
+`mise run doctor` to check readiness without loading cores. `mise run verify`
+rebuilds the candidate and runs the acceptance suites. On `main`, Genesis
+replay explicitly disables filtering to match the reference.
 
-Exercise the built library and generate its RetroArch metadata with the
-pinned Lab (Linux: use `.so`):
-
-```sh
-core=target/release/libretroflux_genesis_libretro.dylib
-mise run lab -- conformance --core "$core"
-mise run lab -- core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
-```
-
-These commands execute native
-code in-process and do not qualify a release or prove RetroArch support.
-
-See [PLAN.md](PLAN.md) for the architecture. `mise run doctor:public` checks
-public plans and pins without private files. Neither CI nor `check` proves parity.
-
-For acceptance, copy `retroflux.local.example.toml` to `retroflux.local.toml`
-and review every path before authorizing it. After `build:export`, run
-`mise run doctor` to check local readiness without loading cores.
-`mise run verify` rebuilds the candidate and runs all frozen acceptance suites.
-Keep binaries, firmware, content, saves, recordings and credentials private.
-Loading a core runs native code; use only trusted libraries.
-See [gameplay verification](suites/gameplay/README.md) for project commands.
+All 100 acceptance routes passed again at `f2bcbf4`: 25 Master System,
+25 Game Gear and 50 Genesis. None of the Genesis recordings exercised save
+RAM. See the [earlier report](VERIFICATION.md) for coverage limits. Keep
+private inputs, binaries, saves and credentials out of Git.
 
 ## CPU execution
+
+[Master System and Game Gear](src/sms.rs) and [Genesis](src/genesis.rs) share
+one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
+[adapter](src/lib.rs). The [libretro export](libretro/) runs the same machines.
+See [PLAN.md](PLAN.md) for the architecture.
 
 The [Z80](src/z80.rs) runs as the main CPU on Master System and Game Gear
 and the secondary CPU on Genesis. Both it and the [68000](src/m68k.rs)
@@ -103,12 +103,14 @@ specializes it at build time. CB, DDCB and FDCB share a smaller map;
 indexed results may update both memory and a register. The ED map includes
 block repeats, aliases and undefined two-fetch operations.
 
-Run `mise run test:cpu` for release library tests, or `mise run verify` for
-frozen replay. The [Z80 pilot comparison](docs/z80-toolkit.md) records
+Run `mise run test:cpu` for release library tests.
+The [Z80 pilot comparison](docs/z80-toolkit.md) records
 the earlier two-interpreter experiment, not the current build.
 
 ## License
 
-The [upstream terms](LICENSE-Genesis-Plus-GX.txt) restrict commercial use
-and redistribution. See [port provenance](NOTICE-Genesis-Plus-GX.md) for
-file-specific notices. `NOTICE-Retroflux` covers the starter material separately.
+The [upstream terms](LICENSE-Genesis-Plus-GX.txt) prohibit sale and commercial
+use. Redistribution of modified versions requires complete source, including
+components, subject to the system exception. Retain the notices. See
+[port provenance](NOTICE-Genesis-Plus-GX.md) for file-specific terms and
+[NOTICE-Retroflux](NOTICE-Retroflux) for the starter material.

@@ -26,6 +26,35 @@ window and at the first event that must stop it.
   unpublished packages, including this workspace and the pinned SDK. Review
   those manually and resolve distribution rights separately.
 
+## Test the export without a ROM
+
+After `mise run build:export`, try the library with the Retroflux frontend on
+PATH, then use Lab to check conformance and generate RetroArch metadata.
+Use `.so` instead of `.dylib` on Linux. Load only trusted cores: these
+commands execute native code in-process. They do not qualify a release or
+prove RetroArch support.
+
+```sh
+core=target/release/libretroflux_genesis_libretro.dylib
+retroflux run --core "$core" --headless --frames 60
+mise run lab -- conformance --core "$core"
+mise run lab -- core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
+```
+
+The first Lab run builds the pinned revision with Cargo and caches it across
+projects. No global install or sibling checkout is needed. For a trusted
+development build, set `RETROFLUX_LAB` to its executable path.
+
+## Native diagnostics
+
+Enable `--features diagnostics` and pass a mutable reference to a
+`retroflux_trace::watch::Watch` or a trace created with
+`native_retroflux_genesis::diagnostics::Trace::new(limit)?` to
+`NativeSession::step_observed`. Watch `system` at a physical byte offset in
+`system_ram()` (`display` byte zero for the no-content fixture). Traces retain
+the first `limit` events across observed steps; check `dropped()` before drawing
+conclusions. See [the synthetic guests](../tests/diagnostics.rs) for examples.
+
 ## Comparing throughput
 
 From the root of a trusted Git checkout with a committed lockfile:
@@ -40,7 +69,8 @@ The [driver](../tools/bench_compare.py) builds the same current
 [probe](../examples/bench.rs) against the selected commit and worktree
 in separate release directories. It alternates order and reports the median
 paired change (negative is faster). Each process warms up for 30 steps and
-times 600 more with counting sinks for each of the bar, SMS, GG and Genesis.
+times 600 more with counting sinks for each probe: the bar, SMS, GG, Genesis,
+Z80 prefixes and 68000 effective addresses.
 A fresh, untimed pass digests AV configuration, frames, audio, final machine
 state and persistent memory. The synthetic Genesis and 68000 probes explicitly
 use `retroflux_genesis_audio_filter=disabled` to preserve their original digests.
@@ -96,7 +126,7 @@ mise run lab -- profile explain --input "$map" --case genesis/sonic-md --first 1
 Contrast matches windows by mean work, not scene. Explain both intervals
 it suggests, then sample each with its own `--case` (omit the suite prefix).
 Exposure is the time of whole routes exhibiting a signal, **not** expected
-savings. See the [profiling guide](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/docs/profiling.md)
+savings. See the [profiling guide](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/profiling.md)
 for confidence intervals, missing data and limits on combined inputs.
 
 ### Counter semantics

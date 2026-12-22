@@ -1,12 +1,12 @@
 # Historical Z80 toolkit comparison
 
 These instructions, feature names and measurements describe the pilot
-before the single-interpreter migration. Use the parent of the migration
-commit to reproduce them.
+before the single-interpreter migration. Use `fe4680d`, the parent of
+`7f302e6`, to reproduce them.
 
-The opt-in [Z80](../src/z80.rs) uses 32 base, nine ED and four CB
-families. DD and FD select an index register, not a separate instruction
-table. The [common fetch path](../src/z80.rs) also handles repeated prefixes,
+The [opt-in Z80](https://github.com/nchapman/retroflux-genesis/blob/fe4680d4edb2bbb0ae7160450ce3821c06f5d624/src/z80.rs)
+uses 32 base, nine ED and four CB families. DD and FD select an index register,
+not a separate instruction table. The common fetch path also handles repeated prefixes,
 refresh, HALT and interrupt boundaries. DDCB and FDCB fetch the displacement
 and final byte without an extra refresh. An indexed BIT reads only; other
 indexed CB instructions can write memory and a plain register.
@@ -41,7 +41,7 @@ The other 44 eight-bit routes had no observed save change. None of the 50
 Genesis recordings had save RAM; only synthetic lifecycle tests exercise
 Genesis SRAM. The Lab no-content conformance probe tests the export, not Z80
 execution. See [replay instructions](../suites/gameplay/README.md#verify) and
-[build selection](../README.md#cpu-execution).
+[current CPU execution](../README.md#cpu-execution).
 
 Local SHA-256 digests:
 

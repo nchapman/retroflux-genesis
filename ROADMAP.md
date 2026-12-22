@@ -5,8 +5,8 @@
 **Port Genesis Plus GX into Rust. This is not a clean-room project.** Read the
 [pinned upstream source](suites/gameplay/README.md) for device behavior,
 timing and quirks. Follow [the port policy](AGENTS.md) for provenance and
-licensing. Build the candidate now; use existing frozen inputs to find the
-first divergence and probe specific uncertainties. No game-specific output
+licensing. Use existing frozen inputs to find the first divergence and probe
+specific uncertainties. No game-specific output
 patches or recorded-state shortcuts.
 
 ## Scope
@@ -47,8 +47,8 @@ per system, not once per route or controller. Missing coverage is blocked.
   save writes, cold persistence, state-only ownership, full-context restore
   and no-save boards separately. Skips are not passes.
 
-Keep the synthetic regression intent when replacing the starter, benchmarks
-and metadata. Run `mise run check`, public and private doctor, `mise run verify`
+Keep the no-content and synthetic cartridge regressions alongside gameplay
+coverage. Run `mise run check`, public and private doctor, `mise run verify`
 and the [lifecycle checks](suites/gameplay/README.md#verify). Report revisions,
 build and lock digests and matched/differing/blocked counts per system. For
 each failure include the last match, first differing frame, channel, values

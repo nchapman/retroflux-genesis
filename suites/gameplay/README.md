@@ -7,8 +7,6 @@ not parity with this emulator.
 
 - `presets/`: source plans for new trials, never generation over approved files.
 - `acceptance/`: portable plans and SHA-256 pin manifests for release gates.
-- `compatibility/`: broader frozen comparisons, including known differences.
-- `diagnostics/`: live observations with explicit blockers, not parity claims.
 
 ## Pinned reference and pilots
 
@@ -43,11 +41,12 @@ a diverging preview or replay.
 
 ## Frozen coverage
 
-All 100 reviewed routes matched the pinned reference on video, audio and
-AV metadata: 25 SMS (46,470 frames), 25 GG (65,940) and 50 Genesis (102,310).
-See [Verify](#verify) to replay them offline. Each plan records the observed
-event and frame per case. These runs do not prove candidate parity, extra
-pad inputs or persistence. Keep these checks separate:
+The pinned reference matched its own video, audio and AV metadata on all
+100 reviewed routes: 25 SMS (46,470 frames), 25 GG (65,940) and 50 Genesis
+(102,310). Each plan records the observed event and frame per case. See
+[Verify](#verify) for offline replay and [candidate results at `2b82916`](../../VERIFICATION.md)
+for the separate parity, controller and persistence checks. A reference
+self-match alone proves none of these. When adding routes:
 
 1. Confirm the exact revision before accepting a title. Check the Alex Kidd
    reissue and the international English Game Gear Sonic in particular.
@@ -77,16 +76,14 @@ mise run lab -- --local retroflux.local.toml suite inspect --trial "$TRIAL"
 Watch the replay and record the observed event and frame. Retry menu-only
 runs in a fresh trial. Freeze only after review, then replay offline on the
 reference. Freezing does not promote a trial; follow the
-[project workflow](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/docs/projects.md#prepare-a-new-trial)
+[project workflow](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/projects.md#prepare-a-new-trial)
 to install and pin the reviewed inputs.
 
 ## Verify
 
-Implementation agents use frozen inputs, **not generation**. The release
-target is 100 games (25 SMS, 25 Game Gear, 50 Genesis). Expected suite IDs: `sms`, `gg`, `genesis`.
-Check `mise run lab -- suite list` and `mise run doctor:public`. An empty
-project or missing manifest means the handoff is incomplete. Do not turn
-a pilot into a passing release gate by itself.
+Use frozen inputs, **not generation**. Run `mise run lab -- suite list` and
+`mise run doctor:public` to check the three configured suites (`sms`, `gg`,
+`genesis`) before collecting private inputs. A pilot alone is not a release gate.
 
 For each suite, obtain the matching private bundle from the recording owner:
 
@@ -122,9 +119,14 @@ mise run lab -- --local retroflux.local.toml suite transitions --group acceptanc
 Run transitions **after** complete gameplay parity. Check per-probe
 counts, not only exit status: reset and full-context replay must cover
 every route. The project sets host-owned saves and checks `system`
-on restore and during replay. For suites with measured save coverage and
-a configured save minimum, run `mise run lab -- --local retroflux.local.toml suite saves --suite NAME`
-and require the write, state ownership and cold restart to be exercised.
+on restore and during replay. The `sms` and `gg` suites each require at
+least three save-writing routes. Check writes, state ownership and cold restart:
+
+```sh
+mise run lab -- --local retroflux.local.toml suite saves --suite sms
+mise run lab -- --local retroflux.local.toml suite saves --suite gg
+```
+
 If frozen gameplay never writes a save, use a separate authorized persistence
 fixture and report that gap; do not relabel skipped probes as successes.
 
