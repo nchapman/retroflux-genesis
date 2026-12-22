@@ -115,8 +115,8 @@ impl Blip {
         self.offset %= UNIT;
         out.clear();
         out.reserve(count);
-        // Libretro defaults to stereo with system.c's optional
-        // low-pass disabled. Blip's own high-pass is always active.
+        // Blip's high-pass is always active, independent of the optional
+        // Model 1 low-pass applied to the final mix.
         for delta in &self.buffer[..count] {
             let sample = self.sum.map(floor_pcm::<15>);
             for side in 0..2 {

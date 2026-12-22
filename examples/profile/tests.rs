@@ -35,16 +35,20 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Result<Self, CoreError> {
-        let dir = tempfile::tempdir()?;
-        let cart = dir.path().join("pad.sms");
-        let movie = dir.path().join("pad.rfr");
         let mut rom = vec![0; 8192];
         rom[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
         rom[0x1fff] = 0x4a;
         // Repeatedly poll the controller into work RAM.
         rom[..7].copy_from_slice(&[0xdb, 0xdc, 0x32, 0, 0xc0, 0x18, 0xf9]);
-        std::fs::write(&cart, &rom)?;
-        let hash = content_id(Some(&rom[..]))?;
+        Self::cartridge("sms", &rom)
+    }
+
+    fn cartridge(mode: &str, rom: &[u8]) -> Result<Self, CoreError> {
+        let dir = tempfile::tempdir()?;
+        let cart = dir.path().join(format!("pad.{mode}"));
+        let movie = dir.path().join("pad.rfr");
+        std::fs::write(&cart, rom)?;
+        let hash = content_id(Some(rom))?;
         let mut frames = [Frame::default(); 3];
         frames[2].0[0] = 1;
         let mut recording = Recording::create(&movie, hash).unwrap();
@@ -56,7 +60,7 @@ impl Fixture {
         let workload = json!({
             "project": env!("CARGO_PKG_NAME"), "schema": "retroflux.workload.v1",
             "cases": [{
-                "suite":"sms", "mode":"sms", "group":"acceptance", "id":"pad",
+                "suite":mode, "mode":mode, "group":"acceptance", "id":"pad",
                 "content":cart, "content_id":blake3::Hash::from(hash).to_string(), "zip_member":null,
                 "recording":movie, "recording_checksum":blake3::Hash::from(verified.checksum).to_string(),
                 "frames": frames.len(), "encoding": verified.encoding(),
@@ -64,8 +68,8 @@ impl Fixture {
             }],
         });
         let digest = bench::run::<Core>(
-            "sms/pad",
-            Content::Bytes(&rom),
+            &format!("{mode}/pad"),
+            Content::Bytes(rom),
             bench::Inputs::Replay(&frames),
         )?
         .digest;
@@ -89,6 +93,41 @@ impl Fixture {
             .map(serde_json::from_str)
             .collect::<Result<_, _>>()?)
     }
+}
+
+#[test]
+fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
+    let mut rom = vec![0; 0x202];
+    rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0, 0, 0, 2, 0]);
+    rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+    rom[0x200..].copy_from_slice(&[0x60, 0xfe]);
+    let mut fixture = Fixture::cartridge("genesis", &rom)?;
+    let cases = fixture.workload["cases"].as_array_mut().unwrap();
+    let mut frozen = cases[0].clone();
+    frozen["id"] = json!("frozen");
+    let disabled = "retroflux_genesis_audio_filter=disabled";
+    frozen["candidate_options"] = json!([disabled]);
+    cases.push(frozen);
+    let rows = fixture.rows("--mode time --first 2")?;
+    let mut frames = [Frame::default(); 3];
+    frames[2].0[0] = 1;
+    let expected = bench::run::<workload::Unfiltered>(
+        "genesis/frozen",
+        Content::Bytes(&rom),
+        bench::Inputs::Replay(&frames),
+    )?;
+    assert_ne!(expected.digest, fixture.digest);
+    assert_eq!(rows[0]["digest"], fixture.digest);
+    assert_eq!(rows[1]["digest"], expected.digest);
+    for invalid in [
+        json!([disabled, disabled]),
+        json!([disabled, "option=value"]),
+        json!(["retroflux_genesis_audio_filter=low-pass"]),
+    ] {
+        fixture.workload["cases"][1]["candidate_options"] = invalid;
+        assert!(fixture.rows("--mode time").is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -130,6 +169,10 @@ fn rejects_wrong_routes_windows_and_unverified_files() -> Result<(), CoreError> 
         ("mode", json!("gg")),
         ("group", json!("other")),
         ("candidate_options", json!(["option=value"])),
+        (
+            "candidate_options",
+            json!(["retroflux_genesis_audio_filter=disabled"]),
+        ),
         ("content_id", json!("a".repeat(64))),
         ("recording_checksum", json!("b".repeat(64))),
     ] {

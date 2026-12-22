@@ -1,9 +1,12 @@
 //! Native SDK throughput with synthetic cartridges or Lab's private workload.
+#[path = "profile/workload.rs"]
+mod workload;
+
 use native_retroflux_genesis::Core;
 use retroflux_sdk::{Content, CoreError};
 use retroflux_test_host::{
     bench::{self, Inputs},
-    workload::{self, Limits},
+    workload::Limits,
 };
 
 fn eight_bit_rom(region: u8, program: &[u8]) -> Vec<u8> {
@@ -86,14 +89,21 @@ fn replay() -> Result<(), CoreError> {
         max_content: 4 << 20,
         max_frames: 500_000,
     };
-    let routes = workload::read(std::io::stdin().lock(), env!("CARGO_PKG_NAME"), limits)?;
+    let routes = workload::read(std::io::stdin().lock(), limits)?;
     for route in routes {
         if !matches!(route.mode.as_str(), "sms" | "gg" | "genesis") {
             return Err("unexpected workload mode".into());
         }
         let (image, frames) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
         let name = format!("{}/{}", route.suite, route.id);
-        bench::run::<Core>(&name, Content::Bytes(&image), Inputs::Replay(&frames))?.print()?;
+        let content = Content::Bytes(&image);
+        let inputs = Inputs::Replay(&frames);
+        if route.candidate_options.is_empty() {
+            bench::run::<Core>(&name, content, inputs)?
+        } else {
+            bench::run::<workload::Unfiltered>(&name, content, inputs)?
+        }
+        .print()?;
     }
     Ok(())
 }
@@ -158,7 +168,14 @@ fn main() -> Result<(), CoreError> {
         ("z80-prefix", z80_prefix()),
         ("m68k-ea", m68k_ea()),
     ] {
-        bench::run::<Core>(name, Content::Bytes(&rom), inputs)?.print()?;
+        let content = Content::Bytes(&rom);
+        // Preserve the original Genesis snapshot and audio digests.
+        if matches!(name, "genesis" | "m68k-ea") {
+            bench::run::<workload::Unfiltered>(name, content, inputs)?
+        } else {
+            bench::run::<Core>(name, content, inputs)?
+        }
+        .print()?;
     }
     Ok(())
 }

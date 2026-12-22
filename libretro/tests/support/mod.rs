@@ -6,7 +6,12 @@
 
 use retroflux_libretro_export::sys;
 use retroflux_sdk::{AvInfo, Content, StereoSample};
-use std::{cell::RefCell, ffi::c_void, mem::MaybeUninit, ptr, slice};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::{CStr, c_void},
+    mem::MaybeUninit,
+    ptr, slice,
+};
 
 // SAFETY: these declarations match the pinned export_core! signatures.
 unsafe extern "C" {
@@ -38,10 +43,26 @@ struct Output {
 }
 
 thread_local! {
+    static FILTER: Cell<Option<&'static CStr>> = const { Cell::new(None) };
     static OUTPUT: RefCell<Output> = RefCell::default();
 }
 
+pub fn filter(value: Option<&'static CStr>) {
+    FILTER.set(value);
+}
+
 unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
+    if command == sys::RETRO_ENVIRONMENT_GET_VARIABLE
+        && let Some(value) = FILTER.get()
+    {
+        // SAFETY: the export supplies a writable variable with a live C string key.
+        let query = unsafe { &mut *data.cast::<sys::retro_variable>() };
+        // SAFETY: the key is NUL-terminated and remains live for this callback.
+        if unsafe { CStr::from_ptr(query.key) } == c"retroflux_genesis_audio_filter" {
+            query.value = value.as_ptr();
+            return true;
+        }
+    }
     if command == sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT {
         // SAFETY: SET_PIXEL_FORMAT supplies one live retro_pixel_format.
         return unsafe { *data.cast::<sys::retro_pixel_format>() }

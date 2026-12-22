@@ -17,9 +17,10 @@ fn tone() -> Vec<u8> {
 }
 
 #[test]
-fn default_keeps_the_unfiltered_v2_snapshot() {
+fn disabled_keeps_the_unfiltered_v2_snapshot() {
     let rom = tone();
-    let mut original = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let mut original =
+        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
     original.run_frames(1).unwrap();
     let checkpoint = original.capture_state().unwrap();
     assert_eq!(
@@ -38,23 +39,27 @@ fn default_keeps_the_unfiltered_v2_snapshot() {
 #[test]
 fn low_pass_is_startup_only() {
     let option = Core::OPTIONS.iter().find(|o| o.key == FILTER).unwrap();
-    assert_eq!(option.default, "disabled");
-    assert_eq!(option.values, ["disabled", "low-pass"]);
+    assert_eq!(option.default, "low-pass");
+    assert_eq!(option.values, ["low-pass", "disabled"]);
     assert!(Core::STARTUP_ONLY_OPTIONS.contains(&FILTER));
     let rom = tone();
     assert!(Core::load_configured(Content::Bytes(&rom), &[(FILTER, "EQ")]).is_err());
+    let direct = Core::load(Content::Bytes(&rom)).unwrap();
+    let explicit = Core::load_configured(Content::Bytes(&rom), &[(FILTER, "low-pass")]).unwrap();
+    assert_eq!(direct.state_bytes(), explicit.state_bytes());
     let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
-    assert!(host.session().set_option(FILTER, "low-pass").is_err());
+    assert!(host.session().set_option(FILTER, "disabled").is_err());
 }
 
 #[test]
 fn stereo_history_continues_across_frames_and_restore() {
     let rom = tone();
-    let mut raw = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let mut raw =
+        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
     let filtered = || {
         TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "low-pass")]).unwrap()
     };
-    let mut wet = filtered();
+    let mut wet = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
     raw.run_frames(2).unwrap();
     wet.run_frames(1).unwrap();
     let start = wet.audio.samples().len();
@@ -97,9 +102,9 @@ fn other_hardware_ignores_the_filter() {
         } else {
             Content::None
         };
-        let mut raw = TestHost::<Core>::load(content).unwrap();
-        let mut wet =
-            TestHost::<Core>::load_with_options(content, &[(FILTER, "low-pass")]).unwrap();
+        let mut raw =
+            TestHost::<Core>::load_with_options(content, &[(FILTER, "disabled")]).unwrap();
+        let mut wet = TestHost::<Core>::load(content).unwrap();
         raw.run_frames(1).unwrap();
         wet.run_frames(1).unwrap();
         assert!(raw.audio.samples().iter().any(|s| s.left != 0));

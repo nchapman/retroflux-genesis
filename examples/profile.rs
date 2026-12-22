@@ -7,13 +7,16 @@ use std::io::{self, BufRead, Read, Write};
 use std::ops::Range;
 use std::time::Instant;
 
+#[path = "profile/workload.rs"]
+mod workload;
+
 use native_retroflux_genesis::Core;
 use retroflux_core::{Host, Session};
 use retroflux_sdk::{Content, CoreError, NativeSession, Step};
 use retroflux_test_host::{
     AudioCount, LatestAv, VideoCount, bench,
     conformance::Frame,
-    workload::{self, Limits, Route},
+    workload::{Limits, Route},
 };
 use serde_json::json;
 
@@ -97,7 +100,6 @@ impl Options {
     }
 
     fn routes(&self, input: &mut impl BufRead) -> Result<Vec<Route>, CoreError> {
-        let project = env!("CARGO_PKG_NAME");
         let routes = if matches!(self.mode, Mode::Sample(_)) {
             // Leave stdin open for the sampler's start signal.
             let mut line = Vec::new();
@@ -107,13 +109,13 @@ impl Options {
             if line.pop() != Some(b'\n') {
                 return Err("sampling needs one bounded newline-terminated workload".into());
             }
-            let routes = workload::read(&line[..], project, LIMITS)?;
+            let routes = workload::read(&line[..], LIMITS)?;
             if routes.len() != 1 {
                 return Err("sampling needs a single case".into());
             }
             routes
         } else {
-            workload::read(input, project, LIMITS)?
+            workload::read(input, LIMITS)?
         };
         for route in &routes {
             if route.group != "acceptance"
@@ -136,9 +138,13 @@ struct Replay {
 }
 
 impl Replay {
-    fn preroll(content: Content<'_>, prefix: &[Frame]) -> Result<Self, CoreError> {
+    fn preroll(
+        content: Content<'_>,
+        prefix: &[Frame],
+        choices: &[(&str, &str)],
+    ) -> Result<Self, CoreError> {
         let mut replay = Self {
-            core: NativeSession::load(content)?,
+            core: NativeSession::load_with_options(content, choices)?,
             video: VideoCount::default(),
             audio: AudioCount::default(),
             av: LatestAv::default(),
@@ -211,7 +217,12 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
         let range = options.range(script.len())?;
         let prefix = &script[..range.start];
         let window = &script[range];
-        let mut replay = Replay::preroll(content, prefix)?;
+        let choices = if route.candidate_options.is_empty() {
+            &[][..]
+        } else {
+            workload::DISABLED
+        };
+        let mut replay = Replay::preroll(content, prefix, choices)?;
         let name = format!("{}/{}", route.suite, route.id);
         let mut row = json!({
             "name": name, "first": options.first,
@@ -229,7 +240,7 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
                 for pass in 0..repeat {
                     if pass != 0 {
                         drop(replay);
-                        replay = Replay::preroll(content, prefix)?;
+                        replay = Replay::preroll(content, prefix, choices)?;
                     }
                     profile_window(&mut replay, window)?;
                 }
@@ -248,7 +259,12 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
             Mode::Counters => row["counters"] = replay.counters(window)?,
         }
         drop(replay);
-        row["digest"] = bench::replay_digest::<Core>(&name, content, &script)?.into();
+        row["digest"] = if choices.is_empty() {
+            bench::replay_digest::<Core>(&name, content, &script)?
+        } else {
+            bench::replay_digest::<workload::Unfiltered>(&name, content, &script)?
+        }
+        .into();
         serde_json::to_writer(&mut output, &row)?;
         writeln!(output)?;
     }

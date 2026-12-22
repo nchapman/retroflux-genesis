@@ -22,12 +22,15 @@ startup choice. Soft reset keeps the selection. Snapshots require the same
 cartridge and effective pad types in the same ports. Reselect them before
 restoring; a rejected restore leaves the core playable.
 
-`retroflux_genesis_audio_filter` defaults to `disabled`. Select `low-pass`
-before loading a Genesis cartridge for Model 1 voicing at the Genesis Plus GX
-default strength (60%). This filters the final stereo mix without changing
-sample timing. Restore with the same setting: filtered snapshots include the
-last output pair, while disabled mode keeps the original snapshot format.
-Master System, Game Gear and the no-content fixture ignore this option.
+Genesis / Mega Drive play defaults to `retroflux_genesis_audio_filter=low-pass`
+in both native and libretro frontends. This gives the final stereo mix Model 1
+voicing at the Genesis Plus GX default strength (60%) without changing sample
+timing. Master System, Game Gear and the no-content fixture ignore the option.
+
+**For existing unfiltered save states**, select `disabled` before loading the
+cartridge. Restore with the same setting used to save: filtered states include
+the last stereo pair, while `disabled` retains the original state format.
+Frozen Genesis comparisons explicitly use `disabled` to match the reference.
 
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported; serial EEPROM is not. See the

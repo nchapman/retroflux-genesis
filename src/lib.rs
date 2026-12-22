@@ -211,8 +211,8 @@ impl Emulator for Core {
         CoreOption {
             key: AUDIO_FILTER,
             description: "Genesis audio filter (Model 1)",
-            default: "disabled",
-            values: &["disabled", "low-pass"],
+            default: "low-pass",
+            values: &["low-pass", "disabled"],
         },
     ];
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD, AUDIO_FILTER];
@@ -221,7 +221,7 @@ impl Emulator for Core {
     }
     fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
         let (mut system, mut pad) = ("auto", "auto");
-        let mut low_pass = false;
+        let mut low_pass = true;
         for &(key, value) in options {
             if !Self::OPTIONS
                 .iter()
