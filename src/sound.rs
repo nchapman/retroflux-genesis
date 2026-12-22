@@ -61,15 +61,12 @@ const VOLUME: [i32; 16] = [
 ];
 
 // GX system.c applies this pole after resampling. libretro.c truncates the
-// default 60% history weight to Q16. The sum fits i32 even at -32768 since
-// the weights total exactly 65536; signed shift rounds down per sample.
+// default 60% history weight to Q16 before filtering.
 pub(crate) fn model_one_low_pass(history: &mut [i16; 2], audio: &mut [[i16; 2]]) {
-    const UNITY: i32 = 1 << 16;
-    const KEEP: i32 = UNITY * 60 / 100;
+    const KEEP: u16 = ((1_u32 << 16) * 60 / 100) as u16;
     for pair in audio {
         for (sample, previous) in pair.iter_mut().zip(history.iter_mut()) {
-            let mix = i32::from(*previous) * KEEP + i32::from(*sample) * (UNITY - KEEP);
-            *sample = (mix >> 16) as i16;
+            *sample = retroflux_dsp::low_pass_q16(*previous, *sample, KEEP);
             *previous = *sample;
         }
     }
