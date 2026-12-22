@@ -397,12 +397,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-dsp"
+version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux.git?rev=5f9709a5c42fd46c57b67782867b6c9a080a287b#5f9709a5c42fd46c57b67782867b6c9a080a287b"
+
+[[package]]
 name = "retroflux-genesis"
 version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-core",
  "retroflux-cpu",
+ "retroflux-dsp",
  "retroflux-libretro",
  "retroflux-recording",
  "retroflux-sdk",
