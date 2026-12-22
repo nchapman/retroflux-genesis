@@ -8,7 +8,7 @@ needed. Genesis FM is enabled; Master System FM, PAL, specialty boards and
 Sega CD are outside the [acceptance scope](ROADMAP.md).
 
 [The 8-bit machines](src/sms.rs) and [Genesis](src/genesis.rs) share one
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/CORE_SDK.md)
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
 adapter in `src/lib.rs`. [The libretro export](libretro/) uses the same
 machines. With no content, the core runs a moving bar and stereo tone for
 ROM-free checks.
@@ -21,6 +21,16 @@ set `retroflux_genesis_system` to `sms`, `gg` or `genesis` before loading.
 startup choice. Soft reset keeps the selection. Snapshots require the same
 cartridge and effective pad types in the same ports. Reselect them before
 restoring; a rejected restore leaves the core playable.
+
+Genesis / Mega Drive play defaults to `retroflux_genesis_audio_filter=low-pass`
+in both native and libretro frontends. This gives the final stereo mix Model 1
+voicing at the Genesis Plus GX default strength (60%) without changing sample
+timing. Master System, Game Gear and the no-content fixture ignore the option.
+
+**For existing unfiltered save states**, select `disabled` before loading the
+cartridge. Restore with the same setting used to save: filtered states include
+the last stereo pair, while `disabled` retains the original state format.
+Frozen Genesis comparisons explicitly use `disabled` to match the reference.
 
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported; serial EEPROM is not. See the

@@ -57,6 +57,7 @@ const STEP: [[i32; 8]; 33] = [
     [0, 43, -115, 350, -488, 1136, -914, 5861],
 ];
 
+use retroflux_dsp::floor_pcm;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
 const UNIT: u64 = 1 << 52;
@@ -114,10 +115,10 @@ impl Blip {
         self.offset %= UNIT;
         out.clear();
         out.reserve(count);
-        // Libretro defaults to stereo with system.c's optional
-        // low-pass disabled. Blip's own high-pass is always active.
+        // Blip's high-pass is always active, independent of the optional
+        // Model 1 low-pass applied to the final mix.
         for delta in &self.buffer[..count] {
-            let sample = self.sum.map(|v| (v >> 15).clamp(-32768, 32767) as i16);
+            let sample = self.sum.map(floor_pcm::<15>);
             for side in 0..2 {
                 self.sum[side] = self.sum[side]
                     .wrapping_add(delta[side])
@@ -151,4 +152,18 @@ impl State for Blip {
             buffer: r.read()?,
         })
     }
+}
+
+#[test]
+fn output_precedes_impulses_and_clipped_pcm_drives_feedback() {
+    let mut blip = Blip::new();
+    blip.sum = [-1, 1];
+    blip.buffer[0] = [i32::MIN, i32::MAX - 1];
+    let mut out = Vec::new();
+    blip.finish((2 * UNIT).div_ceil(FACTOR), &mut out);
+    assert_eq!(out, [[-1, 0], [i16::MIN, i16::MAX]]);
+    assert_eq!(
+        blip.sum,
+        [i32::MIN + 63 + (32768 << 6), i32::MAX - (32767 << 6)]
+    );
 }

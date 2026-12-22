@@ -25,6 +25,7 @@ presets = "suites/gameplay/presets/gg.json"
 player = "model"
 
 [modes.genesis]
+candidate_options = ["retroflux_genesis_audio_filter=disabled"]
 content = "MD"
 presets = "suites/gameplay/presets/genesis.json"
 player = "model"

@@ -22,9 +22,11 @@ no core or game data is redistributed here.
 
 Each mode explicitly selects hardware, NTSC-U and 60 Hz with boot ROM,
 SMS FM, filters, frameskip, lock-on and expanded Game Gear view disabled.
-Genesis uses the reference's MAME YM2612 setting. Keep the reference's
-Joypad Auto behavior for these routes; the pilot results do not establish
-coverage of the extra six-button controls or battery saves.
+Genesis uses the reference's MAME YM2612 setting. The `genesis` mode in
+`retroflux.toml` sets `retroflux_genesis_audio_filter=disabled` for candidate
+replay, not the Model 1 low-pass used by default for everyday play.
+Keep the reference's Joypad Auto behavior for these routes; the pilot results
+do not establish coverage of the extra six-button controls or battery saves.
 
 | Mode | AI pilot | Observed frame | Replay observation |
 | --- | --- | ---: | --- |

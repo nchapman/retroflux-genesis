@@ -45,9 +45,12 @@ fn genesis() -> Vec<u8> {
     rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
     // Four odd-lane SRAM cells at $200001..$200007.
     rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");
-    rom[0x200..0x214].copy_from_slice(&[
+    rom[0x200..0x22c].copy_from_slice(&[
         0x13, 0xfc, 0, 0x5a, 0, 0x20, 0, 1, // MOVE.B #$5a,$200001
         0x13, 0xf9, 0, 0x20, 0, 7, 0, 0xff, 0, 4, // MOVE.B $200007,$ff0004
+        0x13, 0xfc, 0, 0x85, 0, 0xc0, 0, 0x11, // PSG tone low nibble
+        0x13, 0xfc, 0, 0x08, 0, 0xc0, 0, 0x11, // period high bits
+        0x13, 0xfc, 0, 0x90, 0, 0xc0, 0, 0x11, // maximum volume
         0x60, 0xfe, // BRA.S to self
     ]);
     rom
@@ -139,8 +142,11 @@ fn exercise(content: Content<'_>, save_len: usize) -> (Vec<u8>, Vec<u8>) {
     } else {
         // Force rejection at the last decoded device, not the outer digest.
         let (body, digest) = invalid.split_at_mut(cold.len() - 32);
-        let seed = body.len() - 4;
-        body[seed..].fill(0); // invalid reset clock
+        // The default Genesis mix appends a stereo i16 pair after the reset clock.
+        let filtered =
+            matches!(content, Content::Bytes(rom) if &rom[0x100..0x10c] == b"SEGA GENESIS");
+        let end = body.len() - if filtered { 4 } else { 0 };
+        body[end - 4..end].fill(0); // invalid reset clock
         digest.copy_from_slice(blake3::hash(body).as_bytes());
     }
     assert!(!support::restore(&invalid));
@@ -223,8 +229,28 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     assert!(!support::restore(&foreign));
     step(&mut target);
     support::unload();
+    filter_overrides(Content::Bytes(&md));
     mixed_pads();
     support::deinit();
+}
+
+fn filter_overrides(content: Content<'_>) {
+    let mut default = Native::load(content).unwrap();
+    default.run_frames(1).unwrap();
+    for (setting, value) in [(c"disabled", "disabled"), (c"low-pass", "low-pass")] {
+        support::filter(Some(setting));
+        support::load(content);
+        let mut native =
+            Native::load_with_options(content, &[("retroflux_genesis_audio_filter", value)])
+                .unwrap();
+        step(&mut native);
+        assert_eq!(
+            native.audio.samples() == default.audio.samples(),
+            value == "low-pass"
+        );
+        support::unload();
+    }
+    support::filter(None);
 }
 
 // Read the third TH low from both ports every scan: 00DU on a three-button
