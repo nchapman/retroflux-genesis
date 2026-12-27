@@ -266,6 +266,7 @@ fn split_rom(rom: &[u8]) -> bool {
 /// lane has half as many physical cells as the address span.
 pub(crate) struct Linear {
     rom: Box<[u8]>,
+    direct_end: usize,
     start: u32,
     end: u32,
     shift: u32,
@@ -303,17 +304,38 @@ impl Linear {
         } else {
             0
         };
+        // The prefix before the first possible overlay is always ROM, even
+        // when software changes the SRAM control or SSF page registers.
+        let split = split_rom(rom);
+        let mut direct_end = match (split, rom.len()) {
+            (true, _) => 0x40000,
+            (_, SSF_SIZE) => 0x80000,
+            (_, len) => len,
+        };
+        if size != 0 {
+            direct_end = direct_end.min(start as usize);
+        }
         Self {
             rom: rom.into(),
+            direct_end,
             start,
             end,
             shift,
             control: u8::from(start as usize >= rom.len()),
-            split: split_rom(rom),
+            split,
             serial: serial.then_some(crate::x24c01::X24c01::NEW),
             banks: (rom.len() == SSF_SIZE).then_some(Self::POWER_BANKS),
             save: vec![0xff; size as usize].into_boxed_slice(),
         }
+    }
+
+    #[inline]
+    pub fn direct_word(&self, addr: u32) -> Option<u16> {
+        let i = addr as usize;
+        if i + 1 >= self.direct_end {
+            return None;
+        }
+        Some(u16::from_be_bytes([self.rom[i], self.rom[i + 1]]))
     }
 
     fn cell(&self, addr: u32) -> Option<usize> {

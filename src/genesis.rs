@@ -400,7 +400,9 @@ impl Bus {
         }
     }
     fn data_word(&self, a: u32) -> u16 {
-        u16::from_be_bytes([self.physical(a), self.physical(a + 1)])
+        self.board
+            .direct_word(a)
+            .unwrap_or_else(|| u16::from_be_bytes([self.physical(a), self.physical(a + 1)]))
     }
     fn vdp_read(&mut self, at: u64, a: u32) -> u16 {
         match a & 0x1c {
@@ -765,6 +767,21 @@ mod tests {
     use crate::m68k::Bus as _;
 
     #[test]
+    fn cartridge_words_follow_both_lanes_across_an_sram_overlay() {
+        let mut rom = vec![0; 1024];
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\0\x02\x01\0\0\x02\x07");
+        rom[0x1fe..0x202].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        let mut md = Genesis::new(&rom, false);
+        assert_eq!(md.bus.read16(0, 0x200), 0x5678);
+        md.bus.write_byte(0, 0xa130f1, 1);
+        md.bus.write_byte(0, 0x201, 0xab);
+        assert_eq!(md.bus.read16(0, 0x1fe), 0x1234);
+        assert_eq!(md.bus.read16(0, 0x200), 0x56ab);
+        md.bus.write_byte(0, 0xa130f1, 0);
+        assert_eq!(md.bus.read16(0, 0x200), 0x5678);
+    }
+
+    #[test]
     fn serial_upper_byte_floats_but_word_reads_only_drive_d0() {
         let mut rom = vec![0; 1024];
         rom[4..8].copy_from_slice(&0x200u32.to_be_bytes());
@@ -836,7 +853,7 @@ mod tests {
         md.bus.write_byte(0, 0xa130f3, 8);
         md.bus.write16(0, 0xa130fe, 9);
         assert_eq!(md.bus.board.read(32), 0);
-        assert_eq!(md.bus.board.read(0x80020), 8);
+        assert_eq!(md.bus.read16(0, 0x80020), 0x0800);
         assert_eq!(md.bus.board.read(0x380020), 9);
         let mut state = vec![0; md.state_bytes()];
         let mut writer = Writer::new(&mut state);
