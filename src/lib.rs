@@ -114,12 +114,21 @@ impl Hardware {
             Self::Eight(m) if m.bus.video.is_gear() => 2,
             Self::Eight(_) => 1,
             // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
-            Self::Sixteen(m) => match m.pad_types() {
-                [false, false] => 3,
-                [true, true] => 4,
-                [true, false] => 5,
-                [false, true] => 6,
-            },
+            Self::Sixteen(m) => {
+                let pads = match m.pad_types() {
+                    [false, false] => 3,
+                    [true, true] => 4,
+                    [true, false] => 5,
+                    [false, true] => 6,
+                };
+                // The old linear mapping had the same snapshot size but a
+                // different power-on latch and no RAM mirrors or upper ROM remap.
+                if m.bus.board.ea_sram() {
+                    pads + 7
+                } else {
+                    pads
+                }
+            }
         }
     }
 

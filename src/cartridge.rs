@@ -262,6 +262,34 @@ fn split_rom(rom: &[u8]) -> bool {
             == u16::from_be_bytes([rom[0x18e], rom[0x18f]])
 }
 
+// GX 51348f6 loadrom.c: the 12-byte product field includes the revision.
+// Compare complete board IDs, not prefixes or text from the title fields.
+fn product(rom: &[u8]) -> &[u8] {
+    let field = rom[0x182..0x18e].trim_ascii();
+    match field {
+        [id @ .., b'-', _, _] => id.trim_ascii_end(),
+        _ => field,
+    }
+}
+
+// GX eeprom_i2c.c: Sega 171-5878/6111/6304/6584 board catalog. Some
+// cartridges don't declare backup storage. Respect parallel-RAM conversions.
+fn sega_serial(product: &[u8], parallel: bool) -> bool {
+    match product {
+        b"T-12046" | b"T-12053" | b"G-4060" => !parallel,
+        b"MK-1215" | b"MK-1228" | b"G-5538" | b"PR-1993" | b"00001211" | b"00004076"
+        | b"G-4524" | b"00054503" => true,
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Linear,
+    Split,
+    EaSram { packed: bool },
+}
+
 /// Genesis cartridge with optional backup storage. A single parallel byte
 /// lane has half as many physical cells as the address span.
 pub(crate) struct Linear {
@@ -272,7 +300,7 @@ pub(crate) struct Linear {
     shift: u32,
     pub control: u8,
     pub banks: Option<[u8; 7]>,
-    split: bool,
+    layout: Layout,
     pub serial: Option<crate::x24c01::X24c01>,
     pub save: Box<[u8]>,
 }
@@ -287,11 +315,13 @@ impl Linear {
         let backup = &rom[0x1b0..0x1b2] == b"RA";
         // GX eeprom_i2c_init: restrict the fallback to Sega's two-megabyte
         // ROM window and low-byte serial port, not other manufacturers' maps.
-        let serial = backup
-            && rom.len() <= 0x200000
-            && matches!(start, 0x200000 | 0x200001)
-            && start <= end
-            && (rom[0x1b2] == 0xe8 || end - start < 2);
+        let product = product(rom);
+        let serial = rom.len() <= 0x200000
+            && (sega_serial(product, backup && end.saturating_sub(start) > 2)
+                || (backup
+                    && matches!(start, 0x200000 | 0x200001)
+                    && start <= end
+                    && (rom[0x1b2] == 0xe8 || end - start < 2)));
         let size = if serial {
             128
         } else if backup
@@ -304,15 +334,33 @@ impl Linear {
         } else {
             0
         };
+        // GX md_cart.c: these EA boards decode a megabyte-wide RAM
+        // window between a 2 MiB and a 1 MiB mask ROM.
+        let layout = if split_rom(rom) {
+            Layout::Split
+        } else if matches!(product, b"T-172026" | b"T-172116")
+            && matches!(rom.len(), 0x300000 | 0x400000)
+            && size != 0
+            && start >> 16 == 0x20
+            && end >> 16 == 0x20
+        {
+            // GX checks for erased data at the start of the RAM hole;
+            // compact dumps can also be padded to 4 MiB at the end.
+            Layout::EaSram {
+                packed: rom[0x200000] != 0xff,
+            }
+        } else {
+            Layout::Linear
+        };
         // The prefix before the first possible overlay is always ROM, even
         // when software changes the SRAM control or SSF page registers.
-        let split = split_rom(rom);
-        let mut direct_end = match (split, rom.len()) {
-            (true, _) => 0x40000,
+        let mut direct_end = match (layout, rom.len()) {
+            (Layout::Split, _) => 0x40000,
+            (Layout::EaSram { .. }, _) => 0x200000,
             (_, SSF_SIZE) => 0x80000,
             (_, len) => len,
         };
-        if size != 0 {
+        if size != 0 && !serial {
             direct_end = direct_end.min(start as usize);
         }
         Self {
@@ -321,8 +369,10 @@ impl Linear {
             start,
             end,
             shift,
-            control: u8::from(start as usize >= rom.len()),
-            split,
+            control: u8::from(
+                start as usize >= rom.len() || matches!(layout, Layout::EaSram { .. }),
+            ),
+            layout,
             serial: serial.then_some(crate::x24c01::X24c01::NEW),
             banks: (rom.len() == SSF_SIZE).then_some(Self::POWER_BANKS),
             save: vec![0xff; size as usize].into_boxed_slice(),
@@ -338,12 +388,27 @@ impl Linear {
         Some(u16::from_be_bytes([self.rom[i], self.rom[i + 1]]))
     }
 
+    pub fn ea_sram(&self) -> bool {
+        matches!(self.layout, Layout::EaSram { .. })
+    }
+
+    fn ea_mirror(&self, addr: u32) -> bool {
+        self.ea_sram() && (0x210000..0x300000).contains(&addr)
+    }
+
     fn cell(&self, addr: u32) -> Option<usize> {
-        if self.serial.is_some()
-            || self.control & 1 == 0
-            || self.save.is_empty()
-            || !(self.start..=self.end).contains(&addr)
-        {
+        if self.serial.is_some() || self.save.is_empty() {
+            return None;
+        }
+        // The Sega control latch only switches bank $20, not its EA mirrors.
+        let addr = if self.ea_mirror(addr) {
+            addr & 0x20ffff
+        } else if self.control & 1 == 0 {
+            return None;
+        } else {
+            addr
+        };
+        if !(self.start..=self.end).contains(&addr) {
             return None;
         }
         let offset = addr - self.start;
@@ -357,8 +422,10 @@ impl Linear {
             location("i2c", 0)
         } else if let Some(i) = self.cell(addr) {
             location("save", i)
+        } else if let Some(i) = self.rom_offset(addr) {
+            location("rom", i)
         } else {
-            location("rom", self.rom_offset(addr))
+            location("unmapped", addr as usize)
         }
     }
     // GX 51348f6 md_cart.c mapper_ssf2_w: seven switchable 512 KiB
@@ -374,17 +441,30 @@ impl Linear {
         }
     }
 
-    fn rom_offset(&self, addr: u32) -> usize {
-        if self.split && addr < 0x400000 {
-            return ((addr as usize & 0x100000) >> 2) | (addr as usize & 0x3ffff);
+    fn rom_offset(&self, addr: u32) -> Option<usize> {
+        match self.layout {
+            Layout::Split if addr < 0x400000 => {
+                return Some(((addr as usize & 0x100000) >> 2) | (addr as usize & 0x3ffff));
+            }
+            Layout::EaSram { packed } => {
+                // Neither mask ROM drives the unused byte lane of the RAM
+                // window. Don't leak packed upper ROM data through that lane.
+                if self.ea_mirror(addr) || (addr >> 16 == 0x20 && self.control & 1 != 0) {
+                    return None;
+                }
+                if packed && (0x300000..0x400000).contains(&addr) {
+                    return Some(addr as usize - 0x100000);
+                }
+            }
+            _ => {}
         }
         if let Some(banks) = &self.banks
             && (0x80000..0x400000).contains(&addr)
         {
             let page = banks[(addr as usize >> 19) - 1];
-            return (usize::from(page) << 19) | (addr as usize & 0x7ffff);
+            return Some((usize::from(page) << 19) | (addr as usize & 0x7ffff));
         }
-        addr as usize & (self.rom.len().next_power_of_two() - 1)
+        Some(addr as usize & (self.rom.len().next_power_of_two() - 1))
     }
 
     pub fn read(&self, addr: u32) -> u8 {
@@ -400,8 +480,10 @@ impl Linear {
         if let Some(i) = self.cell(addr) {
             return self.save[i];
         }
-        let i = self.rom_offset(addr);
-        self.rom.get(i).copied().unwrap_or(0xff)
+        self.rom_offset(addr)
+            .and_then(|i| self.rom.get(i))
+            .copied()
+            .unwrap_or(0xff)
     }
 
     /// Return the physical save offset and byte change for diagnostics.
@@ -412,7 +494,7 @@ impl Linear {
             }
             chip.drive(value)?
         } else {
-            if self.control & 2 != 0 {
+            if self.control & 2 != 0 && !self.ea_mirror(addr) {
                 return None;
             }
             (self.cell(addr)?, value)
@@ -523,6 +605,56 @@ mod tests {
         board.write(0xfffc, 0);
         assert_eq!(board.read(0x8000), 1);
     }
+    #[test]
+    fn sega_serial_board_catalog_supplies_missing_wiring_but_preserves_sram_conversions() {
+        let mut rom = vec![0; 512];
+        for product in [b" 00004076-00", b" G-4524  -00", b" MK-1215 -00"] {
+            rom[0x182..0x18e].copy_from_slice(product);
+            let mut board = Linear::new(&rom);
+            assert_eq!(board.save.len(), 128);
+            assert_eq!(board.read(0x200001), 1);
+            board.write(0x200001, 2);
+            assert_eq!(board.read(0x3fffff), 0);
+        }
+        rom[0x182..0x18e].copy_from_slice(b" G-4060  -00");
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");
+        assert_eq!(Linear::new(&rom).save.len(), 4);
+        rom[0x182..0x18e].copy_from_slice(b" MK-12150-00");
+        rom[0x1b0..0x1bc].fill(0);
+        assert!(Linear::new(&rom).serial.is_none());
+    }
+
+    #[test]
+    fn ea_sram_window_separates_two_rom_chips_in_packed_and_expanded_dumps() {
+        for (len, upper) in [
+            (0x300000, 0x200000),
+            (0x400000, 0x300000),
+            (0x400000, 0x200000),
+        ] {
+            let mut rom = vec![0xff; len];
+            rom[0x182..0x18e].copy_from_slice(b" T-172026-00");
+            rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\xff\xff");
+            rom[upper..upper + 2].copy_from_slice(&[0x60, 0xfe]);
+            let mut board = Linear::new(&rom);
+            assert_eq!(board.direct_word(0x200000), None);
+            assert_eq!(board.read(0x200000), 0xff); // upper chip isn't selected by the RAM window
+            assert_eq!(board.read(0x300000), 0x60);
+            assert_eq!(board.read(0x300001), 0xfe);
+            assert_eq!(board.save.len(), 0x8000);
+            board.write(0x2fffff, 0x5a);
+            assert_eq!(board.read(0x20ffff), 0x5a);
+            assert_eq!(board.read(0x21ffff), 0x5a);
+            board.write_control(0xa130f1, 3);
+            board.write(0x20ffff, 0);
+            assert_eq!(board.read(0x20ffff), 0x5a);
+            board.write(0x21ffff, 0x37);
+            assert_eq!(board.read(0x20ffff), 0x37);
+            board.write_control(0xa130f1, 0);
+            assert_eq!(board.read(0x20ffff), 0xff);
+            assert_eq!(board.read(0x21ffff), 0x37);
+        }
+    }
+
     #[test]
     fn serial_eeprom_header_maps_a_serial_port_not_parallel_ram() {
         let mut rom = vec![0; 512];

@@ -76,6 +76,20 @@ fn genesis_split() -> Vec<u8> {
     rom
 }
 
+fn genesis_ea() -> Vec<u8> {
+    let mut rom = genesis();
+    rom.resize(0x300000, 0xff);
+    rom[0x182..0x18e].copy_from_slice(b" T-172116-00");
+    rom[0x1ba..0x1bc].fill(0xff);
+    // Execute the SRAM guest from the upper ROM, using different bank
+    // mirrors for its store and load. The packed dump omits the RAM hole.
+    rom[4..8].copy_from_slice(&0x300000u32.to_be_bytes());
+    rom.copy_within(0x200..0x22c, 0x200000);
+    rom[0x200005] = 0x21;
+    rom[0x20000b] = 0x2f;
+    rom
+}
+
 fn genesis_serial() -> Vec<u8> {
     fn drive(code: &mut Vec<u8>, pins: u8) {
         code.extend([0x13, 0xfc, 0, pins, 0, 0x20, 0, 1]); // MOVE.B #pins,$200001
@@ -243,6 +257,10 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     let gg_battery = battery_cart(0x6e);
     let md = genesis();
     let serial = genesis_serial();
+    let mut catalog_serial = serial.clone();
+    catalog_serial[0x182..0x18e].copy_from_slice(b" 00004076-00");
+    catalog_serial[0x1b0..0x1bc].fill(0);
+    let ea = genesis_ea();
     let split = genesis_split();
     support::init();
     let cases = [
@@ -251,6 +269,8 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         (Content::Bytes(&gg), 0),
         (Content::Bytes(&md), 4),
         (Content::Bytes(&serial), 128),
+        (Content::Bytes(&catalog_serial), 128),
+        (Content::Bytes(&ea), 32768),
         (Content::Bytes(&split), 4),
         (Content::Bytes(&sms_battery), 32768),
         (Content::Bytes(&gg_battery), 32768),
