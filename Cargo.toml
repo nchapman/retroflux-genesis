@@ -44,6 +44,7 @@ profile = []
 retroflux-dsp.workspace = true
 retroflux-cpu.workspace = true
 blake3 = "1.8"
+crc32fast = "1.5"
 retroflux-state.workspace = true
 retroflux-trace = { workspace = true, optional = true }
 retroflux-sdk.workspace = true

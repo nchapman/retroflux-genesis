@@ -7,6 +7,31 @@ pub(crate) enum System {
     Genesis,
 }
 
+// GX 51348f6 core/loadrom.c: some 16-bit dumps store each word low byte first.
+pub(crate) fn cartridge_bytes<'a>(rom: &'a [u8], requested: &str) -> std::borrow::Cow<'a, [u8]> {
+    if matches!(requested, "auto" | "genesis")
+        && valid_genesis_size(rom.len())
+        && [0x100, 0x80100].into_iter().any(|offset| {
+            rom.get(offset..offset + 16).is_some_and(|header| {
+                header == b"ESAGM GE ARDVI E" || header.starts_with(b"ESAGG NESESI")
+            })
+        })
+    {
+        let mut decoded = rom.to_vec();
+        for word in decoded.as_chunks_mut::<2>().0 {
+            word.swap(0, 1);
+        }
+        return decoded.into();
+    }
+    rom.into()
+}
+
+const SSF_SIZE: usize = 0x500000;
+
+fn valid_genesis_size(len: usize) -> bool {
+    len.is_multiple_of(2) && matches!(len, 512..=0x400000 | SSF_SIZE)
+}
+
 impl System {
     pub fn resolve(rom: &[u8], requested: &str) -> Result<Self, &'static str> {
         let md = rom
@@ -29,10 +54,8 @@ impl System {
             _ => return Err("unknown Sega system"),
         };
         match system {
-            Self::Genesis
-                if !(512..=0x400000).contains(&rom.len()) || !rom.len().is_multiple_of(2) =>
-            {
-                Err("invalid linear Genesis cartridge length")
+            Self::Genesis if !valid_genesis_size(rom.len()) => {
+                Err("invalid Genesis cartridge length")
             }
             Self::Sms | Self::Gear
                 if !(0x2000..=0x400000).contains(&rom.len())
@@ -45,9 +68,38 @@ impl System {
     }
 }
 
+// GX 51348f6 core/cart_hw/sms_cart.c selects Codemasters via a board
+// database. Identify the board from its extended header instead: page
+// count and a little-endian word sum paired with its additive inverse.
+fn codemasters_header(rom: &[u8]) -> bool {
+    let Some(header) = rom.get(0x7fe0..0x8000) else {
+        return false;
+    };
+    let expected = u16::from_le_bytes([header[6], header[7]]);
+    let inverse = u16::from_le_bytes([header[8], header[9]]);
+    if rom.len() <= 0xc000
+        || usize::from(header[0]) * 0x4000 != rom.len()
+        || &header[16..24] != b"TMR SEGA"
+        || expected.wrapping_add(inverse) != 0
+    {
+        return false;
+    }
+    rom[..0x7ff0]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .chain(rom[0x8000..].as_chunks::<2>().0)
+        .fold(0u16, |sum, &pair| {
+            sum.wrapping_add(u16::from_le_bytes(pair))
+        })
+        == expected
+}
+
 /// Sega 16 KiB mapper. The page increment takes effect on a bank write;
 /// changing control alone only remaps the two upper windows.
 pub(crate) struct Sega8 {
+    pub codemasters: bool,
+    pub serial: Option<crate::microwire::Microwire>,
     rom: Box<[u8]>,
     pub registers: [u8; 4],
     pub pages: [u8; 3],
@@ -61,16 +113,35 @@ impl Sega8 {
         if !gear {
             ram[0] = 0xa8;
         }
-        Self {
+        let mut board = Self {
+            codemasters: codemasters_header(rom),
+            serial: (gear && rom.len() > 0xc000 && crate::microwire::installed(rom))
+                .then_some(crate::microwire::Microwire::NEW),
             rom: rom.into(),
-            registers: [0, 0, 1, 2],
-            pages: [0, 1, 2],
+            registers: [0; 4],
+            pages: [0; 3],
             ram,
             save: vec![0xff; if rom.len() > 0xc000 { 32768 } else { 0 }].into_boxed_slice(),
-        }
+        };
+        board.reset_paging();
+        board
+    }
+
+    pub fn reset_paging(&mut self) {
+        let last = if self.codemasters || self.serial.is_some() {
+            0
+        } else {
+            2
+        };
+        self.registers = [0, 0, 1, last];
+        self.pages = [0, 1, last];
     }
 
     fn save_offset(&self, addr: usize) -> Option<usize> {
+        if self.codemasters {
+            return ((0xa000..0xc000).contains(&addr) && self.registers[2] & 0x80 != 0)
+                .then_some(addr & 0x3fff);
+        }
         let ctrl = self.registers[0];
         match addr {
             0x8000..=0xbfff if ctrl & 8 != 0 => {
@@ -82,6 +153,12 @@ impl Sega8 {
     }
 
     pub fn read(&self, address: u16) -> u8 {
+        if address == 0x8000
+            && let Some(chip) = self.serial
+            && chip.enabled
+        {
+            return chip.read();
+        }
         let addr = usize::from(address);
         if let Some(i) = self.save_offset(addr) {
             return self.save[i];
@@ -94,7 +171,7 @@ impl Sega8 {
 
     fn rom_offset(&self, addr: usize) -> usize {
         match addr {
-            0..1024 => addr,
+            0..1024 if !self.codemasters => addr,
             _ if self.save.is_empty() => addr % self.rom.len(),
             _ => {
                 let page = usize::from(self.pages[addr >> 14]) % self.rom.len().div_ceil(16384);
@@ -106,6 +183,9 @@ impl Sega8 {
     #[cfg(feature = "diagnostics")]
     pub fn location(&self, address: u16) -> retroflux_sdk::Location {
         use crate::diagnostics::location;
+        if address == 0x8000 && self.serial.is_some_and(|chip| chip.enabled) {
+            return location("microwire", 0);
+        }
         let addr = usize::from(address);
         if let Some(i) = self.save_offset(addr) {
             location("save", i)
@@ -127,7 +207,27 @@ impl Sega8 {
     // when the write itself changes the upper window at FFFC.
     pub fn write_cell(&mut self, address: u16, value: u8) -> Option<&mut u8> {
         let addr = usize::from(address);
-        if addr >= 0xfffc && !self.save.is_empty() {
+        if let Some(chip) = &mut self.serial {
+            match addr {
+                0xfffc => chip.control(value),
+                0x8000 if chip.enabled => {
+                    chip.drive(value, &mut self.save);
+                    return None;
+                }
+                0xfffd..=0xffff => {
+                    let window = addr - 0xfffd;
+                    self.registers[window + 1] = value;
+                    self.pages[window] = value;
+                }
+                _ => {}
+            }
+        } else if self.codemasters {
+            if matches!(addr, 0 | 0x4000 | 0x8000) {
+                let window = addr >> 14;
+                self.registers[window + 1] = value;
+                self.pages[window] = value;
+            }
+        } else if addr >= 0xfffc && !self.save.is_empty() {
             let reg = addr & 3;
             self.registers[reg] = value;
             let window = if reg == 0 { 2 } else { reg - 1 };
@@ -146,7 +246,7 @@ impl Sega8 {
     }
 }
 
-/// Linear Genesis board with optional parallel backup RAM. A single byte
+/// Genesis board with linear or 40 Mbit SSF paging and optional parallel backup RAM. A single byte
 /// lane has half as many physical cells as the address span.
 pub(crate) struct Linear {
     rom: Box<[u8]>,
@@ -154,10 +254,13 @@ pub(crate) struct Linear {
     end: u32,
     shift: u32,
     pub control: u8,
+    pub banks: Option<[u8; 7]>,
     pub save: Box<[u8]>,
 }
 
 impl Linear {
+    pub const POWER_BANKS: [u8; 7] = [1, 2, 3, 4, 5, 6, 7];
+
     pub fn new(rom: &[u8]) -> Self {
         let address = |i: usize| u32::from_be_bytes([0, rom[i + 1], rom[i + 2], rom[i + 3]]);
         let (start, end) = (address(0x1b4), address(0x1b8));
@@ -178,6 +281,7 @@ impl Linear {
             end,
             shift,
             control: u8::from(start as usize >= rom.len()),
+            banks: (rom.len() == SSF_SIZE).then_some(Self::POWER_BANKS),
             save: vec![0xff; size as usize].into_boxed_slice(),
         }
     }
@@ -200,7 +304,26 @@ impl Linear {
             location("rom", self.rom_offset(addr))
         }
     }
+    // GX 51348f6 md_cart.c mapper_ssf2_w: seven switchable 512 KiB
+    // windows. The reset vectors in window zero are always fixed.
+    pub fn write_control(&mut self, addr: u32, value: u8) {
+        if let Some(banks) = &mut self.banks {
+            let window = (addr as usize >> 1) & 7;
+            if window != 0 {
+                banks[window - 1] = value & 15;
+            }
+        } else if addr == 0xa130f1 {
+            self.control = value;
+        }
+    }
+
     fn rom_offset(&self, addr: u32) -> usize {
+        if let Some(banks) = &self.banks
+            && (0x80000..0x400000).contains(&addr)
+        {
+            let page = banks[(addr as usize >> 19) - 1];
+            return (usize::from(page) << 19) | (addr as usize & 0x7ffff);
+        }
         addr as usize & (self.rom.len().next_power_of_two() - 1)
     }
 
@@ -241,6 +364,73 @@ mod tests {
         assert!(System::resolve(&rom, "auto").is_err());
         assert_eq!(System::resolve(&rom, "sms"), Ok(System::Sms));
     }
+    #[test]
+    fn microwire_uses_serial_io_instead_of_parallel_ram() {
+        let mut board = Sega8::new(&vec![0x55; 65536], true);
+        board.serial = Some(crate::microwire::Microwire::NEW);
+        board.reset_paging();
+        board.write(0xfffc, 8);
+        assert_eq!(board.read(0x8000), 3);
+        assert_eq!(board.read(0x8001), 0x55);
+        board.write(0x8000, 4);
+        assert_eq!(board.read(0x8000), 7);
+        board.write(0xfffc, 0x88);
+        assert_eq!(board.read(0x8000), 0x55);
+    }
+
+    fn codemasters_rom() -> Vec<u8> {
+        let mut rom: Vec<_> = (0..65536).map(|i| (i >> 14) as u8).collect();
+        rom[0x7fe0..0x7ff0].fill(0);
+        rom[0x7fe0] = 4;
+        rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        let sum = rom[..0x7ff0]
+            .iter()
+            .chain(&rom[0x8000..])
+            .enumerate()
+            .fold(0u16, |acc, (i, &v)| {
+                acc.wrapping_add(u16::from(v) << (8 * (i % 2)))
+            });
+        rom[0x7fe6..0x7fe8].copy_from_slice(&sum.to_le_bytes());
+        rom[0x7fe8..0x7fea].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
+        rom
+    }
+
+    #[test]
+    fn invalid_codemasters_checksum_keeps_sega_paging() {
+        let mut rom = codemasters_rom();
+        rom[0x9000] ^= 1;
+        let board = Sega8::new(&rom, false);
+        assert_eq!(board.read(0x8000), 2);
+    }
+
+    #[test]
+    fn codemasters_pages_include_vectors_and_leave_work_ram_alone() {
+        let mut board = Sega8::new(&codemasters_rom(), true);
+        assert_eq!(board.read(0x8000), 0);
+        board.write(0, 3);
+        board.write(0xfffd, 2);
+        assert_eq!((board.read(0), board.read(0xdffd)), (3, 2));
+        board.write(0x4000, 2);
+        board.write(0x8000, 5);
+        board.write(0x8001, 0);
+        assert_eq!((board.read(0x4000), board.read(0x8000)), (2, 1));
+        board.reset_paging();
+        assert_eq!(board.pages, [0, 1, 0]);
+    }
+
+    #[test]
+    fn codemasters_ram_overlays_only_the_upper_half_of_bank_two() {
+        let mut board = Sega8::new(&codemasters_rom(), false);
+        board.write(0x4000, 0x81);
+        board.write(0xa000, 42);
+        board.write(0x8000, 3);
+        assert_eq!((board.read(0x9fff), board.read(0xa000)), (3, 42));
+        board.write(0x4000, 1);
+        assert_eq!(board.read(0xa000), 3);
+        board.write(0x4000, 0x80);
+        assert_eq!(board.read(0xa000), 42);
+    }
+
     #[test]
     fn switching_banks_preserves_vectors_ram_and_both_save_pages() {
         let rom: Vec<_> = (0..65536).map(|i| (i >> 14) as u8).collect();

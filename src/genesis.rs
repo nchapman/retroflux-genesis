@@ -133,6 +133,9 @@ impl Genesis {
         b.released = false;
         b.fm.reset(self.deadline);
         b.bank = 0;
+        if let Some(banks) = &mut b.board.banks {
+            *banks = Linear::POWER_BANKS;
+        }
         self.main.reset(b);
     }
 
@@ -237,7 +240,9 @@ impl Genesis {
     // Only filtered snapshots carry the stereo tail. The envelope checks
     // exact length before decoding, keeping unfiltered v2 states unchanged.
     pub fn state_bytes(&self) -> usize {
-        Self::SIZE + self.low_pass.map_or(0, |_| <[i16; 2]>::SIZE)
+        Self::SIZE
+            + self.low_pass.map_or(0, |_| <[i16; 2]>::SIZE)
+            + self.bus.board.banks.map_or(0, |_| <[u8; 7]>::SIZE)
     }
 
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
@@ -254,6 +259,9 @@ impl Genesis {
         w.write(&b.request)?;
         w.write(&b.released)?;
         w.write(&b.board.control)?;
+        if let Some(banks) = &b.board.banks {
+            w.write(banks)?;
+        }
         w.bytes(&b.io)?;
         w.write(&b.pads)?;
         w.write(&self.reset_clock)?;
@@ -275,6 +283,15 @@ impl Genesis {
         let request: bool = r.read()?;
         let released: bool = r.read()?;
         let control = r.read()?;
+        let banks = self
+            .bus
+            .board
+            .banks
+            .map(|_| r.read::<[u8; 7]>())
+            .transpose()?;
+        if banks.is_some_and(|b| b.iter().any(|&page| page > 15)) {
+            return Err("invalid SSF page".into());
+        }
         let io = r.read()?;
         let pads = r.read()?;
         let reset_clock = r.read()?;
@@ -309,6 +326,7 @@ impl Genesis {
         b.request = request;
         b.released = released;
         b.board.control = control;
+        b.board.banks = banks;
         b.io = io;
         b.pads = pads;
         Ok(())
@@ -484,7 +502,7 @@ impl Bus {
                 Self::local_mapping(a as u16 & 0x7fff).physical
             }
             0xa10000..=0xa1001f => location("io", (a as usize >> 1) & 15),
-            0xa11100..=0xa112ff | 0xa130f1 => location("control", a as usize),
+            0xa11100..=0xa112ff | 0xa13000..=0xa130ff => location("control", a as usize),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => location("vdp", (a & 31) as usize),
             _ => self.memory_location(a),
         };
@@ -553,7 +571,7 @@ impl Bus {
                 self.restart |= released && !self.released;
                 self.released = released;
             }
-            0xa130f1 => self.board.control = v,
+            0xa13000..=0xa130ff => self.board.write_control(a, v),
             0xc00000..=0xdfffff if a & 0xe0 == 0 && (a & 16 == 0 || a & 1 != 0) => {
                 self.vdp_write(at, a, u16::from(v) * 0x101)
             }
@@ -723,6 +741,34 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::m68k::Bus as _;
+
+    #[test]
+    fn forty_megabit_board_pages_reset_and_restore_independently() {
+        let mut rom = vec![0; 0x500000];
+        for (index, bank) in rom.as_chunks_mut::<0x80000>().0.iter_mut().enumerate() {
+            bank[32] = index as u8;
+        }
+        rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+        assert_eq!(
+            crate::cartridge::System::resolve(&rom, "auto"),
+            Ok(crate::cartridge::System::Genesis)
+        );
+        let mut md = Genesis::new(&rom, false);
+        md.bus.write_byte(0, 0xa130f1, 9);
+        md.bus.write_byte(0, 0xa130f3, 8);
+        md.bus.write16(0, 0xa130fe, 9);
+        assert_eq!(md.bus.board.read(32), 0);
+        assert_eq!(md.bus.board.read(0x80020), 8);
+        assert_eq!(md.bus.board.read(0x380020), 9);
+        let mut state = vec![0; md.state_bytes()];
+        let mut writer = Writer::new(&mut state);
+        md.encode(&mut writer).unwrap();
+        writer.finish().unwrap();
+        md.reset();
+        assert_eq!(md.bus.board.read(0x80020), 1);
+        md.restore(Reader::new(&state)).unwrap();
+        assert_eq!(md.bus.board.read(0x380020), 9);
+    }
 
     #[test]
     fn splitting_main_cpu_slices_around_raster_events_preserves_continuation() {

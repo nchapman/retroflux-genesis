@@ -17,6 +17,7 @@ pub mod diagnostics;
 mod genesis;
 mod m68k;
 mod machine;
+mod microwire;
 mod mode4;
 mod mode5;
 mod pad;
@@ -106,6 +107,9 @@ impl Hardware {
     fn profile(&self) -> u8 {
         match self {
             Self::Fixture(_) => 0,
+            // Old snapshots of these images encoded different board wiring.
+            Self::Eight(m) if m.bus.board.serial.is_some() => 9,
+            Self::Eight(m) if m.bus.board.codemasters => 7 + u8::from(m.bus.video.is_gear()),
             Self::Eight(m) if m.bus.video.is_gear() => 2,
             Self::Eight(_) => 1,
             // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
@@ -238,7 +242,9 @@ impl Emulator for Core {
         }
         let (hardware, image) = match content {
             Content::None => (Hardware::Fixture(Machine::default()), [0; 32]),
-            Content::Bytes(rom) => {
+            Content::Bytes(bytes) => {
+                let decoded = cartridge::cartridge_bytes(bytes, system);
+                let rom = decoded.as_ref();
                 let hw = match System::resolve(rom, system)? {
                     System::Sms => Hardware::Eight(Box::new(Sms::new(rom, false))),
                     System::Gear => Hardware::Eight(Box::new(Sms::new(rom, true))),
@@ -291,7 +297,7 @@ impl Emulator for Core {
             + DIGEST
             + match &self.hardware {
                 Hardware::Fixture(_) => return 1,
-                Hardware::Eight(_) => Sms::SIZE,
+                Hardware::Eight(m) => m.state_bytes(),
                 Hardware::Sixteen(m) => m.state_bytes(),
             }
     }

@@ -93,8 +93,7 @@ impl Sms {
         // sms_cart_reset restores paging and the BIOS-less SMS RAM marker,
         // not the I/O registers, pause edge detector or audiovisual devices.
         let board = &mut self.bus.board;
-        board.registers = [0, 0, 1, 2];
-        board.pages = [0, 1, 2];
+        board.reset_paging();
         if !self.bus.gear {
             board.ram[0] = 0xa8;
         }
@@ -102,6 +101,14 @@ impl Sms {
 
     pub const SIZE: usize =
         Z80::SIZE + Vdp::SIZE + Sound::SIZE + 8 + 1 + 7 + 8192 + 6 + 3 + ResetClock::SIZE;
+    pub fn state_bytes(&self) -> usize {
+        Self::SIZE
+            + if self.bus.board.serial.is_some() {
+                crate::microwire::Microwire::SIZE
+            } else {
+                0
+            }
+    }
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         let b = &self.bus;
         w.write(&self.cpu)?;
@@ -114,6 +121,9 @@ impl Sms {
         w.bytes(&b.board.ram)?;
         w.bytes(&b.serial)?;
         w.bytes(&[b.memory, b.control, b.h_latch])?;
+        if let Some(chip) = &b.board.serial {
+            w.write(chip)?;
+        }
         w.write(&self.reset_clock)
     }
     pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
@@ -127,6 +137,7 @@ impl Sms {
         let ram = r.bytes(8192)?;
         let serial = r.read()?;
         let [memory, control, h_latch]: [u8; 3] = r.read()?;
+        let serial_chip = self.bus.board.serial.map(|_| r.read()).transpose()?;
         let reset_clock: ResetClock = r.read()?;
         let b = &mut self.bus;
         // Before the first instruction after reset, video has not yet
@@ -148,6 +159,7 @@ impl Sms {
         self.deadline = deadline;
         self.pause = pause;
         self.reset_clock = reset_clock;
+        b.board.serial = serial_chip;
         b.board.registers = registers;
         b.board.pages = pages;
         b.board.ram.copy_from_slice(ram);
@@ -291,11 +303,33 @@ mod tests {
     use super::*;
     use crate::z80::Bus as _;
     fn snapshot(m: &Sms) -> Vec<u8> {
-        let mut bytes = vec![0; Sms::SIZE];
+        let mut bytes = vec![0; m.state_bytes()];
         let mut w = Writer::new(&mut bytes);
         m.encode(&mut w).unwrap();
         w.finish().unwrap();
         bytes
+    }
+
+    #[test]
+    fn checkpoint_restores_serial_phase_without_rolling_back_the_save() {
+        let mut m = Sms::new(&vec![0; 65536], true);
+        m.bus.board.serial = Some(crate::microwire::Microwire::NEW);
+        m.bus.board.reset_paging();
+        m.bus.board.write(0xfffc, 8);
+        // Start + READ word zero, then consume the first bit.
+        for bit in [1, 1, 0, 0, 0, 0, 0, 0, 0, 0] {
+            m.bus.board.write(0x8000, 4 | bit);
+            m.bus.board.write(0x8000, 6 | bit);
+        }
+        assert_eq!(m.bus.board.read(0x8000), 7);
+        let state = snapshot(&m);
+        m.bus.board.write(0xfffc, 0x80);
+        m.bus.board.save[0] = 0;
+        m.restore(Reader::new(&state)).unwrap();
+        assert_eq!(m.bus.board.read(0x8000), 7);
+        assert_eq!(m.bus.board.save[0], 0);
+        m.reset();
+        assert_eq!(m.bus.board.pages, [0, 1, 0]);
     }
 
     #[test]
