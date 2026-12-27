@@ -35,7 +35,7 @@ impl Ram {
 }
 
 impl Bus for Ram {
-    fn read8(&mut self, at: u64, a: u32) -> u8 {
+    fn read8(&mut self, at: u64, a: u32, _pc: u32) -> u8 {
         self.events.push((at, Read8(a)));
         self.bytes[a as usize & 0xfff]
     }

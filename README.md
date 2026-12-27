@@ -48,8 +48,9 @@ a rejected restore leaves the core playable.
 
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported. On `main`, known Game Gear 93C46
-boards also support serial EEPROM; Genesis serial EEPROM is not supported.
-Older states made with the wrong mapper won't load on the new Game Gear
+boards and header-detected Sega X24C01 Genesis boards also support serial
+EEPROM. Other Genesis EEPROM types and wiring are not supported.
+Older states made with the wrong mapper won't load on X24C01, Game Gear
 93C46 or Codemasters boards. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
 

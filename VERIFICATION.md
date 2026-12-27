@@ -71,13 +71,15 @@ pad IDs, polling and TH reads is Genesis Plus GX `51348f65738b0c75f4b8b4488fbc67
   The same lifecycle covers parallel SRAM guest writes, state-only ownership,
   full-context replay and cold reload on all three systems. This tests the
   core ABI, not a frontend's policy after `retro_unserialize` returns false.
-- **Serial EEPROM is outside the standard-board implementation.** In the
+- **Serial EEPROM was outside this earlier verification.** In the
   same GX revision, `core/cart_hw/eeprom_i2c.c` uses a product/mapper table
   plus an `RA` fallback (`0xe8` at `0x1b2` or end minus start below two);
   `md_cart.c` selects SPI for T-5740 and `sms_cart.c` selects Game Gear
   93C46 by CRC. No obvious I²C or 93C46 table title matches the public
   Genesis or GG acceptance plans. Titles alone cannot exclude a board or
-  header fallback. `src/cartridge.rs` tests that an `RA e8` header exposes
-  no parallel RAM, but has no serial protocol or mapper database. Other
-  short ranges and large 8-bit images can still expose ordinary SRAM; its
-  presence does not imply EEPROM support. No private images were inspected.
+  header fallback. Current `libretro/tests/parity.rs` checks synthetic
+  Genesis guests for the split VA20 ROM wiring and Sega X24C01 through
+  both adapters, including writes and a cold read of host-restored
+  storage. `src/genesis.rs` checks
+  mid-byte state and page wrap. These tests do not establish support for
+  other I²C boards, SPI or private save-file formats.

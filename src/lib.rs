@@ -28,6 +28,7 @@ mod sms;
 mod sound;
 #[cfg(test)]
 mod tests;
+mod x24c01;
 mod ym2612;
 mod z80;
 

@@ -56,6 +56,62 @@ fn genesis() -> Vec<u8> {
     rom
 }
 
+fn genesis_split() -> Vec<u8> {
+    let mut rom = genesis();
+    rom.resize(0x80000, 0);
+    // Run the same SRAM guest from the packed upper half, selected by VA20.
+    rom[4..8].copy_from_slice(&0x100200u32.to_be_bytes());
+    rom[0x1a4..0x1a8].copy_from_slice(&0x13ffffu32.to_be_bytes());
+    rom.copy_within(0x200..0x8000, 0x40200);
+    rom[0x200..0x8000].fill(0);
+    rom[0x200..0x202].copy_from_slice(&0x60feu16.to_be_bytes()); // lower mirror loops
+    let checksum = rom[0x200..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .fold(0u16, |sum, &pair| {
+            sum.wrapping_add(u16::from_be_bytes(pair))
+        });
+    rom[0x18e..0x190].copy_from_slice(&checksum.to_be_bytes());
+    rom
+}
+
+fn genesis_serial() -> Vec<u8> {
+    fn drive(code: &mut Vec<u8>, pins: u8) {
+        code.extend([0x13, 0xfc, 0, pins, 0, 0x20, 0, 1]); // MOVE.B #pins,$200001
+    }
+    fn send(code: &mut Vec<u8>, byte: u8) {
+        for shift in (0..8).rev() {
+            let bit = (byte >> shift) & 1;
+            drive(code, bit);
+            drive(code, bit | 2);
+        }
+        drive(code, 1);
+        drive(code, 3); // release SDA for ACK
+    }
+    let mut rom = genesis();
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
+    let mut code = vec![];
+    drive(&mut code, 2); // START
+    send(&mut code, 0); // write cell zero
+    send(&mut code, 0x5a);
+    drive(&mut code, 2); // repeated START
+    send(&mut code, 7); // read host marker at cell three
+    code.extend([0x70, 0]); // MOVEQ #0,D0
+    for _ in 0..8 {
+        drive(&mut code, 1);
+        drive(&mut code, 3);
+        code.extend([0xd0, 0, 0x80, 0x39, 0, 0x20, 0, 1]); // ADD.B D0,D0; OR.B $200001,D0
+    }
+    for pins in [1, 3, 0, 2, 3] {
+        // NACK, STOP
+        drive(&mut code, pins);
+    }
+    code.extend([0x13, 0xc0, 0, 0xff, 0, 4, 0x60, 0xfe]); // MOVE.B D0,$ff0004; BRA.S *
+    rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+    rom
+}
+
 fn check_boundary(native: &mut Native) -> Vec<u8> {
     support::check_av(native.session().av_info());
     support::check_memory(sys::RETRO_MEMORY_SYSTEM_RAM, native.session().system_ram());
@@ -186,12 +242,16 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     let sms_battery = battery_cart(0x4e);
     let gg_battery = battery_cart(0x6e);
     let md = genesis();
+    let serial = genesis_serial();
+    let split = genesis_split();
     support::init();
     let cases = [
         (Content::None, 0),
         (Content::Bytes(&sms), 0),
         (Content::Bytes(&gg), 0),
         (Content::Bytes(&md), 4),
+        (Content::Bytes(&serial), 128),
+        (Content::Bytes(&split), 4),
         (Content::Bytes(&sms_battery), 32768),
         (Content::Bytes(&gg_battery), 32768),
     ];

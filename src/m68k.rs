@@ -24,7 +24,7 @@ pub(crate) trait Bus {
     #[cfg(feature = "diagnostics")]
     fn trace_refresh(&mut self, _at: u64, _wait: u64) {}
     fn instruction(&mut self, _at: u64, _duration: u64) {}
-    fn read8(&mut self, at: u64, addr: u32) -> u8;
+    fn read8(&mut self, at: u64, addr: u32, pc: u32) -> u8;
     fn read16(&mut self, at: u64, addr: u32) -> u16;
     fn write8(&mut self, at: u64, addr: u32, value: u8);
     fn write16(&mut self, at: u64, addr: u32, value: u16);
@@ -144,6 +144,10 @@ enum Fault {
 type Exec<T = ()> = Result<T, Fault>;
 
 impl M68k {
+    pub(crate) fn pc(&self) -> u32 {
+        self.pc
+    }
+
     pub(crate) fn reset(&mut self, bus: &mut impl Bus) {
         self.stopped = false;
         self.delayed_irq = 0;

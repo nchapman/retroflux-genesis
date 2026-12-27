@@ -99,7 +99,7 @@ impl M68k {
 
     pub(super) fn read(&self, bus: &mut impl Bus, addr: u32, size: Size) -> Exec<u32> {
         if size == Byte {
-            return Ok(bus.read8(self.ticks, addr & ADDRESS).into());
+            return Ok(bus.read8(self.ticks, addr & ADDRESS, self.pc).into());
         }
         if addr & 1 != 0 {
             return Err(Fault::Address(addr, true));

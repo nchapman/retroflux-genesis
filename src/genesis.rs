@@ -43,6 +43,8 @@ pub(crate) struct Bus {
     zirq: bool,
     zhold: bool,
     zphase: u64,
+    // Stable for the duration of each Z80 slice; used by banked open-bus reads.
+    main_pc: u32,
     wait: u64,
     dispatch: u64,
     duration: u64,
@@ -72,6 +74,7 @@ impl Genesis {
             zirq: false,
             zhold: false,
             zphase: 0,
+            main_pc: 0,
             wait: 0,
             dispatch: 0,
             duration: 0,
@@ -211,6 +214,7 @@ impl Genesis {
 
     fn run_sub(&mut self, end: u64) {
         let b = &mut self.bus;
+        b.main_pc = self.main.pc();
         while self.sub.ticks < end {
             self.sub.step(b);
             b.zphase = 0;
@@ -242,6 +246,11 @@ impl Genesis {
     pub fn state_bytes(&self) -> usize {
         Self::SIZE
             + self.low_pass.map_or(0, |_| <[i16; 2]>::SIZE)
+            + self
+                .bus
+                .board
+                .serial
+                .map_or(0, |_| crate::x24c01::X24c01::SIZE)
             + self.bus.board.banks.map_or(0, |_| <[u8; 7]>::SIZE)
     }
 
@@ -261,6 +270,9 @@ impl Genesis {
         w.write(&b.board.control)?;
         if let Some(banks) = &b.board.banks {
             w.write(banks)?;
+        }
+        if let Some(chip) = &b.board.serial {
+            w.write(chip)?;
         }
         w.bytes(&b.io)?;
         w.write(&b.pads)?;
@@ -292,6 +304,7 @@ impl Genesis {
         if banks.is_some_and(|b| b.iter().any(|&page| page > 15)) {
             return Err("invalid SSF page".into());
         }
+        let serial = self.bus.board.serial.map(|_| r.read()).transpose()?;
         let io = r.read()?;
         let pads = r.read()?;
         let reset_clock = r.read()?;
@@ -327,6 +340,7 @@ impl Genesis {
         b.released = released;
         b.board.control = control;
         b.board.banks = banks;
+        b.board.serial = serial;
         b.io = io;
         b.pads = pads;
         Ok(())
@@ -547,12 +561,12 @@ impl Bus {
         let a = addr & 0xffffff;
         match a {
             0..=0x7fffff => {
-                if let Some(cell) = self.board.write_cell(a) {
-                    #[cfg(feature = "diagnostics")]
-                    let before = *cell;
-                    *cell = v;
-                    #[cfg(feature = "diagnostics")]
-                    self.probe.store(at, self.main_mapping(a), before, v);
+                let _change = self.board.write(a, v);
+                #[cfg(feature = "diagnostics")]
+                if let Some((i, before, after)) = _change {
+                    let mut address = self.main_mapping(a);
+                    address.physical = location("save", i);
+                    self.probe.store(at, address, before, after);
                 }
             }
             0xa00000..=0xa0ffff if self.granted() => {
@@ -612,9 +626,17 @@ impl m68k::Bus for Bus {
         self.probe
             .irq(self.video.time(), Owner::M68k, irq, self.video.irq());
     }
-    fn read8(&mut self, at: u64, addr: u32) -> u8 {
+    fn read8(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         count!(short_read);
-        let v = self.read_byte(at, addr);
+        // GX mem68k.c m68k_read_bus_8: only a byte access on the undriven
+        // upper lane sees the instruction stream. Word reads return D0 alone.
+        let v =
+            if self.board.serial.is_some() && (0x200000..0x400000).contains(&addr) && addr & 1 == 0
+            {
+                self.physical(pc & 0xffffff)
+            } else {
+                self.read_byte(at, addr)
+            };
         #[cfg(feature = "diagnostics")]
         self.trace_read(at, addr & 0xffffff, Byte(v));
         v
@@ -710,7 +732,7 @@ impl z80::Bus for Bus {
             self.probe.banked = Some(a);
         }
         let addr = self.main_address(a);
-        m68k::Bus::read8(self, at, addr)
+        m68k::Bus::read8(self, at, addr, self.main_pc)
     }
     fn write(&mut self, at: u64, a: u16, v: u8) {
         let at = at.max(self.zphase);
@@ -741,6 +763,62 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::m68k::Bus as _;
+
+    #[test]
+    fn serial_upper_byte_floats_but_word_reads_only_drive_d0() {
+        let mut rom = vec![0; 1024];
+        rom[4..8].copy_from_slice(&0x200u32.to_be_bytes());
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
+        rom[0x200..0x20c].copy_from_slice(&[
+            0x13, 0xf9, 0, 0x20, 0, 0, // MOVE.B $200000,...
+            0xab, 0xff, 0, 4, // ...$abff0004
+            0x60, 0xfe,
+        ]);
+        let mut md = Genesis::new(&rom, false);
+        md.frame([0; 2], &mut vec![]);
+        assert_eq!(md.bus.ram[4], 0xab); // destination extension word
+        assert_eq!(md.bus.read16(0, 0x200000), 1);
+    }
+
+    #[test]
+    fn serial_transfer_resumes_mid_byte_without_rewinding_storage() {
+        let mut rom = vec![0; 512];
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
+        let mut md = Genesis::new(&rom, false);
+        md.bus.write8(0, 0x200000, 2); // upper lane disconnected
+        assert_eq!(md.bus.read16(0, 0x200000), 1);
+        md.bus.write16(0, 0x200000, 2); // START
+        let send = |bus: &mut Bus, byte: u8, bits: u8| {
+            for shift in (0..bits).rev() {
+                let bit = (byte >> shift) & 1;
+                bus.write8(0, 0x3fffff, bit);
+                bus.write8(0, 0x200001, bit | 2);
+            }
+        };
+        let ack = |bus: &mut Bus| {
+            bus.write16(0, 0x200000, 1);
+            bus.write16(0, 0x200000, 3);
+            assert_eq!(bus.read16(0, 0x200000), 0);
+        };
+        send(&mut md.bus, 14, 8); // write address 7
+        ack(&mut md.bus);
+        send(&mut md.bus, 0xa, 4);
+        let mut state = vec![0; md.state_bytes()];
+        let mut writer = Writer::new(&mut state);
+        md.encode(&mut writer).unwrap();
+        writer.finish().unwrap();
+        send(&mut md.bus, 5, 4);
+        assert_eq!(md.bus.board.save[7], 0xff);
+        ack(&mut md.bus);
+        send(&mut md.bus, 0x42, 8);
+        ack(&mut md.bus);
+        md.restore(Reader::new(&state)).unwrap();
+        assert_eq!(md.bus.board.save[7], 0xa5);
+        assert_eq!(md.bus.board.save[4], 0x42); // page wrap
+        send(&mut md.bus, 3, 4);
+        ack(&mut md.bus);
+        assert_eq!(md.bus.board.save[7], 0xa3);
+    }
 
     #[test]
     fn forty_megabit_board_pages_reset_and_restore_independently() {
@@ -966,8 +1044,8 @@ mod tests {
         let next = line + LINE;
         b.video.advance(next - 10);
         b.instruction(next + 4, 112);
-        assert_eq!(b.read8(next + 4, 0xc00008), 1);
-        assert_eq!(b.read8(next + 4, 0xc00009), 0xa5);
+        assert_eq!(b.read8(next + 4, 0xc00008, 0), 1);
+        assert_eq!(b.read8(next + 4, 0xc00009, 0), 0xa5);
         assert_eq!(b.video.time(), next - 10);
     }
 
