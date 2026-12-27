@@ -12,8 +12,10 @@ Play Sega Genesis (Mega Drive), Master System and Game Gear cartridges with this
    libretro frontend. In RetroArch, put the library in **Cores** and the
    `.info` file in **Core Info**.
 3. Open your own NTSC-U cartridge image (`.md`, `.gen`, `.bin`, `.sms` or
-   `.gg`). **No BIOS is needed.** If the header is missing or ambiguous,
-   choose the system in [Settings](#settings) and reload.
+   `.gg`). **No BIOS is needed.** If the header is missing or lacks a
+   region code, `auto` also checks for Z80 startup code and Master System
+   Pause or Game Gear Start handling. If detection fails or picks the wrong
+   system, choose the system in [Settings](#settings) and reload.
 
 Without content, the core displays a moving bar and plays a stereo tone.
 Genesis FM is enabled. Master System FM, PAL, specialty boards and Sega CD
@@ -25,7 +27,7 @@ Set these core options before loading a cartridge:
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default, reads the header), `sms`, `gg`, `genesis` |
+| `retroflux_genesis_system` | `auto` (default, checks header then startup code), `sms`, `gg`, `genesis` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
 | `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
 

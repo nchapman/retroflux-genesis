@@ -21,6 +21,10 @@ impl Vdp {
 
     pub(super) fn compose(&mut self, y: u16, vscroll: u8) {
         if self.reg[1] & 0x40 != 0 {
+            if self.graphics_two() {
+                self.draw_graphics_two(usize::from(y));
+                return;
+            }
             self.background(usize::from(y), vscroll);
             count!(active);
             self.objects(y);
@@ -43,6 +47,10 @@ impl Vdp {
         }
         let start = (y - top) * width;
         count!(mapped, width as u64);
+        if self.graphics_two() {
+            self.map_graphics_two(start);
+            return;
+        }
         let dst = &mut self.screen[start..start + width];
         let border = 16 + usize::from(self.reg[7] & 15);
         for (pixel, &index) in dst.iter_mut().zip(&self.row[left..]) {
@@ -93,6 +101,10 @@ impl Vdp {
     }
 
     pub(super) fn parse_sprites(&mut self, y: i16) {
+        if self.graphics_two() {
+            self.parse_tms_sprites(y);
+            return;
+        }
         let bank = ((y + 1) & 1) as usize;
         let table = usize::from(self.reg[5] & 0x7e) << 7;
         let tall = self.reg[1] & 2 != 0;

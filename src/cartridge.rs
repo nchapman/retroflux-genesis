@@ -32,6 +32,44 @@ fn valid_genesis_size(len: usize) -> bool {
     len.is_multiple_of(2) && matches!(len, 512..=0x400000 | SSF_SIZE)
 }
 
+// GX 51348f6 loadrom.c can inspect a filename. Our SDK receives only bytes.
+// For missing region information require Z80 startup, VDP control writes
+// and evidence of which physical Start/Pause circuit the program uses.
+fn eight_bit_startup(rom: &[u8]) -> Option<System> {
+    let bank = &rom[..rom.len().min(0x4000)];
+    let reset = vector(bank, 0)?;
+    let im1 = matches!(
+        reset,
+        [0xf3, 0xed, 0x56, ..] | [0xed, 0x56, 0xf3, ..] | [0xf3, 0x31, _, _, 0xed, 0x56, ..]
+    );
+    if !im1 || !bank.windows(2).any(|op| op == [0xd3, 0xbf]) {
+        return None;
+    }
+    // IN A,($00); AND $80; JR Z/NZ tests the handheld Start bit.
+    let start = bank
+        .windows(5)
+        .any(|op| matches!(op, [0xdb, 0, 0xe6, 0x80, 0x20 | 0x28]));
+    let pause = vector(bank, 0x66).is_some_and(|handler| {
+        handler
+            .windows(2)
+            .take(64)
+            .any(|op| matches!(op, [0xed, 0x45] | [0xfb, 0xc9]))
+    });
+    match (start, pause) {
+        (true, false) => Some(System::Gear),
+        (false, true) => Some(System::Sms),
+        _ => None,
+    }
+}
+
+fn vector(bank: &[u8], offset: usize) -> Option<&[u8]> {
+    let entry = bank.get(offset..)?;
+    match entry {
+        [0xc3, lo, hi, ..] => bank.get(usize::from(u16::from_le_bytes([*lo, *hi]))..),
+        _ => Some(entry),
+    }
+}
+
 impl System {
     pub fn resolve(rom: &[u8], requested: &str) -> Result<Self, &'static str> {
         let md = rom
@@ -49,6 +87,8 @@ impl System {
                 (true, None) => Self::Genesis,
                 (false, Some(3 | 4)) => Self::Sms,
                 (false, Some(5..=7)) => Self::Gear,
+                (false, None | Some(0)) => eight_bit_startup(rom)
+                    .ok_or("ambiguous or missing Sega header; select the cartridge system")?,
                 _ => return Err("ambiguous or missing Sega header; select the cartridge system"),
             },
             _ => return Err("unknown Sega system"),
@@ -507,6 +547,32 @@ impl Linear {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn headerless_pause_handler_identifies_sms_after_a_reset_jump() {
+        let mut rom = vec![0; 32768];
+        rom[..3].copy_from_slice(&[0xc3, 0x80, 0x01]);
+        rom[0x180..0x185].copy_from_slice(&[0xf3, 0xed, 0x56, 0xd3, 0xbf]);
+        assert!(System::resolve(&rom, "auto").is_err());
+        rom[0x66..0x69].copy_from_slice(&[0xc3, 0, 2]);
+        rom[0x200..0x204].copy_from_slice(&[0xf5, 0xf1, 0xed, 0x45]);
+        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Sms));
+        assert_eq!(System::resolve(&rom, "gg"), Ok(System::Gear));
+        rom[0x67..0x69].fill(0xff);
+        assert!(System::resolve(&rom, "auto").is_err());
+    }
+
+    #[test]
+    fn handheld_start_poll_disambiguates_unspecified_region() {
+        let mut rom = vec![0; 32768];
+        rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        rom[..5].copy_from_slice(&[0xed, 0x56, 0xf3, 0xd3, 0xbf]);
+        assert!(System::resolve(&rom, "auto").is_err());
+        rom[0x210..0x215].copy_from_slice(&[0xdb, 0, 0xe6, 0x80, 0x20]);
+        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Gear));
+        rom[0x7fff] = 0x40;
+        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Sms));
+    }
+
     #[test]
     fn header_is_bounded_and_ambiguity_requires_explicit_selection() {
         let mut rom = vec![0; 32768];

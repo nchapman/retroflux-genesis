@@ -18,6 +18,36 @@ fn write(v: &mut Vdp, address: u16, bytes: &[u8]) {
 }
 
 #[test]
+fn graphics_two_uses_each_screen_thirds_pattern_and_color_rows() {
+    let mut v = Vdp::new(false);
+    for reg in [0x8002, 0x8140, 0x820e, 0x83ff, 0x8403, 0x8576, 0x870f] {
+        command(&mut v, reg);
+    }
+    write(&mut v, 0x7800 + 256, &[1]);
+    write(&mut v, 0x4808, &[0x80]);
+    write(&mut v, 0x6808, &[0x40]);
+    v.render(64);
+    assert_eq!(
+        &v.pixels()[64 * 256..64 * 256 + 2],
+        &[rgb565(0, 0, 5), rgb565(15, 15, 15)]
+    );
+}
+
+#[test]
+fn graphics_two_latches_sprite_color_and_early_clock() {
+    let mut v = Vdp::new(false);
+    for reg in [0x8002, 0x8142, 0x820e, 0x83ff, 0x8403, 0x8576, 0x8603] {
+        command(&mut v, reg);
+    }
+    write(&mut v, 0x7b00, &[0, 36, 3, 0x8f, 208]);
+    write(&mut v, 0x5810, &[0x80]);
+    v.parse_sprites(0);
+    write(&mut v, 0x7b03, &[0]);
+    v.render(1);
+    assert_eq!(v.pixels()[256 + 12], rgb565(15, 15, 15));
+}
+
+#[test]
 fn buffered_read_wrap_and_interrupted_command() {
     let mut v = Vdp::new(false);
     write(&mut v, 0x7fff, &[0xba, 0xdc]);
