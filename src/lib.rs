@@ -125,6 +125,9 @@ impl Hardware {
                 // different power-on latch and no RAM mirrors or upper ROM remap.
                 if m.bus.board.ea_sram() {
                     pads + 7
+                } else if m.bus.board.default_sram() {
+                    // Old snapshots mapped only ROM at $200000.
+                    pads + 11
                 } else {
                     pads
                 }

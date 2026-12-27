@@ -53,8 +53,12 @@ replay. Parallel SRAM is supported. On `main`, the core also supports
 EA mirrored SRAM between two ROM chips, Game Gear 93C46 and Genesis
 Sega X24C01 serial EEPROM. The Genesis core checks board IDs as well as
 the backup header. Other Genesis EEPROM types and wiring are not supported.
-Older states made with the wrong mapper won't load on EA mirrored SRAM,
-X24C01, Game Gear 93C46 or Codemasters boards. See the
+
+For 2 MiB Genesis images without a backup declaration or recognized serial
+board, `main` maps 64 KiB of SRAM immediately after ROM. This can expose
+save RAM even on games that never write it. Older states made with the wrong
+mapper won't load on these boards, EA mirrored SRAM, X24C01, Game Gear
+93C46 or Codemasters boards. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
 
 ## Build and test

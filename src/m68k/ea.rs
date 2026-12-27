@@ -80,11 +80,11 @@ impl M68k {
         let value = if self.pc == self.pref_addr {
             self.pref_word
         } else {
-            bus.read16(self.ticks, self.pc & 0xff_fffe)
+            bus.read16(self.ticks, self.pc & 0xff_fffe, self.pc)
         };
         self.pc = self.pc.wrapping_add(2);
         self.pref_addr = self.pc;
-        self.pref_word = bus.read16(self.ticks, self.pc & 0xff_fffe);
+        self.pref_word = bus.read16(self.ticks, self.pc & 0xff_fffe, self.pc);
         value
     }
 
@@ -104,9 +104,9 @@ impl M68k {
         if addr & 1 != 0 {
             return Err(Fault::Address(addr, true));
         }
-        let first = u32::from(bus.read16(self.ticks, addr & ADDRESS));
+        let first = u32::from(bus.read16(self.ticks, addr & ADDRESS, self.pc));
         Ok(if size == Long {
-            first << 16 | u32::from(bus.read16(self.ticks, addr.wrapping_add(2) & ADDRESS))
+            first << 16 | u32::from(bus.read16(self.ticks, addr.wrapping_add(2) & ADDRESS, self.pc))
         } else {
             first
         })

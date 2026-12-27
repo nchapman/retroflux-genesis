@@ -256,6 +256,12 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     let sms_battery = battery_cart(0x4e);
     let gg_battery = battery_cart(0x6e);
     let md = genesis();
+    let mut default_sram = md.clone();
+    default_sram.resize(0x200000, 0);
+    default_sram[0x1b0..0x1bc].fill(0);
+    // Both byte lanes are connected: host cells 0 and 3 are $200000 and $200003.
+    default_sram[0x207] = 0;
+    default_sram[0x20d] = 3;
     let serial = genesis_serial();
     let mut catalog_serial = serial.clone();
     catalog_serial[0x182..0x18e].copy_from_slice(b" 00004076-00");
@@ -268,6 +274,7 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         (Content::Bytes(&sms), 0),
         (Content::Bytes(&gg), 0),
         (Content::Bytes(&md), 4),
+        (Content::Bytes(&default_sram), 65536),
         (Content::Bytes(&serial), 128),
         (Content::Bytes(&catalog_serial), 128),
         (Content::Bytes(&ea), 32768),

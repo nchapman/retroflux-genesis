@@ -44,12 +44,25 @@ fn cold_start_and_interrupt_priority() {
     v.advance(FRAME + 770);
     assert_eq!(v.read_status() & 128, 128);
     assert_eq!(v.irq(), 6);
-    v.acknowledge(6);
+    v.acknowledge();
     assert_eq!(v.irq(), 4);
-    v.acknowledge(4);
+    v.acknowledge();
     assert_eq!(v.irq(), 0);
     v.advance(FRAME * 2);
     assert_eq!(v.height(), 224);
+}
+
+#[test]
+fn hint_masked_after_sampling_is_still_acknowledged() {
+    let mut v = setup();
+    v.write_control(0x8014);
+    v.write_control(0x8a00);
+    v.advance(70 * LINE);
+    assert_eq!(v.irq(), 4);
+    v.write_control(0x8004);
+    v.acknowledge();
+    v.write_control(0x8014);
+    assert_eq!(v.irq(), 0);
 }
 
 #[test]

@@ -73,8 +73,19 @@ fn ea_window_rejects_legacy_linear_profiles_even_with_the_same_save_size() {
     rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
     rom[0x182..0x18e].copy_from_slice(b" T-172026-00");
     rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\xff\xff");
+    reject_legacy_linear_profiles(&rom);
+}
+
+#[test]
+fn default_sram_rejects_legacy_rom_only_profiles() {
+    let mut rom = vec![0; 0x200000];
+    rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+    reject_legacy_linear_profiles(&rom);
+}
+
+fn reject_legacy_linear_profiles(rom: &[u8]) {
     for (pad, old_profile) in [("3-button", 3), ("6-button", 4)] {
-        let mut core = Core::load_configured(Content::Bytes(&rom), &[(PAD, pad)]).unwrap();
+        let mut core = Core::load_configured(Content::Bytes(rom), &[(PAD, pad)]).unwrap();
         let mut state = vec![0; core.state_bytes()];
         core.serialize(&mut state).unwrap();
         let (body, hash) = state.split_at_mut(core.state_bytes() - DIGEST);

@@ -40,7 +40,7 @@ impl Bus for Ram {
         self.bytes[a as usize & 0xfff]
     }
 
-    fn read16(&mut self, at: u64, a: u32) -> u16 {
+    fn read16(&mut self, at: u64, a: u32, _pc: u32) -> u16 {
         self.events.push((at, Read16(a)));
         self.word(a as usize & 0xfff)
     }

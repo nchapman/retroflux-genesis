@@ -70,11 +70,25 @@ fn vector(bank: &[u8], offset: usize) -> Option<&[u8]> {
     }
 }
 
+// GX 51348f6 loadrom.c defaults to MD based on extension. Without a
+// filename, accept a blank console name only when the other MD fields
+// agree, including exact ROM extent and the standard work RAM window.
+fn unnamed_genesis(rom: &[u8]) -> bool {
+    valid_genesis_size(rom.len())
+        && rom[0x100..0x110] == [b' '; 16]
+        && &rom[0x110..0x113] == b"(C)"
+        && &rom[0x180..0x183] == b"GM "
+        && rom[0x1a0..0x1a4] == [0; 4]
+        && rom[0x1a4..0x1a8] == (rom.len() as u32 - 1).to_be_bytes()
+        && rom[0x1a8..0x1b0] == [0, 255, 0, 0, 0, 255, 255, 255]
+}
+
 impl System {
     pub fn resolve(rom: &[u8], requested: &str) -> Result<Self, &'static str> {
         let md = rom
             .get(0x100..0x110)
-            .is_some_and(|s| s.trim_ascii_start().starts_with(b"SEGA"));
+            .is_some_and(|s| s.trim_ascii_start().starts_with(b"SEGA"))
+            || unnamed_genesis(rom);
         let header = [0x2000, 0x4000, 0x8000]
             .into_iter()
             .filter_map(|end| rom.get(end - 16..end))
@@ -326,6 +340,7 @@ fn sega_serial(product: &[u8], parallel: bool) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
     Linear,
+    DefaultSram,
     Split,
     EaSram { packed: bool },
 }
@@ -351,7 +366,6 @@ impl Linear {
     pub fn new(rom: &[u8]) -> Self {
         let address = |i: usize| u32::from_be_bytes([0, rom[i + 1], rom[i + 2], rom[i + 3]]);
         let (start, end) = (address(0x1b4), address(0x1b8));
-        let shift = u32::from(start & 1 == end & 1);
         let backup = &rom[0x1b0..0x1b2] == b"RA";
         // GX eeprom_i2c_init: restrict the fallback to Sega's two-megabyte
         // ROM window and low-byte serial port, not other manufacturers' maps.
@@ -362,8 +376,22 @@ impl Linear {
                     && matches!(start, 0x200000 | 0x200001)
                     && start <= end
                     && (rom[0x1b2] == 0xe8 || end - start < 2)));
+        // GX 51348f6 sram_init and md_cart_init: a board without a
+        // backup declaration can still decode a full 64 KiB RAM bank.
+        // Cover the contiguous 2 MiB ROM + RAM layout here. Smaller
+        // images also include ROM-only boards with mirrors at $200000.
+        let default_sram =
+            rom.len() == 0x200000 && !serial && !backup && &rom[0x1b0..0x1b2] != b"FL";
+        let (start, end) = if default_sram {
+            (0x200000, 0x20ffff)
+        } else {
+            (start, end)
+        };
+        let shift = u32::from(start & 1 == end & 1);
         let size = if serial {
             128
+        } else if default_sram {
+            65536
         } else if backup
             && start <= end
             && end < 0x800000
@@ -376,7 +404,9 @@ impl Linear {
         };
         // GX md_cart.c: these EA boards decode a megabyte-wide RAM
         // window between a 2 MiB and a 1 MiB mask ROM.
-        let layout = if split_rom(rom) {
+        let layout = if default_sram {
+            Layout::DefaultSram
+        } else if split_rom(rom) {
             Layout::Split
         } else if matches!(product, b"T-172026" | b"T-172116")
             && matches!(rom.len(), 0x300000 | 0x400000)
@@ -426,6 +456,10 @@ impl Linear {
             return None;
         }
         Some(u16::from_be_bytes([self.rom[i], self.rom[i + 1]]))
+    }
+
+    pub fn default_sram(&self) -> bool {
+        self.layout == Layout::DefaultSram
     }
 
     pub fn ea_sram(&self) -> bool {
@@ -584,6 +618,26 @@ mod tests {
         assert!(System::resolve(&rom, "auto").is_err());
         assert_eq!(System::resolve(&rom, "sms"), Ok(System::Sms));
     }
+
+    #[test]
+    fn blank_console_field_requires_a_consistent_genesis_header() {
+        let mut rom = vec![0; 32768];
+        rom[0x100..0x110].fill(b' ');
+        rom[0x110..0x113].copy_from_slice(b"(C)");
+        rom[0x180..0x183].copy_from_slice(b"GM ");
+        rom[0x1a4..0x1a8].copy_from_slice(&0x7fffu32.to_be_bytes());
+        rom[0x1a8..0x1b0].copy_from_slice(&[0, 255, 0, 0, 0, 255, 255, 255]);
+        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Genesis));
+        assert!(System::resolve(&rom[..0x1a5], "auto").is_err());
+        rom[0x1a7] = 0;
+        assert!(System::resolve(&rom, "auto").is_err());
+        rom[0x1a7] = 255;
+        rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        rom[0x7fff] = 0x40;
+        assert!(System::resolve(&rom, "auto").is_err());
+        assert_eq!(System::resolve(&rom, "sms"), Ok(System::Sms));
+    }
+
     #[test]
     fn microwire_uses_serial_io_instead_of_parallel_ram() {
         let mut board = Sega8::new(&vec![0x55; 65536], true);
@@ -750,6 +804,32 @@ mod tests {
         rom[0x18f] ^= 1;
         rom[0x1a4..0x1a8].copy_from_slice(&0x7ffffu32.to_be_bytes());
         assert_eq!(Linear::new(&rom).read(0x40200), 0x34);
+    }
+
+    #[test]
+    fn default_sram_begins_after_two_megabytes_and_uses_both_lanes() {
+        let mut rom = vec![0; 0x200000];
+        let mut board = Linear::new(&rom);
+        assert_eq!(board.save.len(), 65536);
+        assert_eq!(board.read(0x200000), 0xff);
+        board.write(0x200000, 0x12);
+        board.write(0x20ffff, 0x34);
+        assert_eq!((board.save[0], board.save[65535]), (0x12, 0x34));
+        assert_eq!(board.read(0x210000), 0);
+        board.write_control(0xa130f1, 0);
+        assert_eq!(board.read(0x200000), 0);
+        board.write_control(0xa130f1, 3);
+        board.write(0x200000, 0x56);
+        assert_eq!(board.read(0x200000), 0x12);
+
+        rom[0x182..0x18e].copy_from_slice(b" MK-1215 -00");
+        assert_eq!(Linear::new(&rom).save.len(), 128);
+        rom[0x182..0x18e].fill(0);
+        rom[0x1b0..0x1b2].copy_from_slice(b"FL");
+        assert!(Linear::new(&rom).save.is_empty());
+        rom[0x1b0..0x1b2].fill(0);
+        rom.extend_from_slice(&[0x12, 0x34]);
+        assert!(Linear::new(&rom).save.is_empty());
     }
 
     #[test]

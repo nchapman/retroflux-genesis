@@ -325,11 +325,14 @@ impl Vdp {
             0
         }
     }
-    pub(crate) fn acknowledge(&mut self, level: u8) {
-        match level {
-            6 => self.vint = false,
-            4 => self.hint = false,
-            _ => {}
+    // GX 51348f6 vdp_68k_irq_ack: the CPU has already sampled its
+    // vector, but a control write in the latency slot can enable VINT.
+    // Enabled VINT wins IACK; otherwise clear HINT even if now masked.
+    pub(crate) fn acknowledge(&mut self) {
+        if self.irq() == 6 {
+            self.vint = false;
+        } else {
+            self.hint = false;
         }
     }
     pub(crate) fn read_status(&mut self) -> u16 {

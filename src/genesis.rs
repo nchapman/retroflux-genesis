@@ -369,6 +369,11 @@ impl Bus {
     fn granted(&self) -> bool {
         self.released && self.request
     }
+    // GX 51348f6 mem68k.c: only D8 is connected to BUSACK. The
+    // other lines retain the instruction stream at the operand's PC.
+    fn bus_ack(&self, pc: u32) -> u16 {
+        (self.data_word(pc & 0xff_fffe) & !0x0100) | (u16::from(!self.granted()) << 8)
+    }
     fn io_read(&self, at: u64, i: usize) -> u8 {
         if !(1..=3).contains(&i) {
             return self.io[i];
@@ -542,7 +547,7 @@ impl Bus {
     }
 
     // Word operations can use byte handlers without issuing extra attempts.
-    fn read_byte(&mut self, at: u64, addr: u32) -> u8 {
+    fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
         match a {
             0xa00000..=0xa0ffff if self.granted() => {
@@ -552,7 +557,7 @@ impl Bus {
                 self.local_read(at + self.wait, a as u16 & 0x7fff)
             }
             0xa10000..=0xa1001f => self.io_read(at, (a as usize >> 1) & 15),
-            0xa11100..=0xa111ff if a & 1 == 0 => u8::from(!self.granted()),
+            0xa11100..=0xa111ff => self.bus_ack(pc).to_be_bytes()[a as usize & 1],
             0xc00000..=0xdfffff if a & 0xe0 == 0 => {
                 self.vdp_read(at, a).to_be_bytes()[a as usize & 1]
             }
@@ -620,10 +625,10 @@ impl m68k::Bus for Bus {
     fn irq(&self) -> u8 {
         self.video.irq()
     }
-    fn acknowledge(&mut self, level: u8) {
+    fn acknowledge(&mut self, _level: u8) {
         #[cfg(feature = "diagnostics")]
         let irq = self.video.irq();
-        self.video.acknowledge(level);
+        self.video.acknowledge();
         #[cfg(feature = "diagnostics")]
         self.probe
             .irq(self.video.time(), Owner::M68k, irq, self.video.irq());
@@ -637,18 +642,18 @@ impl m68k::Bus for Bus {
             {
                 self.physical(pc & 0xffffff)
             } else {
-                self.read_byte(at, addr)
+                self.read_byte(at, addr, pc)
             };
         #[cfg(feature = "diagnostics")]
         self.trace_read(at, addr & 0xffffff, Byte(v));
         v
     }
-    fn read16(&mut self, at: u64, addr: u32) -> u16 {
+    fn read16(&mut self, at: u64, addr: u32, pc: u32) -> u16 {
         count!(long_read);
         let a = addr & 0xffffff;
         let value = match a {
-            0xa00000..=0xa1001f => u16::from(self.read_byte(at, a)) * 0x101,
-            0xa11100..=0xa111ff => u16::from(!self.granted()) << 8,
+            0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
+            0xa11100..=0xa111ff => self.bus_ack(pc),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a),
             _ => self.data_word(a),
         };
@@ -772,13 +777,59 @@ mod tests {
         rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\0\x02\x01\0\0\x02\x07");
         rom[0x1fe..0x202].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
         let mut md = Genesis::new(&rom, false);
-        assert_eq!(md.bus.read16(0, 0x200), 0x5678);
+        assert_eq!(md.bus.read16(0, 0x200, 0), 0x5678);
         md.bus.write_byte(0, 0xa130f1, 1);
         md.bus.write_byte(0, 0x201, 0xab);
-        assert_eq!(md.bus.read16(0, 0x1fe), 0x1234);
-        assert_eq!(md.bus.read16(0, 0x200), 0x56ab);
+        assert_eq!(md.bus.read16(0, 0x1fe, 0), 0x1234);
+        assert_eq!(md.bus.read16(0, 0x200, 0), 0x56ab);
         md.bus.write_byte(0, 0xa130f1, 0);
-        assert_eq!(md.bus.read16(0, 0x200), 0x5678);
+        assert_eq!(md.bus.read16(0, 0x200, 0), 0x5678);
+    }
+
+    #[test]
+    fn enabling_vint_in_the_hint_latency_slot_keeps_the_sampled_vector() {
+        let mut rom = vec![0; 1024];
+        rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+        rom[28 * 4..28 * 4 + 4].copy_from_slice(&0x300u32.to_be_bytes());
+        rom[30 * 4..30 * 4 + 4].copy_from_slice(&0x380u32.to_be_bytes());
+        rom[0x200..0x214].copy_from_slice(&[
+            0x46, 0xfc, 0x20, 0, // MOVE #$2000,SR
+            0x33, 0xfc, 0x80, 0x14, 0, 0xc0, 0, 4, // enable HINT
+            0x33, 0xfc, 0x81, 0x64, 0, 0xc0, 0, 4, // enable VINT
+        ]);
+        let mut md = Genesis::new(&rom, false);
+        md.bus.video.write_control(0x8104);
+        md.bus.video.write_control(0x8a00);
+        md.bus.video.advance(FRAME + 1000);
+        md.main.ticks = md.bus.video.time();
+        for _ in 0..3 {
+            md.main.step(&mut md.bus);
+        }
+        assert_eq!(md.main.pc(), 0x300);
+        assert_eq!(md.bus.video.irq(), 4); // VINT won IACK, HINT still pending
+        md.main.step(&mut md.bus);
+        assert_eq!(md.main.pc(), 0x304); // no level-6 preemption
+    }
+
+    #[test]
+    fn busack_drives_only_d8_over_the_next_instruction_word() {
+        let mut rom = vec![0; 1024];
+        rom[4..8].copy_from_slice(&0x200u32.to_be_bytes());
+        rom[0x200..0x222].copy_from_slice(&[
+            0x33, 0xf9, 0, 0xa1, 0x11, 0, 0xaa, 0xff, 0, 0, // MOVE.W BUSACK,$aaff0000
+            0x13, 0xf9, 0, 0xa1, 0x11, 0, 0xcd, 0xff, 0, 2, // MOVE.B BUSACK,$cdff0002
+            0x10, 0x39, 0, 0xa1, 0x11, 1, // MOVE.B BUSACK+1,D0
+            0x13, 0xc0, 0, 0xff, 0, 3, // MOVE.B D0,$ff0003
+            0x60, 0xfe,
+        ]);
+        for grant in [false, true] {
+            let mut md = Genesis::new(&rom, false);
+            md.bus.released = grant;
+            md.bus.request = true;
+            md.frame([0; 2], &mut vec![]);
+            let busy = u8::from(!grant);
+            assert_eq!(&md.bus.ram[..4], &[0xaa | busy, 0xff, 0xcc | busy, 0xc0]);
+        }
     }
 
     #[test]
@@ -794,7 +845,7 @@ mod tests {
         let mut md = Genesis::new(&rom, false);
         md.frame([0; 2], &mut vec![]);
         assert_eq!(md.bus.ram[4], 0xab); // destination extension word
-        assert_eq!(md.bus.read16(0, 0x200000), 1);
+        assert_eq!(md.bus.read16(0, 0x200000, 0), 1);
     }
 
     #[test]
@@ -803,7 +854,7 @@ mod tests {
         rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
         let mut md = Genesis::new(&rom, false);
         md.bus.write8(0, 0x200000, 2); // upper lane disconnected
-        assert_eq!(md.bus.read16(0, 0x200000), 1);
+        assert_eq!(md.bus.read16(0, 0x200000, 0), 1);
         md.bus.write16(0, 0x200000, 2); // START
         let send = |bus: &mut Bus, byte: u8, bits: u8| {
             for shift in (0..bits).rev() {
@@ -815,7 +866,7 @@ mod tests {
         let ack = |bus: &mut Bus| {
             bus.write16(0, 0x200000, 1);
             bus.write16(0, 0x200000, 3);
-            assert_eq!(bus.read16(0, 0x200000), 0);
+            assert_eq!(bus.read16(0, 0x200000, 0), 0);
         };
         send(&mut md.bus, 14, 8); // write address 7
         ack(&mut md.bus);
@@ -853,7 +904,7 @@ mod tests {
         md.bus.write_byte(0, 0xa130f3, 8);
         md.bus.write16(0, 0xa130fe, 9);
         assert_eq!(md.bus.board.read(32), 0);
-        assert_eq!(md.bus.read16(0, 0x80020), 0x0800);
+        assert_eq!(md.bus.read16(0, 0x80020, 0), 0x0800);
         assert_eq!(md.bus.board.read(0x380020), 9);
         let mut state = vec![0; md.state_bytes()];
         let mut writer = Writer::new(&mut state);
@@ -1056,7 +1107,7 @@ mod tests {
         let line = 70 * LINE;
         b.video.advance(line + 770);
         b.instruction(line + 784, 112);
-        assert_eq!(b.read16(line + 784, 0xc00008), 0x0000);
+        assert_eq!(b.read16(line + 784, 0xc00008, 0), 0x0000);
 
         let next = line + LINE;
         b.video.advance(next - 10);
@@ -1160,7 +1211,7 @@ mod tests {
         b.write16(0, 0xa00000, 0xabcd);
         assert_eq!(&b.zram[..2], &[0xab, 0]);
         assert_eq!(b.wait, 7);
-        assert_eq!(b.read16(20, 0xa00000), 0xabab);
+        assert_eq!(b.read16(20, 0xa00000, 0), 0xabab);
         assert_eq!(b.wait, 14);
     }
 }
