@@ -31,6 +31,7 @@ pub(crate) struct Bus {
     memory: u8,
     control: u8,
     h_latch: u8,
+    fetched: u8,
 }
 
 impl Sms {
@@ -55,6 +56,7 @@ impl Sms {
                 memory: if gear { 0 } else { 0xa8 },
                 control: 0xff,
                 h_latch: 0,
+                fetched: 0,
             },
         }
     }
@@ -202,6 +204,10 @@ impl z80::Bus for Bus {
     fn irq(&self) -> bool {
         self.video.irq()
     }
+    fn fetch(&mut self, at: u64, addr: u16) -> u8 {
+        self.fetched = self.read(at, addr);
+        self.fetched
+    }
     fn read(&mut self, _at: u64, addr: u16) -> u8 {
         let value = self.board.read(addr);
         #[cfg(feature = "diagnostics")]
@@ -241,6 +247,10 @@ impl z80::Bus for Bus {
                 1 => self.serial[1] | (self.serial[2] & 127),
                 _ => self.serial[p as usize],
             },
+            // GX z80_unused_port_r: the reference is pinned to SYSTEM_SMS, not
+            // SYSTEM_SMS2 (which reads 0xff). Nothing drives its bus, so
+            // the port operand (or the opcode's second byte) lingers.
+            0 | 1 if !self.gear => self.fetched,
             0x40 => self.video.v_counter(),
             0x41 => self.h_latch,
             0x80 => self.video.read_data(),
@@ -308,6 +318,20 @@ mod tests {
         m.encode(&mut w).unwrap();
         w.finish().unwrap();
         bytes
+    }
+
+    #[test]
+    fn unmapped_ports_return_the_last_fetched_byte_on_the_master_system_only() {
+        for (gear, expected) in [(false, 0x01), (true, 0xff)] {
+            let mut rom = vec![0; 32768];
+            // IN A,($01); LD ($c000),A. The Game Gear maps $00-$06 only.
+            let port = if gear { 0x07 } else { 0x01 };
+            rom[..5].copy_from_slice(&[0xdb, port, 0x32, 0x00, 0xc0]);
+            let mut m = Sms::new(&rom, gear);
+            m.cpu.step(&mut m.bus);
+            m.cpu.step(&mut m.bus);
+            assert_eq!(m.bus.board.read(0xc000), expected);
+        }
     }
 
     #[test]

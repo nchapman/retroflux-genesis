@@ -173,6 +173,13 @@ impl Vdp {
             && self.now <= u64::MAX - FRAME * 64
             && self.drained.iter().all(|&t| t <= self.now + LINE * 2)
     }
+    /// Between machine frames, an unfinished bus DMA has all its words and
+    /// holds the 68000 until a later time; anything else could never finish.
+    pub(crate) fn dma_can_finish(&self) -> bool {
+        self.dma_left == 0
+            || self.dma_bank & 128 != 0
+            || (self.supplied == self.dma_left + self.consumed && self.dma_end > self.now)
+    }
     pub(crate) fn time(&self) -> u64 {
         self.now
     }
@@ -187,16 +194,18 @@ impl Vdp {
     }
     #[cfg(test)]
     pub(crate) fn stall(&mut self) -> u64 {
-        self.stall_after(self.now)
+        self.resume_after(self.now) - self.now
     }
-    // GX sets m68k.cycles again on each following DMA batch. Only the first
-    // batch can incur the trailing cycles of the triggering instruction.
-    pub(crate) fn stall_after(&mut self, instruction_end: u64) -> u64 {
+    /// The 68000 clock once its instruction and any VDP waits are over. GX
+    /// sets m68k.cycles again on each following DMA batch, so only a transfer
+    /// that ends in its first batch adds the instruction's trailing cycles.
+    /// The replacement can precede `instruction_end`.
+    pub(crate) fn resume_after(&mut self, instruction_end: u64) -> u64 {
         let wait = std::mem::take(&mut self.stalls);
         if self.dma_left != 0 && self.dma_bank & 128 == 0 {
-            wait.saturating_sub(instruction_end.saturating_sub(self.now))
+            self.dma_end
         } else {
-            wait
+            instruction_end + wait
         }
     }
     // Preserve the end of the actual bus transfer, not the 68000's next
@@ -290,7 +299,9 @@ impl Vdp {
             self.odd = mode & 2 != 0 && self.interlace & 2 != 0 && !self.odd;
             self.interlace = mode;
             self.drained = [0; 4];
-            if self.dma_bank & 128 != 0 {
+            // GX clears dma_endCycles each frame but not m68k.cycles. A late
+            // DMA that finished past its last line stops holding the Z80 here.
+            if self.dma_bank & 128 != 0 || self.dma_left == 0 {
                 self.dma_end = 0;
             }
             self.hint |= self.h_counter == 0;
@@ -303,7 +314,7 @@ impl Vdp {
         if y == 261 {
             self.h_counter = self.reg[10];
             if self.enabled() {
-                self.parse_sprites(0);
+                self.parse_sprites(0, self.cols);
             }
         } else if y < self.rows {
             self.render(y, self.cols);
@@ -316,6 +327,13 @@ impl Vdp {
         }
     }
 
+    /// The frame being run. A bus cycle can land past its end.
+    pub(crate) fn frame_start(&self) -> u64 {
+        self.now - self.now % FRAME
+    }
+    pub(crate) fn vint_pending(&self) -> bool {
+        self.vint
+    }
     pub(crate) fn irq(&self) -> u8 {
         if self.vint && self.reg[1] & 32 != 0 {
             6
@@ -464,7 +482,7 @@ impl Vdp {
                 }
             }
             2..=4 if self.early() && self.enabled() => self.render(y, self.cols),
-            5 if self.early() && self.enabled() => self.parse_sprites(y + 1),
+            5 if self.early() && self.enabled() => self.parse_sprites(y + 1, self.cols),
             7 if self.early() => self.remap(y),
             12 if changed & 1 != 0 && (y >= self.rows || y <= 2) => {
                 self.cols = if self.wide() { 320 } else { 256 };

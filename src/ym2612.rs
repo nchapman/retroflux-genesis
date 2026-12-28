@@ -433,14 +433,15 @@ impl Ym2612 {
             ..Chip::default()
         };
     }
-    pub(crate) fn write(&mut self, at: u64, port: u8, value: u8) {
+    pub(crate) fn write(&mut self, at: u64, frame: u64, port: u8, value: u8) {
         count!(fm);
         if port & 1 == 0 {
             self.chip.address = u16::from(value) | (u16::from(port & 2) << 7);
         } else {
             self.advance(at);
-            // GX rounds BUSY on the frame-local internal clock, not the sample grid.
-            self.chip.busy_until = at - at % FRAME + ((at % FRAME).div_ceil(CLOCK) + 32) * CLOCK;
+            // GX rounds BUSY on the frame-local internal clock, not the sample
+            // grid. An instruction overrunning the frame stays on its clock.
+            self.chip.busy_until = frame + ((at - frame).div_ceil(CLOCK) + 32) * CLOCK;
             self.chip.data(value);
         }
     }

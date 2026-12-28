@@ -45,6 +45,7 @@ pub(crate) struct Bus {
     zphase: u64,
     // Stable for the duration of each Z80 slice; used by banked open-bus reads.
     main_pc: u32,
+    unmasked: bool,
     wait: u64,
     dispatch: u64,
     duration: u64,
@@ -75,6 +76,7 @@ impl Genesis {
             zhold: false,
             zphase: 0,
             main_pc: 0,
+            unmasked: false,
             wait: 0,
             dispatch: 0,
             duration: 0,
@@ -183,13 +185,14 @@ impl Genesis {
             b.advance(self.main.ticks);
             let was_running = b.running();
             self.main.step(b);
-            let stall = b.video.stall_after(self.main.ticks);
-            count!(stall, stall + b.wait);
+            let done = self.main.ticks + std::mem::take(&mut b.wait);
+            let resume = b.video.resume_after(done);
+            count!(stall, resume.saturating_sub(self.main.ticks));
             #[cfg(feature = "diagnostics")]
-            if stall != 0 {
-                b.probe.event(self.main.ticks, Action::Stall(stall));
+            if resume > done {
+                b.probe.event(done, Action::Stall(resume - done));
             }
-            self.main.ticks += stall + std::mem::take(&mut b.wait);
+            self.main.ticks = if self.main.idle() { end } else { resume };
             b.duration = 0;
             if std::mem::take(&mut b.restart) {
                 self.sub.reset();
@@ -250,7 +253,8 @@ impl Genesis {
                 .bus
                 .board
                 .serial
-                .map_or(0, |_| crate::x24c01::X24c01::SIZE)
+                .as_ref()
+                .map_or(0, crate::i2c::Port::state_bytes)
             + self.bus.board.banks.map_or(0, |_| <[u8; 7]>::SIZE)
     }
 
@@ -271,8 +275,8 @@ impl Genesis {
         if let Some(banks) = &b.board.banks {
             w.write(banks)?;
         }
-        if let Some(chip) = &b.board.serial {
-            w.write(chip)?;
+        if let Some(port) = &b.board.serial {
+            port.encode(w)?;
         }
         w.bytes(&b.io)?;
         w.write(&b.pads)?;
@@ -304,7 +308,12 @@ impl Genesis {
         if banks.is_some_and(|b| b.iter().any(|&page| page > 15)) {
             return Err("invalid SSF page".into());
         }
-        let serial = self.bus.board.serial.map(|_| r.read()).transpose()?;
+        let serial = self
+            .bus
+            .board
+            .serial
+            .map(|port| port.decode(&mut r))
+            .transpose()?;
         let io = r.read()?;
         let pads = r.read()?;
         let reset_clock = r.read()?;
@@ -312,6 +321,7 @@ impl Genesis {
         if !deadline.is_multiple_of(FRAME)
             || deadline > u64::MAX / 2
             || video.time() != deadline
+            || !video.dma_can_finish()
             || !sound.at_boundary(deadline, false)
             || !fm.at_boundary(deadline)
             || !(deadline..=deadline + 32 * FRAME).contains(&main.ticks)
@@ -409,13 +419,17 @@ impl Bus {
             .direct_word(a)
             .unwrap_or_else(|| u16::from_be_bytes([self.physical(a), self.physical(a + 1)]))
     }
-    fn vdp_read(&mut self, at: u64, a: u32) -> u16 {
+    fn vdp_read(&mut self, at: u64, a: u32, pc: u32) -> u16 {
         match a & 0x1c {
             0 => self.video.read_data(),
-            4 if self.duration != 0 => self
-                .video
-                .read_status_after(self.duration + self.dispatch.saturating_sub(self.video.time())),
-            4 => self.video.read_status(),
+            // GX vdp_read_word: the six undriven lines keep the 68000's
+            // prefetched word. The Z80's bank window pulls them high.
+            4 if self.duration != 0 => {
+                let delay = self.dispatch.saturating_sub(self.video.time());
+                self.video.read_status_after(self.duration + delay)
+                    | (self.data_word(pc & 0xff_fffe) & 0xfc00)
+            }
+            4 => self.video.read_status() | 0xfc00,
             8 | 12 => self.video.hv(at),
             _ => 0xffff,
         }
@@ -423,15 +437,19 @@ impl Bus {
     fn vdp_write(&mut self, at: u64, a: u32, value: u16) {
         // FIFO, DMA and display changes see the post-refresh bus time.
         // GX leaves scanline transitions to the outer scheduler.
+        let vint = self.video.vint_pending();
         if at / 3420 == self.video.time() / 3420 {
             self.advance(at);
         }
         match a & 0x1c {
             0 => self.video.write_data(value),
             4 => {
-                #[cfg(feature = "diagnostics")]
                 let irq = self.video.irq();
                 self.video.write_control(value);
+                // GX raises a VINT that refresh pushed this write onto only
+                // after the instruction, so the write cannot unmask it.
+                let level = self.video.irq();
+                self.unmasked = level > irq && (vint || level != 6);
                 #[cfg(feature = "diagnostics")]
                 self.probe.irq(at, Owner::M68k, irq, self.video.irq());
                 while let Some(addr) = self.video.dma_address() {
@@ -482,7 +500,7 @@ impl Bus {
                     self.probe.store(at, address, before, v);
                 }
             }
-            0x4000..=0x5fff => self.fm.write(at, a as u8 & 3, v),
+            0x4000..=0x5fff => self.fm.write(at, self.video.frame_start(), a as u8 & 3, v),
             0x6000..=0x60ff => self.bank = ((self.bank >> 1) | (u32::from(v & 1) << 23)) & 0xff8000,
             _ => (),
         }
@@ -559,22 +577,26 @@ impl Bus {
             0xa10000..=0xa1001f => self.io_read(at, (a as usize >> 1) & 15),
             0xa11100..=0xa111ff => self.bus_ack(pc).to_be_bytes()[a as usize & 1],
             0xc00000..=0xdfffff if a & 0xe0 == 0 => {
-                self.vdp_read(at, a).to_be_bytes()[a as usize & 1]
+                self.vdp_read(at, a, pc).to_be_bytes()[a as usize & 1]
             }
             _ => self.physical(a),
+        }
+    }
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+    fn trace_save(&mut self, at: u64, a: u32, change: Option<(usize, u8, u8)>) {
+        #[cfg(feature = "diagnostics")]
+        if let Some((i, before, after)) = change {
+            let mut address = self.main_mapping(a);
+            address.physical = location("save", i);
+            self.probe.store(at, address, before, after);
         }
     }
     fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
         match a {
             0..=0x7fffff => {
-                let _change = self.board.write(a, v);
-                #[cfg(feature = "diagnostics")]
-                if let Some((i, before, after)) = _change {
-                    let mut address = self.main_mapping(a);
-                    address.physical = location("save", i);
-                    self.probe.store(at, address, before, after);
-                }
+                let change = self.board.write(a, v);
+                self.trace_save(at, a, change);
             }
             0xa00000..=0xa0ffff if self.granted() => {
                 #[cfg(feature = "diagnostics")]
@@ -621,6 +643,10 @@ impl m68k::Bus for Bus {
     fn instruction(&mut self, at: u64, duration: u64) {
         self.dispatch = at;
         self.duration = duration;
+        self.unmasked = false;
+    }
+    fn unmasked_irq(&self) -> bool {
+        self.unmasked
     }
     fn irq(&self) -> u8 {
         self.video.irq()
@@ -637,13 +663,11 @@ impl m68k::Bus for Bus {
         count!(short_read);
         // GX mem68k.c m68k_read_bus_8: only a byte access on the undriven
         // upper lane sees the instruction stream. Word reads return D0 alone.
-        let v =
-            if self.board.serial.is_some() && (0x200000..0x400000).contains(&addr) && addr & 1 == 0
-            {
-                self.physical(pc & 0xffffff)
-            } else {
-                self.read_byte(at, addr, pc)
-            };
+        let v = if addr & 1 == 0 && self.board.serial_reads(addr & 0xffffff) {
+            self.physical(pc & 0xffffff)
+        } else {
+            self.read_byte(at, addr, pc)
+        };
         #[cfg(feature = "diagnostics")]
         self.trace_read(at, addr & 0xffffff, Byte(v));
         v
@@ -654,7 +678,7 @@ impl m68k::Bus for Bus {
         let value = match a {
             0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
             0xa11100..=0xa111ff => self.bus_ack(pc),
-            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a),
+            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a, pc),
             _ => self.data_word(a),
         };
         #[cfg(feature = "diagnostics")]
@@ -679,6 +703,11 @@ impl m68k::Bus for Bus {
         match a {
             0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
+            // Serial boards can distinguish a word from two byte strobes.
+            0..=0x7fffff if self.board.serial.is_some() => {
+                let change = self.board.write_serial_word(a, v);
+                self.trace_save(at, a | 1, change);
+            }
             _ => {
                 self.write_byte(at, a, (v >> 8) as u8);
                 self.write_byte(at, a + 1, v as u8);
@@ -848,6 +877,135 @@ mod tests {
         assert_eq!(md.bus.read16(0, 0x200000, 0), 1);
     }
 
+    /// Move SCL and SDA through a board's own data lines.
+    struct Wires {
+        bus: Bus,
+        drive: fn(&mut Bus, u8, u8),
+        sense: fn(&mut Bus) -> u8,
+    }
+
+    impl Wires {
+        fn new(product: &[u8; 12], len: usize, drive: fn(&mut Bus, u8, u8)) -> Self {
+            let mut rom = vec![0; len];
+            rom[0x182..0x18e].copy_from_slice(product);
+            Self {
+                bus: Genesis::new(&rom, false).bus,
+                drive,
+                sense: |bus| bus.read8(0, 0x200001, 0),
+            }
+        }
+        fn pins(&mut self, scl: u8, sda: u8) {
+            (self.drive)(&mut self.bus, scl, sda);
+        }
+        fn start(&mut self) {
+            for (scl, sda) in [(0, 1), (1, 1), (1, 0)] {
+                self.pins(scl, sda);
+            }
+        }
+        fn bit(&mut self, sda: u8) -> u8 {
+            self.pins(0, sda);
+            self.pins(1, sda);
+            (self.sense)(&mut self.bus)
+        }
+        fn send(&mut self, byte: u8) {
+            for shift in (0..8).rev() {
+                self.bit((byte >> shift) & 1);
+            }
+            assert_eq!(self.bit(1), 0, "acknowledge {byte:#x}");
+        }
+        fn receive(&mut self, ack: u8) -> u8 {
+            let byte = (0..8).fold(0, |v, _| (v << 1) | u8::from(self.bit(1) != 0));
+            self.bit(ack);
+            byte
+        }
+    }
+
+    #[test]
+    fn ea_serial_board_uses_the_top_two_data_lines() {
+        for product in [b" T-50176 -00", b" T-50446 -01"] {
+            let mut i2c = Wires::new(product, 0x100000, |bus, scl, sda| {
+                bus.write8(0, 0x200001, (scl << 6) | (sda << 7));
+            });
+            i2c.start();
+            i2c.send(5 << 1); // write cell five
+            i2c.send(0xa7);
+            i2c.start();
+            i2c.send((5 << 1) | 1);
+            assert_eq!(i2c.receive(1), 0xa7);
+            assert_eq!(i2c.bus.board.save.len(), 128);
+            assert_eq!(i2c.bus.read16(0, 0x200000, 0) & 0xff7f, 0);
+        }
+    }
+
+    #[test]
+    fn acclaim_16m_board_returns_data_on_the_clock_line_and_ignores_the_byte_lane() {
+        let mut i2c = Wires::new(b" T-081326 01", 0x200000, |bus, scl, sda| {
+            bus.write8(0, 0x200000 + u32::from(sda), (scl << 1) | sda);
+        });
+        i2c.start();
+        for byte in [0xa0, 0x83, 0x5a, 0x6b] {
+            i2c.send(byte);
+        }
+        assert_eq!(i2c.bus.board.save.len(), 256);
+        assert_eq!(i2c.bus.board.save[0x83], 0x5a);
+        assert_eq!(i2c.bus.board.save[0x80], 0x6b); // four-byte page
+        i2c.drive = |bus, scl, sda| bus.write16(0, 0x200000, 0xff00 | u16::from((scl << 1) | sda));
+        i2c.start();
+        for byte in [0xa0, 0x83] {
+            i2c.send(byte);
+        }
+        i2c.start();
+        i2c.send(0xa1);
+        assert_eq!(i2c.receive(0), 0x5a);
+        assert_eq!(i2c.receive(1), 0xff);
+    }
+
+    #[test]
+    fn acclaim_32m_board_splits_the_lines_and_banks_the_port_over_rom() {
+        let drive = |bus: &mut Bus, scl, sda| {
+            // Lower the clock before moving data; raise it afterwards.
+            if scl == 0 {
+                bus.write8(0, 0x200000, 0xfe);
+            }
+            bus.write8(0, 0x200001, 0xfe | sda);
+            bus.write8(0, 0x200000, 0xfe | scl);
+        };
+        for (product, len, size) in [
+            (b" T-081276 00", 0x400000, 256),
+            (b" T-81406 -00", 0x300000, 512),
+            (b" T-081586-00", 0x400000, 2048),
+            (b" T-81576 -00", 0x400000, 8192),
+        ] {
+            let mut i2c = Wires::new(product, len, drive);
+            assert_eq!(i2c.bus.board.save.len(), size);
+            assert_eq!(i2c.bus.read16(0, 0x200000, 0), 0); // ROM at power-on
+            i2c.bus.write16(0, 0x200000, 0);
+            assert_eq!(i2c.bus.read16(0, 0x200000, 0), 1); // idle data line
+            assert_eq!(i2c.bus.read16(0, 0x2ffffe, 0), 1);
+            let cell = size - 1;
+            let block = ((cell >> 8) as u8 & 7) << 1;
+            let address = |i2c: &mut Wires| {
+                i2c.start();
+                if size > 2048 {
+                    i2c.send(0xa0);
+                    i2c.send((cell >> 8) as u8);
+                } else {
+                    i2c.send(0xa0 | block);
+                }
+                i2c.send(cell as u8);
+            };
+            address(&mut i2c);
+            i2c.send(0x96);
+            assert_eq!(i2c.bus.board.save[cell], 0x96);
+            address(&mut i2c);
+            i2c.start();
+            i2c.send(if size > 2048 { 0xa1 } else { 0xa1 | block });
+            assert_eq!(i2c.receive(1), 0x96);
+            i2c.bus.write16(0, 0x200000, 1);
+            assert_eq!(i2c.bus.read16(0, 0x200000, 0), 0);
+        }
+    }
+
     #[test]
     fn serial_transfer_resumes_mid_byte_without_rewinding_storage() {
         let mut rom = vec![0; 512];
@@ -1015,7 +1173,7 @@ mod tests {
         for value in [0x9300 | words, 0x4000, 0x0080] {
             b.write16(start, 0xc00004, value);
         }
-        md.main.ticks = start + 84 + b.video.stall_after(start + 84);
+        md.main.ticks = b.video.resume_after(start + 84);
         md.sub.ticks = start;
         md
     }
@@ -1043,6 +1201,126 @@ mod tests {
         md.sub.ticks += 15;
         md.encode(&mut Writer::new(&mut state[..])).unwrap();
         assert!(restored.restore(Reader::new(&state[..])).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_a_dma_that_would_hang_the_68000() {
+        let mut md = Genesis::new(&[0; 512], false);
+        md.frame([0; 2], &mut Vec::new());
+        let mut state = vec![0; Genesis::SIZE];
+        // Bypass the bus, which would supply the word at once.
+        for value in [0x8004, 0x8114, 0x9301, 0x4000, 0x0080] {
+            md.encode(&mut Writer::new(&mut state[..])).unwrap();
+            md.restore(Reader::new(&state[..])).unwrap();
+            md.bus.video.write_control(value);
+        }
+        md.encode(&mut Writer::new(&mut state[..])).unwrap();
+        assert!(md.restore(Reader::new(&state[..])).is_err());
+    }
+
+    #[test]
+    fn frame_boundary_releases_the_z80_but_not_the_68000_from_a_late_dma() {
+        let mut md = Genesis::new(&[0x55; 512], false);
+        let b = &mut md.bus;
+        for value in [0x8004, 0x8154, 0x8f02, 0x9310, 0x4000] {
+            b.write16(0, 0xc00004, value);
+        }
+        // Refresh pushes the trigger past the last active line, where GX
+        // completes the whole transfer in one batch.
+        let last = 2 * FRAME - 6;
+        b.video.advance(last);
+        b.write16(last + 14, 0xc00004, 0x0080);
+        let end = last + 14 + 16 * LINE / 8;
+        assert_eq!(b.video.resume_after(last + 14), end);
+        assert_eq!(b.video.z80_dma_wait(last), (end - last, false));
+        b.video.advance(2 * FRAME);
+        assert_eq!(b.video.z80_dma_wait(2 * FRAME + 100), (0, false));
+    }
+
+    // Runs MOVE.W D0,(A0) at `at`, with A0 on the VDP control port.
+    fn control_write(md: &mut Genesis, value: u16, at: u64, end: u64) {
+        let mut program = vec![0x207c, 0x00c0, 0x0004, 0x303c, value, 0x3080];
+        program.resize(32, 0x4e71);
+        for (i, word) in program.into_iter().enumerate() {
+            md.bus.ram[i * 2..][..2].copy_from_slice(&word.to_be_bytes());
+        }
+        md.main.start_at(0xff0000);
+        md.main.step(&mut md.bus);
+        md.main.step(&mut md.bus);
+        md.bus.video.advance(at);
+        md.main.ticks = at;
+        md.run_until(end);
+    }
+
+    #[test]
+    fn dma_continuation_discards_the_trigger_cycles_past_the_line() {
+        let mut md = Genesis::new(&[0x55; 512], false);
+        // One VRAM word, display off, H40: 102 words per line.
+        for value in [0x8004, 0x8114, 0x8c81, 0x8f02, 0x9301, 0x4000] {
+            md.bus.write16(0, 0xc00004, value);
+        }
+        // Eighteen ticks cannot carry a word, so the next line's batch
+        // replaces the clock even though MOVE.W was going to end later.
+        let line = 80 * LINE;
+        control_write(&mut md, 0x0080, line - 18, line - 17);
+        assert_eq!(md.main.ticks, line + LINE / 102);
+    }
+
+    #[test]
+    fn vint_during_a_control_write_is_not_an_unmasked_irq() {
+        let mut rom = [0; 512];
+        rom[0x78..0x7c].copy_from_slice(&0x00ff_0100_u32.to_be_bytes());
+        let mut md = Genesis::new(&rom, false);
+        for value in [0x8004, 0x8c81, 0x8164] {
+            md.bus.write16(0, 0xc00004, value);
+        }
+        // Refresh delays the write onto the VINT edge. GX raises VINT only
+        // once the instruction is over, so no latency slot follows.
+        let vint = FRAME + md.bus.video.vint_delay();
+        control_write(&mut md, 0x8f02, vint - 14, vint);
+        assert_eq!(md.main.pc(), 0xff000c);
+        md.run_until(md.main.ticks + 1);
+        assert_eq!(md.main.pc(), 0xff0100);
+        // The handler returns to the instruction after the write.
+        assert_eq!(md.bus.ram[0xfffc..], 0x00ff_000c_u32.to_be_bytes());
+    }
+
+    #[test]
+    fn stopped_68000_idles_to_the_exact_end_of_the_slice() {
+        let mut md = Genesis::new(&[0; 512], false);
+        md.bus.ram[..4].copy_from_slice(&[0x4e, 0x72, 0x27, 0x00]);
+        md.main.start_at(0xff0000);
+        md.main.ticks = LINE - 103;
+        for end in [LINE, LINE + 788, 2 * LINE] {
+            md.run_until(end);
+            assert_eq!(md.main.ticks, end);
+        }
+    }
+
+    #[test]
+    fn status_reads_leave_the_prefetched_word_on_the_undriven_lines() {
+        let mut b = Genesis::new(&[0; 512], false).bus;
+        b.ram[..2].copy_from_slice(&0xabcd_u16.to_be_bytes());
+        b.instruction(0, 112);
+        assert_eq!(b.read16(0, 0xc00004, 0xff0000) & 0xfc00, 0xa800);
+        assert_eq!(b.read8(0, 0xc00004, 0xff0000) & 0xfc, 0xa8);
+        // The Z80 has no 68000 prefetch to expose.
+        b.duration = 0;
+        assert_eq!(b.read8(0, 0xc00004, 0xff0000) & 0xfc, 0xfc);
+    }
+
+    #[test]
+    fn late_fm_write_rounds_busy_from_the_frame_it_started_in() {
+        let mut md = Genesis::new(&[0; 512], false);
+        let b = &mut md.bus;
+        b.released = true;
+        b.video.advance(FRAME - 10);
+        let at = FRAME + 30; // on the old frame's FM clock, not the new one's
+        z80::Bus::write(b, at, 0x4000, 0x2b);
+        z80::Bus::write(b, at, 0x4001, 0);
+        let end = at + 32 * 42;
+        assert_ne!(z80::Bus::read(b, end - 1, 0x4000) & 128, 0);
+        assert_eq!(z80::Bus::read(b, end, 0x4000) & 128, 0);
     }
 
     #[test]
@@ -1130,7 +1408,10 @@ mod tests {
         b.instruction(dispatch, 168);
         b.write16(dispatch, 0xc00004, 0x80);
         let duration = 16 * LINE / 102;
-        assert_eq!(b.video.stall_after(dispatch + 168), duration);
+        assert_eq!(
+            b.video.resume_after(dispatch + 168),
+            dispatch + 168 + duration
+        );
         assert_eq!(b.video.z80_dma_wait(dispatch), (duration, false));
     }
 

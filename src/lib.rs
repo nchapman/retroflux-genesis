@@ -15,6 +15,7 @@ mod cartridge;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod genesis;
+mod i2c;
 mod m68k;
 mod machine;
 mod microwire;
@@ -28,7 +29,6 @@ mod sms;
 mod sound;
 #[cfg(test)]
 mod tests;
-mod x24c01;
 mod ym2612;
 mod z80;
 
@@ -128,6 +128,9 @@ impl Hardware {
                 } else if m.bus.board.default_sram() {
                     // Old snapshots mapped only ROM at $200000.
                     pads + 11
+                } else if m.bus.board.catalog() {
+                    // Undeclared SRAM and the lock-on connector were ROM mirrors.
+                    pads + 15
                 } else {
                     pads
                 }

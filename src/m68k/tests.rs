@@ -14,6 +14,7 @@ struct Ram {
     bytes: Vec<u8>,
     level: u8,
     irq_on_write: Option<(u32, u8)>,
+    unmasked: bool,
     events: Vec<(u64, Access)>,
 }
 
@@ -55,6 +56,7 @@ impl Bus for Ram {
             && a == addr
         {
             self.level = level;
+            self.unmasked = true;
         }
         self.events.push((at, Write16(a, v)));
         self.words(a as usize & 0xfff, &[v]);
@@ -62,6 +64,10 @@ impl Bus for Ram {
 
     fn irq(&self) -> u8 {
         self.level
+    }
+
+    fn unmasked_irq(&self) -> bool {
+        self.unmasked
     }
 
     fn acknowledge(&mut self, level: u8) {

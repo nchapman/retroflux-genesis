@@ -123,7 +123,9 @@ impl Vdp {
         }
         pixels
     }
-    pub(super) fn parse_sprites(&mut self, y: u16) {
+    /// `limit` is the sprite pixel budget: GX pre-processes a quarter as many
+    /// table entries, so a late display enable also shortens the next line.
+    pub(super) fn parse_sprites(&mut self, y: u16, limit: u16) {
         let line = self.field_y(y + 128);
         let height = self.tile_height();
         let base = self.sat_base();
@@ -132,7 +134,7 @@ impl Vdp {
         let bank = y as usize & 1;
         // Y, size and link are cached on SAT writes; the other two words
         // come from the live table one line before the sprite is painted.
-        for _ in 0..self.cols / 4 {
+        for _ in 0..limit / 4 {
             let sy = self.sat[link] as usize & (height * 64 - 1);
             let size = self.sat[link + 1] >> 8 & 15;
             let row = line.wrapping_sub(sy);
@@ -228,7 +230,7 @@ impl Vdp {
                 self.indices[..8].fill(64);
             }
             if y + 1 < self.rows {
-                self.parse_sprites(y + 1);
+                self.parse_sprites(y + 1, limit);
             }
         } else {
             self.indices.fill(64);

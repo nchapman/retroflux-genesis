@@ -11,6 +11,6 @@ used to build binaries subject to the stated system exception. File-specific
 terms also apply. The Retroflux SDK notice is separate.
 
 - System, memory, cartridge and I/O: `core/{loadrom,system,genesis,mem68k,memz80,io_ctrl}.c`, `core/cart_hw/{sms_cart,md_cart,sram}.c`, `core/input_hw/gamepad.c`, and `libretro/libretro.c`. Copyright (C) 1998–2003 Charles Mac Donald; (C) 2007–2019, 2007–2025, 2007–2026 Eke-Eke (Genesis Plus GX).
-- Genesis Sega I²C EEPROM: `core/cart_hw/eeprom_i2c.c` (X24C01, Sega board identifiers, wiring and header fallback), Copyright (C) 2007–2026 Eke-Eke (Genesis Plus GX).
+- Genesis I²C EEPROM: `core/cart_hw/eeprom_i2c.c` (X24C01, X24C02 and 24C02–24C65 devices; Sega, EA and Acclaim board identifiers and wiring; header fallback), Copyright (C) 2007–2026 Eke-Eke (Genesis Plus GX).
 - Game Gear Microwire EEPROM: `core/cart_hw/eeprom_93c.c`, Copyright (C) 2011–2026 Eke-Eke (Genesis Plus GX). Board identifiers from `core/cart_hw/sms_cart.c` at the revision above.
 - CPU, video and sound: see individual Rust modules for upstream files, contributors, modifications and additional notices.

@@ -90,11 +90,31 @@ fn genesis_ea() -> Vec<u8> {
     rom
 }
 
-fn genesis_serial() -> Vec<u8> {
-    fn drive(code: &mut Vec<u8>, pins: u8) {
-        code.extend([0x13, 0xfc, 0, pins, 0, 0x20, 0, 1]); // MOVE.B #pins,$200001
-    }
-    fn send(code: &mut Vec<u8>, byte: u8) {
+#[derive(Clone, Copy, PartialEq)]
+enum Wires {
+    Sega,
+    Ea,
+    Acclaim16,
+    Acclaim32,
+}
+
+// A guest that writes cell zero and reads cell three. `device` is the number
+// of address bytes after a device byte; without it, the command carries the cell.
+fn genesis_serial(wires: Wires, device: Option<usize>) -> Vec<u8> {
+    let drive = |code: &mut Vec<u8>, pins: u8| {
+        let mut store = |addr: u8, value: u8| {
+            code.extend([0x13, 0xfc, 0, value, 0, 0x20, 0, addr]); // MOVE.B #value,$2000xx
+        };
+        match wires {
+            Wires::Sega | Wires::Acclaim16 => store(1, pins),
+            Wires::Ea => store(1, (pins & 1) << 7 | (pins & 2) << 5),
+            Wires::Acclaim32 => {
+                store(0, pins >> 1); // clock before data, so SDA is stable
+                store(1, pins & 1);
+            }
+        }
+    };
+    let send = |code: &mut Vec<u8>, byte: u8| {
         for shift in (0..8).rev() {
             let bit = (byte >> shift) & 1;
             drive(code, bit);
@@ -102,20 +122,45 @@ fn genesis_serial() -> Vec<u8> {
         }
         drive(code, 1);
         drive(code, 3); // release SDA for ACK
-    }
+    };
+    let address = |code: &mut Vec<u8>, bytes: usize, cell: u8| {
+        send(code, 0xa0);
+        for i in 1..=bytes {
+            send(code, if i == bytes { cell } else { 0 });
+        }
+    };
     let mut rom = genesis();
     rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
     let mut code = vec![];
+    if wires == Wires::Acclaim32 {
+        code.extend([0x33, 0xfc, 0, 0, 0, 0x20, 0, 0]); // MOVE.W #0,$200000 selects the port
+    }
     drive(&mut code, 2); // START
-    send(&mut code, 0); // write cell zero
+    match device {
+        None => send(&mut code, 0), // write cell zero
+        Some(bytes) => address(&mut code, bytes, 0),
+    }
     send(&mut code, 0x5a);
     drive(&mut code, 2); // repeated START
-    send(&mut code, 7); // read host marker at cell three
+    match device {
+        None => send(&mut code, 7), // read host marker at cell three
+        Some(bytes) => {
+            address(&mut code, bytes, 3);
+            drive(&mut code, 2);
+            send(&mut code, 0xa1);
+        }
+    }
     code.extend([0x70, 0]); // MOVEQ #0,D0
     for _ in 0..8 {
         drive(&mut code, 1);
         drive(&mut code, 3);
-        code.extend([0xd0, 0, 0x80, 0x39, 0, 0x20, 0, 1]); // ADD.B D0,D0; OR.B $200001,D0
+        code.extend([0xd0, 0, 0x12, 0x39, 0, 0x20, 0, 1]); // ADD.B D0,D0; MOVE.B $200001,D1
+        match wires {
+            Wires::Sega | Wires::Acclaim32 => {}
+            Wires::Acclaim16 => code.extend([0xe2, 0x09]), // LSR.B #1,D1
+            Wires::Ea => code.extend([0xee, 0x09]),        // LSR.B #7,D1
+        }
+        code.extend([0x02, 0x01, 0, 1, 0x80, 0x01]); // ANDI.B #1,D1; OR.B D1,D0
     }
     for pins in [1, 3, 0, 2, 3] {
         // NACK, STOP
@@ -123,6 +168,13 @@ fn genesis_serial() -> Vec<u8> {
     }
     code.extend([0x13, 0xc0, 0, 0xff, 0, 4, 0x60, 0xfe]); // MOVE.B D0,$ff0004; BRA.S *
     rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+    rom
+}
+
+// Identify the board by product code alone.
+fn catalog(mut rom: Vec<u8>, product: &[u8; 12]) -> Vec<u8> {
+    rom[0x182..0x18e].copy_from_slice(product);
+    rom[0x1b0..0x1bc].fill(0);
     rom
 }
 
@@ -262,10 +314,13 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     // Both byte lanes are connected: host cells 0 and 3 are $200000 and $200003.
     default_sram[0x207] = 0;
     default_sram[0x20d] = 3;
-    let serial = genesis_serial();
-    let mut catalog_serial = serial.clone();
-    catalog_serial[0x182..0x18e].copy_from_slice(b" 00004076-00");
-    catalog_serial[0x1b0..0x1bc].fill(0);
+    let serial = genesis_serial(Wires::Sega, None);
+    let catalog_serial = catalog(serial.clone(), b" 00004076-00");
+    let ea_serial = catalog(genesis_serial(Wires::Ea, None), b" T-50396-00 ");
+    let acclaim_16m = catalog(genesis_serial(Wires::Acclaim16, Some(1)), b" T-081326-00");
+    let acclaim_32m = catalog(genesis_serial(Wires::Acclaim32, Some(1)), b" T-081276-00");
+    let acclaim_wide = catalog(genesis_serial(Wires::Acclaim32, Some(2)), b" T-81476-00 ");
+    let catalog_sram = catalog(md.clone(), b" T-50086-00 ");
     let ea = genesis_ea();
     let split = genesis_split();
     support::init();
@@ -277,6 +332,11 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         (Content::Bytes(&default_sram), 65536),
         (Content::Bytes(&serial), 128),
         (Content::Bytes(&catalog_serial), 128),
+        (Content::Bytes(&ea_serial), 128),
+        (Content::Bytes(&acclaim_16m), 256),
+        (Content::Bytes(&acclaim_32m), 256),
+        (Content::Bytes(&acclaim_wide), 8192),
+        (Content::Bytes(&catalog_sram), 8192),
         (Content::Bytes(&ea), 32768),
         (Content::Bytes(&split), 4),
         (Content::Bytes(&sms_battery), 32768),

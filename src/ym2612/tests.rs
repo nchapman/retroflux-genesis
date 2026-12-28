@@ -1,18 +1,18 @@
 use super::*;
 
 fn write(ym: &mut Ym2612, at: u64, reg: u8, value: u8) {
-    ym.write(at, 0, reg);
-    ym.write(at, 1, value);
+    ym.write(at, at - at % FRAME, 0, reg);
+    ym.write(at, at - at % FRAME, 1, value);
 }
 
 #[test]
 fn dac_uses_last_address_across_ports_and_preserves_muted_ladder_bias() {
     let mut ym = Ym2612::default();
-    ym.write(0, 2, 0xb6);
-    ym.write(0, 1, 0x80);
+    ym.write(0, 0, 2, 0xb6);
+    ym.write(0, 0, 1, 0x80);
     write(&mut ym, 1, 0x2b, 0x80);
     write(&mut ym, SAMPLE, 0x2a, 0);
-    ym.write(SAMPLE + 1, 3, 255);
+    ym.write(SAMPLE + 1, 0, 3, 255);
     ym.advance(3 * SAMPLE);
     assert_eq!(
         ym.drain().collect::<Vec<_>>(),

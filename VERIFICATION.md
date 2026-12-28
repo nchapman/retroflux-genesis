@@ -79,8 +79,9 @@ pad IDs, polling and TH reads is Genesis Plus GX `51348f65738b0c75f4b8b4488fbc67
   Genesis or GG acceptance plans. Titles alone cannot exclude a board or
   header fallback. Current `libretro/tests/parity.rs` checks synthetic
   Genesis guests for the split VA20 ROM wiring, EA mirrored SRAM between
-  mask ROMs and Sega X24C01 (board ID and `RA` detection) through both
-  adapters, including writes and a cold read of host-restored
-  storage. `src/genesis.rs` checks
+  mask ROMs, Sega X24C01 (board ID and `RA` detection), EA X24C01, the
+  Acclaim 16M and 32M wirings with one- and two-byte addresses, and a board
+  whose SRAM is known only by ID. Each runs through both adapters, including
+  writes and a cold read of host-restored storage. `src/genesis.rs` checks
   mid-byte state and page wrap. These tests do not establish support for
-  other I²C boards, SPI or private save-file formats.
+  J-Cart boards, SPI or private save-file formats.

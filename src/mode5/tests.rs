@@ -311,9 +311,8 @@ fn dma_continuation_replaces_rather_than_extends_cpu_deadline() {
         // Only a transfer that spills into another batch overwrites the
         // instruction's remaining time when the VDP next grabs the bus.
         let cost = 84;
-        let extra = v.stall_after(start + cost);
         assert_eq!(
-            cost + extra,
+            v.resume_after(start + cost) - start,
             u64::from(words) * LINE / 8 + if words <= 8 { cost } else { 0 }
         );
     }
@@ -350,4 +349,21 @@ fn fill_seed_spilling_past_line_executes_batch_and_frame_clears_busy() {
     assert_eq!(v.read_status() & 2, 2);
     v.advance(FRAME);
     assert_eq!(v.read_status() & 2, 0);
+}
+
+#[test]
+fn bus_dma_can_finish_only_with_all_its_words_and_a_future_end() {
+    let mut v = setup();
+    v.write_control(0x8154);
+    v.advance(70 * LINE);
+    v.write_control(0x9309);
+    command(&mut v, 33, 0);
+    assert!(!v.dma_can_finish(), "no one would supply the words");
+    for i in 0..9 {
+        v.dma_word(i); // the ninth word spills into the next line
+    }
+    assert_ne!(v.dma_left, 0);
+    assert!(v.dma_can_finish());
+    v.dma_end = v.now;
+    assert!(!v.dma_can_finish(), "the 68000 would resume in the past");
 }

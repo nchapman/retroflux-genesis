@@ -1,5 +1,11 @@
 use super::Vdp;
-use crate::mode5::tests::{checkpoint, put, setup};
+use crate::{
+    FRAME,
+    mode5::{
+        LINE,
+        tests::{checkpoint, put, setup},
+    },
+};
 
 // Look up one nibble at a time, independent of the packed row layout.
 fn pixel(v: &Vdp, attr: u16, y: usize, x: usize) -> u8 {
@@ -162,5 +168,28 @@ fn pattern_reads_follow_odd_writes_dma_remapping_and_restore() {
             check_row(&restored, name, row);
             assert_eq!(v.tile(name, row), restored.tile(name, row));
         }
+    }
+}
+
+#[test]
+fn late_display_enable_preprocesses_half_the_sprites_of_the_next_line() {
+    // Raster line 70 of the picture is frame line 108; 860 ends HBLANK.
+    let line = (262 - 224 + 70) * LINE;
+    for (phase, visible) in [(300, true), (400, false)] {
+        let mut v = setup();
+        v.write_control(0x8c81);
+        v.write_control(0x8570); // sprite table at $e000
+        put(&mut v, 3, 2, &[0xeee]);
+        put(&mut v, 1, 32, &[0x1111; 16]);
+        // Link 41 sprites; only the last one crosses lines 71 and 72.
+        for i in 0..41_u16 {
+            let y = if i == 40 { 128 + 71 } else { 0 };
+            put(&mut v, 1, 0xe000 + i * 8, &[y, (i + 1) % 41, 1, 128]);
+        }
+        v.advance(FRAME + line + phase);
+        v.write_control(0x8154);
+        v.advance(FRAME + line + 3 * LINE);
+        let row = |y: usize| v.pixels()[y * 320] != 0;
+        assert_eq!((row(71), row(72)), (visible, true), "phase {phase}");
     }
 }

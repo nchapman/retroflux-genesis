@@ -29,6 +29,8 @@ pub(crate) trait Bus {
     fn write8(&mut self, at: u64, addr: u32, value: u8);
     fn write16(&mut self, at: u64, addr: u32, value: u16);
     fn irq(&self) -> u8;
+    /// Whether the current instruction's VDP write enabled a pending IRQ.
+    fn unmasked_irq(&self) -> bool;
     fn acknowledge(&mut self, level: u8);
 }
 
@@ -163,6 +165,17 @@ impl M68k {
         self.refresh = self.ticks + REFRESH - (self.ticks % crate::FRAME) % REFRESH;
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_at(&mut self, pc: u32) {
+        self.pc = pc;
+        self.set_sr(0x2000);
+    }
+
+    /// GX charges a stopped or halted CPU up to the end of its timeslice.
+    pub(crate) fn idle(&self) -> bool {
+        self.stopped || self.halted
+    }
+
     /// Earliest data access of the next instruction, including DRAM refresh.
     pub(crate) fn dispatch_time(&self) -> u64 {
         // GX executes the interrupt latency slot outside normal dispatch.
@@ -216,11 +229,8 @@ impl M68k {
         }
         // GX delays an IRQ newly enabled by a VDP MOVE for one
         // instruction, except for a long transfer (two writes).
-        if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 {
-            let new_level = bus.irq() & 7;
-            if new_level > level {
-                self.delayed_irq = new_level;
-            }
+        if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 && bus.unmasked_irq() {
+            self.delayed_irq = bus.irq() & 7;
         }
         // Branch handlers can subtract two cycles before charging the base.
         self.ticks = self.ticks.wrapping_add(duration);

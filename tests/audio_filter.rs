@@ -9,6 +9,8 @@ fn tone() -> Vec<u8> {
     let mut rom = vec![0; 0x200];
     rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0, 0, 0, 2, 0]);
     rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+    // A board known to have no save RAM keeps the original ROM-only profile.
+    rom[0x182..0x18e].copy_from_slice(b" 00001051-00");
     for value in [0x85, 0x08, 0x90] {
         rom.extend([0x13, 0xfc, 0, value, 0, 0xc0, 0, 0x11]); // MOVE.B #value,$c00011
     }
@@ -25,7 +27,7 @@ fn disabled_keeps_the_unfiltered_v2_snapshot() {
     let checkpoint = original.capture_state().unwrap();
     assert_eq!(
         blake3::hash(&checkpoint).to_hex().as_str(),
-        "664359a8e993c04a20f207e742b4bfa085340001cdf8f6b1aea5b1d0f4e4d0e6"
+        "bbe874ac95aaa6858394493ecaf3e8797e30bc63684e1e4a0540144622714dd2"
     );
     let mut disabled =
         TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();

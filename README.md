@@ -50,15 +50,16 @@ a rejected restore leaves the core playable.
 
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported. On `main`, the core also supports
-EA mirrored SRAM between two ROM chips, Game Gear 93C46 and Genesis
-Sega X24C01 serial EEPROM. The Genesis core checks board IDs as well as
-the backup header. Other Genesis EEPROM types and wiring are not supported.
+EA mirrored SRAM between two ROM chips, Game Gear 93C46 and the serial
+EEPROMs on Genesis Sega, EA and Acclaim boards. The Genesis core checks
+board IDs as well as the backup header. J-Cart boards (extra pad ports and
+their EEPROM) and SPI storage are not supported.
 
-For 2 MiB Genesis images without a backup declaration or recognized serial
-board, `main` maps 64 KiB of SRAM immediately after ROM. This can expose
-save RAM even on games that never write it. Older states made with the wrong
-mapper won't load on these boards, EA mirrored SRAM, X24C01, Game Gear
-93C46 or Codemasters boards. See the
+For Genesis images up to 2 MiB without a backup declaration or recognized
+board, `main` maps 64 KiB of SRAM at `$200000`. This exposes save RAM even
+on games that never write it. Older states made with the wrong mapper won't
+load on these boards, EA mirrored SRAM, serial EEPROM or Codemasters
+boards. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
 
 ## Build and test

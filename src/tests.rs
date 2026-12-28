@@ -83,6 +83,14 @@ fn default_sram_rejects_legacy_rom_only_profiles() {
     reject_legacy_linear_profiles(&rom);
 }
 
+#[test]
+fn catalogued_sram_rejects_legacy_rom_only_profiles() {
+    let mut rom = vec![0; 0x100000];
+    rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+    rom[0x182..0x18e].copy_from_slice(b" T-50286 -00");
+    reject_legacy_linear_profiles(&rom);
+}
+
 fn reject_legacy_linear_profiles(rom: &[u8]) {
     for (pad, old_profile) in [("3-button", 3), ("6-button", 4)] {
         let mut core = Core::load_configured(Content::Bytes(rom), &[(PAD, pad)]).unwrap();
