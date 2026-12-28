@@ -16,6 +16,7 @@ struct Ram {
     irq_on_write: Option<(u32, u8)>,
     unmasked: u8,
     events: Vec<(u64, Access)>,
+    counted: u32,
 }
 
 impl Ram {
@@ -77,6 +78,10 @@ impl Bus for Ram {
         self.level = level;
     }
 
+    fn counted(&mut self) {
+        self.counted += 1;
+    }
+
     fn slice_end(&self) -> u64 {
         u64::MAX
     }
@@ -97,6 +102,24 @@ fn setup(program: &[u16]) -> (M68k, Ram) {
     let mut cpu = M68k::default();
     cpu.reset(&mut ram);
     (cpu, ram)
+}
+
+#[test]
+fn counting_in_a_data_register_is_reported() {
+    // ADDQ to D0, A0 and memory; SUBQ; DBF taken, then expiring.
+    for (program, d1, counted) in [
+        ([0x5240, 0], 0, 1),
+        ([0x5248, 0], 0, 0),
+        ([0x5278, 0x400], 0, 0),
+        ([0x5340, 0], 0, 0),
+        ([0x51c9, 0xfffe], 1, 1),
+        ([0x51c9, 0xfffe], 0, 0),
+    ] {
+        let (mut cpu, mut bus) = setup(&program);
+        cpu.r[1] = d1;
+        cpu.step(&mut bus);
+        assert_eq!(bus.counted, counted, "{:04x} {d1}", program[0]);
+    }
 }
 
 #[test]
@@ -345,6 +368,7 @@ fn move_long_predecrement_wraps_bus_and_refresh_precedes_data() {
     let (mut cpu, mut bus) = setup(&[0x2100]); // MOVE.L D0,-(A0)
     cpu.r[0] = 0x12345678;
     cpu.r[8] = 2;
+    const REFRESH: u64 = M68k::REFRESH;
     cpu.ticks = REFRESH;
     bus.events.clear();
     cpu.step(&mut bus);

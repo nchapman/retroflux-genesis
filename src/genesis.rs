@@ -9,8 +9,10 @@ use crate::diagnostics::{
 use crate::{
     FRAME, POWER_ON, boxed,
     cartridge::Linear,
+    disc::Disc,
     gun::{Aim, Gun},
     m68k::{self, M68k},
+    mcd::{self, Mcd},
     mode5::{LINE, Vdp},
     pad::Pad,
     pico::{Pico, Tablet},
@@ -66,16 +68,31 @@ pub(crate) struct Bus {
     aims: [Aim; 2],
     /// Set on a Pico, which has no controller ports or Z80.
     pub pico: Option<Pico>,
+    /// The Sega CD below the console.
+    pub mcd: Option<Box<Mcd>>,
 }
 
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
 
 impl Genesis {
     pub fn new(rom: &[u8], six: bool) -> Self {
+        Self::build(Linear::new(rom), Gun::installed(rom), None, six)
+    }
+
+    /// The console started by a Sega CD's BIOS.
+    pub fn sega_cd(bios: &[u8], disc: Disc, region: mcd::Region, six: bool) -> Self {
+        let mcd = Box::new(Mcd::new(bios, disc));
+        let mut console = Self::build(Linear::empty(), None, Some(mcd), six);
+        // An expansion unit pulls down a line of the version register.
+        console.bus.io[0] = region.version();
+        console
+    }
+
+    fn build(board: Linear, gun: Option<Gun>, mcd: Option<Box<Mcd>>, six: bool) -> Self {
         let mut bus = Bus {
             #[cfg(feature = "diagnostics")]
             probe: Probe::default(),
-            board: Linear::new(rom),
+            board,
             ram: boxed(),
             video: Vdp::default(),
             zram: boxed(),
@@ -98,9 +115,10 @@ impl Genesis {
             pads: [Pad::default(); 4],
             input: [0; 4],
             six: [six; 4],
-            gun: Gun::installed(rom),
+            gun,
             aims: [Aim::default(); 2],
             pico: None,
+            mcd,
         };
         let mut main = M68k::default();
         main.ticks = POWER_ON;
@@ -188,7 +206,26 @@ impl Genesis {
         if let Some(svp) = &mut b.board.svp {
             svp.reset();
         }
+        // The button resets the console alone.
+        if let Some(mcd) = &mut b.mcd {
+            mcd.wake_main();
+        }
         self.main.reset(b);
+    }
+
+    /// Memory that the host keeps between sessions.
+    pub fn save_ram(&self) -> &[u8] {
+        match &self.bus.mcd {
+            Some(mcd) => &mcd.io.save,
+            None => &self.bus.board.save,
+        }
+    }
+
+    pub fn save_ram_mut(&mut self) -> &mut [u8] {
+        match &mut self.bus.mcd {
+            Some(mcd) => &mut mcd.io.save,
+            None => &mut self.bus.board.save,
+        }
     }
 
     pub fn frame(&mut self, input: [u16; 4], audio: &mut Vec<[i16; 2]>) {
@@ -199,6 +236,9 @@ impl Genesis {
         // GX runs the 68000 first in each scanline (split at VINT). Even
         // an earlier bank access in that slice sees the resulting DMA end.
         let start = self.deadline - FRAME;
+        if let Some(mcd) = &mut self.bus.mcd {
+            mcd.begin_frame(start);
+        }
         if start != 0 {
             let vint = start + self.bus.video.vint_delay();
             self.run_until(vint);
@@ -221,6 +261,13 @@ impl Genesis {
         for (at, sample) in b.fm.finish_frame(self.deadline) {
             b.sound.fm(at, sample);
         }
+        if let Some(mcd) = &mut b.mcd {
+            mcd.end_frame();
+            let samples = b.sound.samples(self.deadline);
+            let (pcm, cd) = mcd.io.end_frame(samples);
+            b.sound.mix(samples, pcm);
+            b.sound.mix(samples, cd);
+        }
         b.sound.end_frame(self.deadline, audio);
         if let Some(history) = &mut self.low_pass {
             crate::sound::model_one_low_pass(history, audio);
@@ -228,7 +275,89 @@ impl Genesis {
     }
 
     fn run_until(&mut self, end: u64) {
+        if self.bus.mcd.is_none() {
+            self.run_main::<false>(end);
+        } else if end.is_multiple_of(LINE) {
+            self.run_with_cd(end);
+        } else {
+            self.run_main::<true>(end);
+        }
+        if self.bus.running() {
+            self.run_sub(end);
+        }
+        if end.is_multiple_of(LINE) {
+            self.bus.refresh_dma();
+        }
+        self.bus.advance(end);
+    }
+
+    /// Run a scanline on both 68000s. Each catches up with the other when it
+    /// uses something that they share.
+    fn run_with_cd(&mut self, end: u64) {
+        let Some(mcd) = &self.bus.mcd else { return };
+        let last = mcd.line_end();
+        loop {
+            let Some(mcd) = &self.bus.mcd else { return };
+            let (main_end, sub_end) = mcd.next_stop(end, last);
+            self.run_main::<true>(main_end);
+            let Some(mcd) = &mut self.bus.mcd else { return };
+            let woken = mcd.run(sub_end);
+            if woken.is_some() {
+                self.interleave(woken, main_end, sub_end);
+            }
+            if let Some(mcd) = &mut self.bus.mcd {
+                mcd.advance(sub_end);
+                if self.main.ticks >= end && mcd.caught_up_to(last) {
+                    mcd.end_line();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The sub CPU has just released the main CPU from a polling loop. Run
+    /// them together for the rest of the timeslice.
+    fn interleave(&mut self, mut woken: Option<u64>, main_end: u64, sub_end: u64) {
+        while let Some(mcd) = &mut self.bus.mcd {
+            if let Some(at) = woken {
+                self.main.ticks = at;
+                self.bus.video.rewind(at);
+            }
+            let now = mcd.time().min(main_end);
+            if mcd.caught_up_to(sub_end) {
+                break;
+            }
+            mcd.busy = true;
+            self.run_main::<true>(now);
+            woken = match &mut self.bus.mcd {
+                Some(mcd) => mcd.run_one(sub_end),
+                None => None,
+            };
+        }
+        if let Some(mcd) = &mut self.bus.mcd {
+            mcd.busy = false;
+        }
+        self.run_main::<true>(main_end);
+    }
+
+    /// Whether the main CPU sleeps for the whole of a new timeslice.
+    fn sleeps(&mut self) -> bool {
+        let level = m68k::Bus::irq(&self.bus);
+        let Some(mcd) = &mut self.bus.mcd else {
+            return false;
+        };
+        if mcd.main_sleeps() && self.main.accepts(level) {
+            mcd.wake_main();
+        }
+        mcd.main_sleeps()
+    }
+
+    fn run_main<const CD: bool>(&mut self, end: u64) {
         self.bus.slice_end = end;
+        if CD && self.main.ticks < end && self.sleeps() {
+            self.main.ticks = end;
+            return;
+        }
         // The VINT falls on the first line of a frame, where a bus access can
         // also cross it and leave it due. On any other line, the video has no
         // event until the slice ends.
@@ -257,6 +386,9 @@ impl Genesis {
                 b.probe.event(done, Action::Stall(resume - done));
             }
             self.main.ticks = if self.main.idle() { end } else { resume };
+            if CD && b.mcd.as_ref().is_some_and(|mcd| mcd.main_sleeps()) {
+                self.main.ticks = end + b.duration;
+            }
             b.duration = 0;
             if std::mem::take(&mut b.restart) {
                 self.sub.reset();
@@ -273,13 +405,6 @@ impl Genesis {
                 }
             }
         }
-        if self.bus.running() {
-            self.run_sub(end);
-        }
-        if end.is_multiple_of(LINE) {
-            self.bus.run_svp();
-        }
-        self.bus.advance(end);
     }
 
     fn run_sub(&mut self, end: u64) {
@@ -328,6 +453,7 @@ impl Genesis {
             + self.bus.gun.map_or(0, |_| bool::SIZE + u8::SIZE)
             + self.bus.board.svp.as_ref().map_or(0, |_| Svp::SIZE)
             + self.bus.pico.as_ref().map_or(0, |_| Pico::SIZE)
+            + self.bus.mcd.as_ref().map_or(0, |_| Mcd::SIZE)
     }
 
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
@@ -366,6 +492,9 @@ impl Genesis {
         }
         if let Some(pico) = &b.pico {
             pico.encode(w)?;
+        }
+        if let Some(mcd) = &b.mcd {
+            mcd.encode(w)?;
         }
         w.bytes(&b.io)?;
         w.write(&b.pads[0])?;
@@ -426,6 +555,10 @@ impl Genesis {
             Some(pico) => Some(pico.decode(&mut r)?),
             None => None,
         };
+        let mcd = match &self.bus.mcd {
+            Some(mcd) => Some(mcd.decode(&mut r, deadline)?),
+            None => None,
+        };
         let io = r.read()?;
         for pad in &mut pads[..2] {
             *pad = r.read()?;
@@ -469,6 +602,9 @@ impl Genesis {
         b.gun = gun;
         b.board.svp = svp;
         b.pico = pico;
+        if let (Some(mcd), Some(snapshot)) = (&mut b.mcd, mcd) {
+            mcd.commit(snapshot);
+        }
         b.io = io;
         b.pads = pads;
         Ok(())
@@ -572,10 +708,71 @@ impl Bus {
     }
     /// GX runs the DSP after both CPUs and before the next line's DMA, which
     /// can then transfer what it has just drawn.
-    fn run_svp(&mut self) {
+    fn refresh_dma(&mut self) {
         self.board.run_svp();
         if let Some(svp) = &self.board.svp {
             self.video.refresh_dma(|addr| svp.read_word(addr));
+        }
+        if let Some(mcd) = &self.mcd {
+            self.video.refresh_dma(|addr| {
+                (0x200000..0x400000)
+                    .contains(&addr)
+                    .then(|| mcd.io.main_peek(addr))?
+            });
+        }
+    }
+    fn cd_access(&self, at: u64, pc: u32) -> mcd::Access {
+        mcd::Access {
+            at,
+            pc,
+            duration: self.duration,
+        }
+    }
+    /// The Sega CD's memory and registers.
+    #[cold]
+    fn cd_read(&mut self, at: u64, a: u32, pc: u32) -> u16 {
+        let access = self.cd_access(at, pc);
+        let value = self.mcd.as_mut().and_then(|mcd| match a {
+            0..=0x7fffff => mcd.io.main_peek(a & !1),
+            // The Z80 can't reach the registers.
+            _ if access.duration == 0 => None,
+            _ => mcd.read_register(a, access),
+        });
+        value.unwrap_or_else(|| self.undriven(pc))
+    }
+    #[cold]
+    fn cd_read8(&mut self, at: u64, a: u32, pc: u32) -> u8 {
+        let access = self.cd_access(at, pc);
+        if a > 0x7fffff
+            && access.duration != 0
+            && let Some(mcd) = &mut self.mcd
+            && let Some(value) = mcd.read_register8(a, access)
+        {
+            return value;
+        }
+        let word = if a > 0x7fffff {
+            self.undriven(pc)
+        } else {
+            self.cd_read(at, a, pc)
+        };
+        word.to_be_bytes()[a as usize & 1]
+    }
+    fn cd_write8(&mut self, at: u64, a: u32, value: u8) {
+        let access = self.cd_access(at, 0);
+        let Some(mcd) = &mut self.mcd else { return };
+        if a <= 0x7fffff {
+            mcd.io.main_poke8(a, value);
+        } else if access.duration != 0 {
+            mcd.write_register8(a, value, access);
+        }
+    }
+    fn cd_write(&mut self, at: u64, a: u32, value: u16) {
+        let access = self.cd_access(at, 0);
+        let Some(mcd) = &mut self.mcd else { return };
+        if a <= 0x7fffff {
+            mcd.io.main_poke(a, value);
+        } else {
+            mcd.write_register(a, value, access);
         }
     }
     /// A read no memory answers. The SVP's registers are here, but the Z80
@@ -622,6 +819,11 @@ impl Bus {
         if a >= 0xe00000 {
             return self.ram_word(a);
         }
+        if a < 0x800000
+            && let Some(mcd) = &self.mcd
+        {
+            return mcd.io.main_peek(a).unwrap_or(0xffff);
+        }
         u16::from_be_bytes([self.physical(a), self.physical(a + 1)])
     }
     fn vdp_read(&mut self, at: u64, a: u32, pc: u32) -> u16 {
@@ -660,7 +862,9 @@ impl Bus {
                 #[cfg(feature = "diagnostics")]
                 self.probe.irq(at, Owner::M68k, irq, self.video.irq());
                 if self.board.svp.is_some() {
-                    self.video.delay_dma_source();
+                    self.video.delay_dma_source(0..0x400000);
+                } else if self.mcd.is_some() {
+                    self.video.delay_dma_source(0x200000..0x400000);
                 }
                 while let Some(addr) = self.video.dma_address() {
                     let word = self.data_word(addr);
@@ -778,6 +982,7 @@ impl Bus {
     fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
         match a {
+            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_read8(at, a, pc),
             0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
                 self.pico_read(a, pc)
             }
@@ -813,6 +1018,7 @@ impl Bus {
     fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
         match a {
+            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write8(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v),
             0..=0x7fffff => {
                 let change = self.board.write(a, v);
@@ -873,6 +1079,11 @@ impl m68k::Bus for Bus {
     fn request(&mut self, level: u8) {
         self.video.request(level);
     }
+    fn counted(&mut self) {
+        if let Some(mcd) = &mut self.mcd {
+            mcd.main_counted();
+        }
+    }
     fn slice_end(&self) -> u64 {
         self.slice_end
     }
@@ -907,6 +1118,7 @@ impl m68k::Bus for Bus {
             // Most reads are program fetches or work RAM.
             0..0x380000 if let Some(word) = self.board.direct_word(a) => word,
             0xe00000.. => self.ram_word(a),
+            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_read(at, a, pc),
             0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
                 u16::from_be_bytes([a, a | 1].map(|a| self.pico_read(a, pc)))
             }
@@ -945,6 +1157,7 @@ impl m68k::Bus for Bus {
                 self.ram[usize::from(i)] = high;
                 self.ram[usize::from(i.wrapping_add(1))] = low;
             }
+            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write(at, a, v),
             0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v as u8),

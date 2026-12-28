@@ -2,49 +2,48 @@
 //! GX 51348f6 core/loadrom.c. See NOTICE-Genesis-Plus-GX.md.
 use crate::cartridge::valid_genesis_size;
 use retroflux_sdk::PathContent;
-use std::{borrow::Cow, fs::File, io::Read};
+use std::{borrow::Cow, fs::File, io::Read, path::Path};
 
 /// Larger than any cartridge, so a mistaken file can't exhaust memory.
 const MAX_CARTRIDGE: u64 = 16 << 20;
 
-/// Lowercase extension of an open file, or nothing if the platform can't say.
-/// The SDK checks the name but passes on only the handle.
-fn extension(file: &File) -> String {
-    path(file)
-        .and_then(|path| Some(path.extension()?.to_str()?.to_ascii_lowercase()))
+/// Lowercase extension of a file.
+pub(crate) fn extension(path: Option<&Path>) -> String {
+    path.and_then(|path| Some(path.extension()?.to_str()?.to_ascii_lowercase()))
         .unwrap_or_default()
 }
 
+/// Where an open file is, or nothing if the platform can't say. The SDK checks
+/// the name but passes on only the handle.
 #[cfg(target_os = "macos")]
-fn path(file: &File) -> Option<std::path::PathBuf> {
+pub(crate) fn path(file: &File) -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let path = rustix::fs::getpath(file).ok()?;
     Some(std::ffi::OsString::from_vec(path.into_bytes()).into())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn path(file: &File) -> Option<std::path::PathBuf> {
+pub(crate) fn path(file: &File) -> Option<std::path::PathBuf> {
     use std::os::fd::AsRawFd;
     std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
-fn path(_: &File) -> Option<std::path::PathBuf> {
+pub(crate) fn path(_: &File) -> Option<std::path::PathBuf> {
     None
 }
 
-/// Read a cartridge image and the extension it was stored under.
-pub(crate) fn read(content: PathContent) -> Result<(Vec<u8>, String), retroflux_sdk::CoreError> {
+/// Read a cartridge image.
+pub(crate) fn read(content: PathContent) -> Result<Vec<u8>, retroflux_sdk::CoreError> {
     if content.size > MAX_CARTRIDGE {
         return Err("cartridge image is too large".into());
     }
-    let extension = extension(&content.file);
     let mut bytes = Vec::with_capacity(content.size as usize);
     content.file.take(content.size).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != content.size {
         return Err("cartridge image changed while loading".into());
     }
-    Ok((bytes, extension))
+    Ok(bytes)
 }
 
 /// The cartridge's own bytes, without a copier's header or byte order.

@@ -33,7 +33,7 @@ impl Arithmetic {
     }
 }
 
-impl M68k {
+impl<const SUB: bool> Cpu<SUB> {
     pub(super) fn logic(&mut self, size: Size, value: u32) -> u32 {
         let value = value & size.mask();
         self.sr &= !(C | V | N | Z);
@@ -107,7 +107,7 @@ impl M68k {
         } else {
             (src * dst, src)
         };
-        self.ticks += u64::from(38 + 2 * bits.count_ones()) * CLOCK;
+        self.ticks += u64::from(38 + 2 * bits.count_ones()) * Self::CLOCK;
         self.r[reg] = self.logic(Long, result);
     }
 
@@ -130,7 +130,7 @@ impl M68k {
         } else {
             let q = dst / src;
             if q > 0xffff {
-                self.ticks += 10 * CLOCK;
+                self.ticks += 10 * Self::CLOCK;
             } else {
                 self.variable_cycles(divu_cycles(dst, src));
             }
@@ -176,7 +176,7 @@ impl M68k {
             count
         } else {
             let count = if reg == 0 { 8 } else { reg as u32 };
-            self.ticks += u64::from(count * 2) * CLOCK;
+            self.ticks += u64::from(count * 2) * Self::CLOCK;
             count
         }
     }

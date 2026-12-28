@@ -49,10 +49,12 @@
  ****************************************************************************************/
 
 mod blip;
+mod stream;
 
 use crate::model::Model;
 use blip::Blip;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
+pub(crate) use stream::{CD_FACTOR, PCM_FACTOR, Stream};
 
 const DIVIDER: u64 = 15 * 16;
 const FRAME: u64 = 3420 * 262;
@@ -276,6 +278,16 @@ impl Sound {
             }
         }
         self.clock = at.next_multiple_of(DIVIDER);
+    }
+
+    /// How many samples a frame that ends at `at` will have.
+    pub(crate) fn samples(&self, at: u64) -> usize {
+        self.blip.samples(at - self.start)
+    }
+
+    /// Mix another source into a frame of that many samples.
+    pub(crate) fn mix<const RATE: u64>(&mut self, samples: usize, stream: &mut Stream<RATE>) {
+        self.blip.mix(samples, stream);
     }
 
     pub(crate) fn end_frame(&mut self, at: u64, out: &mut Vec<[i16; 2]>) {

@@ -1,5 +1,6 @@
 //! GX vdp_ctrl.c DMA scheduler. See the license in mode5.rs.
 use super::{FRAME, LINE, Vdp};
+use std::ops::Range;
 
 impl Vdp {
     fn length(&self) -> u32 {
@@ -35,10 +36,10 @@ impl Vdp {
         let word = self.dma_source.wrapping_add(self.supplied as u16);
         Some(((self.dma_bank as u32) << 17) | ((word as u32) << 1))
     }
-    /// Port of GX's SVP case: cartridge data arrives one access late, so the
+    /// Port of GX's SVP and Sega CD cases: data from there arrives one access late, so the
     /// first write is stale bus data and the last word is never written.
-    pub(crate) fn delay_dma_source(&mut self) {
-        if self.supplied == 0 && self.dma_address().is_some_and(|a| a < 0x400000) {
+    pub(crate) fn delay_dma_source(&mut self, slow: Range<u32>) {
+        if self.supplied == 0 && self.dma_address().is_some_and(|a| slow.contains(&a)) {
             self.increment();
             self.dma_left -= 1;
         }

@@ -15,4 +15,5 @@ terms also apply. The Retroflux SDK notice is separate.
 - Game Gear Microwire EEPROM: `core/cart_hw/eeprom_93c.c`, Copyright (C) 2011–2026 Eke-Eke (Genesis Plus GX). Board identifiers from `core/cart_hw/sms_cart.c` at the revision above.
 - Sega Virtua Processor: `core/cart_hw/svp/{ssp16,svp}.c`, (c) Copyright 2008, Grazvydas "notaz" Ignotas, modified for Genesis Plus GX by Eke-Eke. Free for non-commercial use; commercial use requires separate licensing terms. The full notice is in [src/svp.rs](src/svp.rs).
 - Sega Pico tablet, pages and speech status: `core/mem68k.c` and `libretro/libretro.c`, Copyright (C) 2007–2026 Eke-Eke (Genesis Plus GX).
+- Sega CD: `core/cd_hw/{scd,cdc,cdd,gfx,pcm,cd_cart}.c`, `core/m68k/s68kcpu.c` and the CD parts of `core/mem68k.c`, Copyright (C) 2012–2026 Eke-Eke (Genesis Plus GX). The second 68000 shares the notices in [src/m68k.rs](src/m68k.rs). CHD images are read by the separate `chd` crate (BSD-3-Clause).
 - CPU, video and sound: see individual Rust modules for upstream files, contributors, modifications and additional notices.

@@ -1,4 +1,5 @@
-//! SG-1000, Master System, Game Gear, Genesis and Pico native SDK adapter.
+//! SG-1000, Master System, Game Gear, Genesis, Sega CD and Pico native SDK
+//! adapter.
 #![forbid(unsafe_code)]
 // The entire expression (including any work needed to compute the amount)
 // disappears from normal and timing builds.
@@ -16,11 +17,13 @@ mod cartridge;
 mod catalog;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
+mod disc;
 mod genesis;
 mod gun;
 mod i2c;
 mod m68k;
 mod machine;
+mod mcd;
 mod media;
 mod microwire;
 mod mode4;
@@ -43,13 +46,16 @@ mod z80;
 use accessory::Host;
 use cartridge::System;
 use catalog::Kit;
+use disc::Disc;
 use genesis::Genesis;
 use gun::Aim;
 use machine::{HEIGHT, Machine, WIDTH};
+use mcd::Region;
 use pico::Tablet;
 use retroflux_sdk::{
     AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
-    FrameContext, Geometry, InputDescriptor, Joypad, PathContent, Pixels, Step, StereoSample,
+    FirmwareRequirement, FrameContext, Geometry, InputDescriptor, Joypad, PathContent, Pixels,
+    Step, StereoSample,
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
@@ -197,6 +203,14 @@ fn tablet(frame: &FrameContext<'_>, pad: u16) -> Tablet {
     }
 }
 
+const fn bios(region: Region) -> FirmwareRequirement {
+    FirmwareRequirement {
+        name: region.bios(),
+        size: mcd::BIOS_BYTES,
+        required: false,
+    }
+}
+
 fn buttons(pad: Joypad) -> u16 {
     BUTTONS
         .into_iter()
@@ -220,6 +234,10 @@ impl Hardware {
             Self::Sixteen(m) if m.bus.pico.is_some() => 22,
             // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
             Self::Sixteen(m) => {
+                if m.bus.mcd.is_some() {
+                    let [first, second] = m.pad_types().map(u8::from);
+                    return 23 + first + 2 * second;
+                }
                 let pads = match m.pad_types() {
                     [false, false] => 3,
                     [true, true] => 4,
@@ -279,25 +297,91 @@ impl Hardware {
     }
 }
 
-impl Core {
-    /// `image` pairs a dump with its lowercase file extension, if known.
-    fn build(image: Option<(&[u8], &str)>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        let (mut system, mut pad) = ("auto", "auto");
-        let mut low_pass = true;
+/// Options that only apply when a machine is built.
+struct Startup<'a> {
+    system: &'a str,
+    pad: &'a str,
+    low_pass: bool,
+}
+
+impl<'a> Startup<'a> {
+    fn new(options: &[(&str, &'a str)]) -> Result<Self, CoreError> {
+        let mut startup = Self {
+            system: "auto",
+            pad: "auto",
+            low_pass: true,
+        };
         for &(key, value) in options {
-            if !<Self as Emulator>::OPTIONS
+            if !Core::OPTIONS
                 .iter()
                 .any(|opt| opt.key == key && opt.values.contains(&value))
             {
                 return Err("invalid Sega startup option".into());
             }
             match key {
-                SYSTEM => system = value,
-                PAD => pad = value,
-                AUDIO_FILTER => low_pass = value == "low-pass",
+                SYSTEM => startup.system = value,
+                PAD => startup.pad = value,
+                AUDIO_FILTER => startup.low_pass = value == "low-pass",
                 _ => return Err("unknown Sega option".into()),
             }
         }
+        Ok(startup)
+    }
+
+    /// Whether to connect six-button pads to a game with this header.
+    fn six(&self, header: &[u8]) -> bool {
+        match self.pad {
+            "auto" => header[0x190..0x1a0].contains(&b'6'),
+            pad => pad == "6-button",
+        }
+    }
+
+    fn console(&self, mut console: Genesis) -> Hardware {
+        if self.low_pass {
+            console.enable_low_pass();
+        }
+        Hardware::Sixteen(Box::new(console))
+    }
+}
+
+impl Core {
+    fn new(hardware: Hardware, image: [u8; 32]) -> Self {
+        Self {
+            configured: hardware.mode(),
+            hardware,
+            image,
+            audio: Vec::with_capacity(800),
+        }
+    }
+
+    fn build_cd(
+        mut disc: Disc,
+        options: &[(&str, &str)],
+        firmware: &Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        let startup = Startup::new(options)?;
+        let header = disc.header();
+        let region = Region::of(&header);
+        let bios = firmware
+            .get(region.bios())
+            .ok_or_else(|| format!("this Sega CD game needs the BIOS file {}", region.bios()))?;
+        // The same disc can be stored in several ways.
+        let mut image = blake3::Hasher::new();
+        image.update(bios);
+        image.update(&header);
+        for track in disc.tracks() {
+            image.update(&track.start.to_le_bytes());
+            image.update(&track.end.to_le_bytes());
+        }
+        let image = *image.finalize().as_bytes();
+        let console = Genesis::sega_cd(bios, disc, region, startup.six(&header));
+        Ok(Self::new(startup.console(console), image))
+    }
+
+    /// `image` pairs a dump with its lowercase file extension, if known.
+    fn build(image: Option<(&[u8], &str)>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        let startup = Startup::new(options)?;
+        let system = startup.system;
         let (hardware, image) = match image {
             None => (Hardware::Fixture(Machine::default()), [0; 32]),
             Some((bytes, extension)) => {
@@ -308,36 +392,13 @@ impl Core {
                         let kit = Kit::for_image(rom, model, system != "auto");
                         Hardware::Eight(Box::new(Sms::new(rom, kit)))
                     }
-                    System::Genesis => {
-                        let six = match pad {
-                            "auto" => rom[0x190..0x1a0].contains(&b'6'),
-                            "3-button" => false,
-                            "6-button" => true,
-                            _ => return Err("unknown controller".into()),
-                        };
-                        let mut md = Genesis::new(rom, six);
-                        if low_pass {
-                            md.enable_low_pass();
-                        }
-                        Hardware::Sixteen(Box::new(md))
-                    }
-                    System::Pico => {
-                        let mut pico = Genesis::pico(rom);
-                        if low_pass {
-                            pico.enable_low_pass();
-                        }
-                        Hardware::Sixteen(Box::new(pico))
-                    }
+                    System::Genesis => startup.console(Genesis::new(rom, startup.six(rom))),
+                    System::Pico => startup.console(Genesis::pico(rom)),
                 };
                 (hw, *blake3::hash(rom).as_bytes())
             }
         };
-        Ok(Self {
-            configured: hardware.mode(),
-            hardware,
-            image,
-            audio: Vec::with_capacity(800),
-        })
+        Ok(Self::new(hardware, image))
     }
 }
 
@@ -346,7 +407,8 @@ impl Emulator for Core {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
         extensions: &[
-            "sg", "sms", "bms", "gg", "md", "gen", "bin", "smd", "mdx", "68k", "sgd",
+            "sg", "sms", "bms", "gg", "md", "gen", "bin", "smd", "mdx", "68k", "sgd", "chd", "cue",
+            "iso", "m3u",
         ],
         supports_no_content: true,
     };
@@ -468,6 +530,12 @@ impl Emulator for Core {
             values: &["low-pass", "disabled"],
         },
     ];
+    /// Only a disc from the same region needs each file.
+    const FIRMWARE: &'static [FirmwareRequirement] = &[
+        bios(Region::America),
+        bios(Region::Japan),
+        bios(Region::Europe),
+    ];
     // Consoles are told apart by file name, and discs refer to other files.
     const NEED_FULLPATH: bool = true;
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD, AUDIO_FILTER];
@@ -477,10 +545,21 @@ impl Emulator for Core {
     fn load_path(
         content: PathContent,
         options: &[(&str, &str)],
+        firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        let path = media::path(&content.file);
+        let extension = media::extension(path.as_deref());
+        if let Some(disc) = Disc::load(&content.file, path.as_deref(), &extension)? {
+            return Self::build_cd(disc, options, &firmware);
+        }
+        Self::build(Some((&media::read(content)?, &extension)), options)
+    }
+    fn load_with_firmware(
+        content: Content<'_>,
+        options: &[(&str, &str)],
         _firmware: Firmware<'_>,
     ) -> Result<Self, CoreError> {
-        let (bytes, extension) = media::read(content)?;
-        Self::build(Some((&bytes, &extension)), options)
+        Self::load_configured(content, options)
     }
     fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
         match content {
@@ -502,11 +581,14 @@ impl Emulator for Core {
         match &self.hardware {
             Hardware::Fixture(_) => 0,
             Hardware::Eight(m) => m.bus.board.save.len(),
-            Hardware::Sixteen(m) => m.bus.board.save.len(),
+            Hardware::Sixteen(m) => m.save_ram().len(),
         }
     }
     fn init_save_ram(&self, bytes: &mut [u8]) {
-        bytes.fill(0xff);
+        match &self.hardware {
+            Hardware::Sixteen(m) if m.bus.mcd.is_some() => mcd::format_save(bytes),
+            _ => bytes.fill(0xff),
+        }
     }
     fn state_bytes(&self) -> usize {
         HEADER
@@ -595,9 +677,9 @@ impl Emulator for Core {
             Hardware::Sixteen(m) => {
                 m.aim([1, 2].map(|port| aim(frame, port)));
                 m.draw(tablet(frame, pads[0]));
-                frame.copy_save_ram_into(&mut m.bus.board.save)?;
+                frame.copy_save_ram_into(m.save_ram_mut())?;
                 m.frame(pads, &mut self.audio);
-                frame.copy_save_ram_from(&m.bus.board.save)?;
+                frame.copy_save_ram_from(m.save_ram())?;
             }
             Hardware::Fixture(_) => unreachable!(),
         }

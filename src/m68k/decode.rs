@@ -13,7 +13,7 @@ enum Binary {
 }
 use Binary::*;
 
-impl M68k {
+impl<const SUB: bool> Cpu<SUB> {
     // Keep the large opcode map out of step's interrupt and refresh path.
     // Inlining it slowed both the ADDQ loop and the mixed EA benchmark on ARM64.
     #[inline(never)]
@@ -37,7 +37,7 @@ impl M68k {
                 }
                 // ST and SF already have their full cost in the base table.
                 if mode == 0 && cc > 1 && yes {
-                    self.ticks += 2 * CLOCK;
+                    self.ticks += 2 * Self::CLOCK;
                 }
                 let ea = self.ea(bus, op, Byte);
                 self.store(bus, ea, if yes { 255 } else { 0 })
@@ -185,7 +185,7 @@ impl M68k {
             _ => dst | mask,
         };
         if mask > 0xffff {
-            self.ticks += 2 * CLOCK;
+            self.ticks += 2 * Self::CLOCK;
         }
         self.store(bus, ea, result)
     }
@@ -206,6 +206,9 @@ impl M68k {
     }
 
     fn quick(&mut self, bus: &mut impl Bus, op: u16, size: Size, n: u32, sub: bool) -> Exec {
+        if !sub && (op >> 3) & 7 == 0 {
+            bus.counted();
+        }
         let src = if n == 0 { 8 } else { n };
         if op & 56 == 8 {
             let dst = &mut self.r[8 + (op & 7) as usize];
@@ -226,10 +229,11 @@ impl M68k {
             self.put(reg, Word, count.into());
             if count != 0xffff {
                 self.pc = self.displaced(bus, self.pc);
-                self.ticks = self.ticks.wrapping_sub(2 * CLOCK);
+                self.ticks = self.ticks.wrapping_sub(2 * Self::CLOCK);
+                bus.counted();
                 return;
             }
-            self.ticks += 2 * CLOCK;
+            self.ticks += 2 * Self::CLOCK;
         }
         // Falling through skips the displacement without refilling prefetch.
         self.pc = self.pc.wrapping_add(2);
@@ -241,9 +245,9 @@ impl M68k {
         if !link && !self.condition(cc) {
             if word {
                 self.pc = self.pc.wrapping_add(2);
-                self.ticks += 2 * CLOCK;
+                self.ticks += 2 * Self::CLOCK;
             } else {
-                self.ticks = self.ticks.wrapping_sub(2 * CLOCK);
+                self.ticks = self.ticks.wrapping_sub(2 * Self::CLOCK);
             }
             return Ok(());
         }

@@ -379,6 +379,16 @@ impl Linear {
         }
     }
 
+    /// An empty slot.
+    pub fn empty() -> Self {
+        Self {
+            rom: Box::default(),
+            direct_end: 0,
+            save: Box::default(),
+            ..Self::new(&[0; 0x200])
+        }
+    }
+
     /// Give the DSP its share of a scanline.
     pub fn run_svp(&mut self) {
         if let Some(svp) = &mut self.svp {

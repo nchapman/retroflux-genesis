@@ -321,6 +321,18 @@ impl Vdp {
         }
     }
 
+    /// Go back within the scanline with a CPU that slept further than it
+    /// should have, but not past an interrupt that was raised.
+    pub(crate) fn rewind(&mut self, at: u64) {
+        let line = self.now - self.now % LINE;
+        let vint = self.now - self.now % FRAME + self.vint_delay();
+        let floor = if vint <= self.now {
+            line.max(vint)
+        } else {
+            line
+        };
+        self.now = self.now.min(at.max(floor));
+    }
     /// Move to a bus access later on this line. GX delivers a VINT only
     /// between instructions, so one crossed here waits for `advance`.
     pub(crate) fn advance_access(&mut self, at: u64) {

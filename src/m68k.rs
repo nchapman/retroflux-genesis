@@ -35,10 +35,18 @@ pub(crate) trait Bus {
     fn request(&mut self, level: u8);
     fn slice_end(&self) -> u64;
     fn acknowledge(&mut self, level: u8);
+    /// The CPU has counted in a data register, so that a loop it is in ends
+    /// by itself. Skipping such a loop would lose time.
+    fn counted(&mut self) {}
+    /// Whether the instruction met memory that never answered. The CPU then
+    /// starts it again later, as if it had not run.
+    fn unanswered(&self) -> bool {
+        false
+    }
 }
 
+/// Main CPU cycle in master clocks.
 const CLOCK: u64 = 7;
-const REFRESH: u64 = 128 * CLOCK;
 const ADDRESS: u32 = 0xff_ffff;
 const SP: usize = 15;
 const S: u16 = 0x2000;
@@ -49,7 +57,10 @@ const V: u16 = 2;
 const C: u16 = 1;
 const CCR: u16 = X | N | Z | V | C;
 
-pub(crate) struct M68k {
+/// The main CPU, or with `SUB` the Mega CD's, which GX builds separately
+/// (s68k.h, s68kconf.h): it has its own clock and static RAM, does not
+/// prefetch or trap odd addresses, and completes TAS.
+pub(crate) struct Cpu<const SUB: bool> {
     pub(crate) ticks: u64,
     refresh: u64,
     // D0..D7, A0..A7. A7 always holds the active stack pointer.
@@ -66,11 +77,14 @@ pub(crate) struct M68k {
     delayed_irq: u8,
 }
 
-impl Default for M68k {
+pub(crate) type M68k = Cpu<false>;
+pub(crate) type SubM68k = Cpu<true>;
+
+impl<const SUB: bool> Default for Cpu<SUB> {
     fn default() -> Self {
         Self {
             ticks: 0,
-            refresh: REFRESH,
+            refresh: if SUB { 0 } else { Self::REFRESH },
             r: [0; 16],
             other_sp: 0,
             pc: 0,
@@ -87,7 +101,7 @@ impl Default for M68k {
     }
 }
 
-impl State for M68k {
+impl<const SUB: bool> State for Cpu<SUB> {
     const SIZE: usize = 2 * u64::SIZE + 19 * u32::SIZE + 2 * u16::SIZE + 4 * bool::SIZE + u8::SIZE;
     fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         w.write(&self.ticks)?;
@@ -123,7 +137,7 @@ impl State for M68k {
         };
         if cpu.sr & !0xa71f != 0
             || cpu.delayed_irq > 7
-            || cpu.refresh > cpu.ticks.saturating_add(REFRESH)
+            || cpu.refresh > cpu.ticks.saturating_add(Self::REFRESH)
         {
             return Err(retroflux_state::Error::new(
                 r.position(),
@@ -148,7 +162,12 @@ enum Fault {
 }
 type Exec<T = ()> = Result<T, Fault>;
 
-impl M68k {
+impl<const SUB: bool> Cpu<SUB> {
+    const CLOCK: u64 = if SUB { 4 } else { CLOCK };
+    const REFRESH: u64 = 128 * Self::CLOCK;
+    /// GX restarts this CPU's cycle count here.
+    const FRAME: u64 = if SUB { crate::mcd::FRAME } else { crate::FRAME };
+
     pub(crate) fn pc(&self) -> u32 {
         self.pc
     }
@@ -164,14 +183,26 @@ impl M68k {
         self.pc = 0;
         self.r[SP] = self.immediate(bus, Long);
         self.pc = self.immediate(bus, Long);
-        self.ticks += 40 * CLOCK;
-        self.refresh = self.ticks + REFRESH - (self.ticks % crate::FRAME) % REFRESH;
+        self.ticks += 40 * Self::CLOCK;
+        if !SUB {
+            self.refresh = self.ticks + Self::REFRESH - (self.ticks % Self::FRAME) % Self::REFRESH;
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn start_at(&mut self, pc: u32) {
         self.pc = pc;
         self.set_sr(0x2000);
+    }
+
+    /// Leave STOP without taking an interrupt.
+    pub(crate) fn wake(&mut self) {
+        self.stopped = false;
+    }
+
+    /// Whether the CPU has executed STOP and no interrupt has arrived.
+    pub(crate) fn in_stop(&self) -> bool {
+        self.stopped
     }
 
     /// GX charges a stopped or halted CPU up to the end of its timeslice.
@@ -182,8 +213,13 @@ impl M68k {
     /// Earliest data access of the next instruction, including DRAM refresh.
     pub(crate) fn dispatch_time(&self) -> u64 {
         // GX executes the interrupt latency slot outside normal dispatch.
-        if self.ticks >= self.refresh && !self.stopped && !self.halted && self.delayed_irq == 0 {
-            self.ticks + 2 * CLOCK
+        if !SUB
+            && self.ticks >= self.refresh
+            && !self.stopped
+            && !self.halted
+            && self.delayed_irq == 0
+        {
+            self.ticks + 2 * Self::CLOCK
         } else {
             self.ticks
         }
@@ -217,17 +253,18 @@ impl M68k {
             count!(stopped);
             #[cfg(feature = "diagnostics")]
             bus.trace_pc(None);
-            self.ticks += 4 * CLOCK;
+            self.ticks += 4 * Self::CLOCK;
             return;
         }
         #[cfg(feature = "diagnostics")]
         bus.trace_pc(Some(self.pc & ADDRESS));
+        let before = SUB.then_some((self.r, self.other_sp, self.pc, self.sr));
         let op = self.fetch(bus);
         count!(main);
         if dispatch != self.ticks {
             #[cfg(feature = "diagnostics")]
             bus.trace_refresh(self.ticks, dispatch - self.ticks);
-            self.refresh = self.ticks + REFRESH;
+            self.refresh = self.ticks + Self::REFRESH;
             self.ticks = dispatch;
         }
         let Some(base) = timing::cycles(op) else {
@@ -237,7 +274,7 @@ impl M68k {
             }
             return;
         };
-        let duration = u64::from(base) * CLOCK;
+        let duration = u64::from(base) * Self::CLOCK;
         bus.instruction(self.ticks, duration);
         if let Err(fault) = self.execute(bus, op) {
             self.handle_fault(bus, op, fault, base);
@@ -245,6 +282,12 @@ impl M68k {
                 self.request_irq(bus, delayed);
             }
             return;
+        }
+
+        if let Some(before) = before
+            && bus.unanswered()
+        {
+            (self.r, self.other_sp, self.pc, self.sr) = before;
         }
 
         // GX checks the delayed IRQ inside m68k_set_irq_delay, before
@@ -272,9 +315,9 @@ impl M68k {
 
     // Long-running instructions can span a bus refresh without stalling.
     fn variable_cycles(&mut self, cycles: u32) {
-        self.ticks += u64::from(cycles) * CLOCK;
-        if self.ticks >= self.refresh {
-            self.refresh += REFRESH;
+        self.ticks += u64::from(cycles) * Self::CLOCK;
+        if !SUB && self.ticks >= self.refresh {
+            self.refresh += Self::REFRESH;
         }
     }
 
@@ -285,7 +328,7 @@ impl M68k {
         self.sr = value & 0xa71f;
     }
 
-    fn accepts(&self, level: u8) -> bool {
+    pub(crate) fn accepts(&self, level: u8) -> bool {
         u16::from(level) > ((self.sr >> 8) & 7)
     }
 
@@ -336,7 +379,7 @@ impl M68k {
         count!(irq);
         if self.interrupt(bus, level).is_err() {
             self.halted = true;
-            self.ticks += 4 * CLOCK;
+            self.ticks += 4 * Self::CLOCK;
         }
     }
 
@@ -365,8 +408,8 @@ impl M68k {
         self.pc = target;
         // Autovector acknowledge waits for the next E-clock edge.
         // GX indexes the wait table after subtracting each completed raster.
-        let phase = self.ticks % (3420 * 262) / CLOCK % 10;
-        self.ticks += (50 + (10 - phase) % 10) * CLOCK;
+        let phase = self.ticks % Self::FRAME / Self::CLOCK % 10;
+        self.ticks += (50 + (10 - phase) % 10) * Self::CLOCK;
         Ok(())
     }
 
@@ -398,7 +441,7 @@ impl M68k {
             .frame(bus, pc, sr)
             .and_then(|()| self.vector(bus, vector))
         {
-            Ok(()) => self.ticks += u64::from(cycles) * CLOCK,
+            Ok(()) => self.ticks += u64::from(cycles) * Self::CLOCK,
             Err(Fault::Address(address, read)) => {
                 self.handle_address_error(bus, op, base, address, read)
             }
@@ -418,7 +461,7 @@ impl M68k {
             self.halted = true;
         }
         // GX's address trap aborts dispatch before the base charge.
-        self.ticks += u64::from(50 - base) * CLOCK;
+        self.ticks += u64::from(50 - base) * Self::CLOCK;
     }
 
     fn frame(&mut self, bus: &mut impl Bus, pc: u32, sr: u16) -> Exec {

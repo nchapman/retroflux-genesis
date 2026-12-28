@@ -1,0 +1,440 @@
+//! Sega CD (Mega CD) expansion, from GX 51348f6 core/cd_hw and the CD parts
+//! of core/mem68k.c. Copyright (C) 2012–2026 Eke-Eke (Genesis Plus GX).
+//! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
+//!
+//! The unit has its own 68000 and clock. Like the console's, that clock never
+//! restarts: a scanline is a whole number of cycles on both sides, so times
+//! convert exactly as they do in GX, which restarts both every frame.
+mod cartridge;
+mod cdc;
+mod cdd;
+mod console;
+mod gate;
+mod gfx;
+mod memory;
+mod pcm;
+mod sub;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    disc::Disc,
+    m68k::{Bus as _, SubM68k},
+    mode5,
+    sound::{CD_FACTOR, PCM_FACTOR, Stream},
+};
+use cdc::Cdc;
+use cdd::Cdd;
+use gate::Gate;
+use gfx::Gfx;
+use pcm::Pcm;
+use retroflux_state::{Reader, State, Writer};
+
+pub(crate) use cartridge::format_save;
+pub(crate) use console::Access;
+
+/// Where a disc and its console are from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Region {
+    Japan,
+    America,
+    Europe,
+}
+
+impl Region {
+    /// Tell by the security code that begins every disc, as GX does.
+    pub fn of(header: &[u8]) -> Self {
+        match header.get(0x20b) {
+            Some(0xa1) => Self::Japan,
+            Some(0x64) => Self::Europe,
+            _ => Self::America,
+        }
+    }
+
+    pub const fn bios(self) -> &'static str {
+        match self {
+            Self::Japan => "bios_CD_J.bin",
+            Self::America => "bios_CD_U.bin",
+            Self::Europe => "bios_CD_E.bin",
+        }
+    }
+
+    /// The console's version register. Only NTSC timing is implemented, so
+    /// European discs run on one that reports it.
+    pub fn version(self) -> u8 {
+        match self {
+            Self::Japan => 0,
+            Self::America | Self::Europe => 0x80,
+        }
+    }
+}
+
+/// 50 MHz cycles in a scanline.
+const LINE: u64 = 3184;
+/// The unit's cycles in a frame.
+pub(crate) const FRAME: u64 = 262 * LINE;
+pub(crate) const BIOS_BYTES: usize = 0x20000;
+const PRG_BYTES: usize = 0x80000;
+const WORD_BYTES: usize = 0x40000;
+
+fn to_sub(main: u64) -> u64 {
+    main * LINE / mode5::LINE
+}
+
+fn to_main(sub: u64) -> u64 {
+    sub * mode5::LINE / LINE
+}
+
+pub(crate) struct Mcd {
+    cpu: SubM68k,
+    pub io: Io,
+    /// The sub CPU has started an instruction, so the main CPU's accesses
+    /// can't run it.
+    pub busy: bool,
+}
+
+/// Everything on the sub CPU's bus.
+pub(crate) struct Io {
+    gate: Gate,
+    cdc: Cdc,
+    cdd: Cdd,
+    gfx: Gfx,
+    pcm: Pcm,
+    prg: Box<[u8; PRG_BYTES]>,
+    /// Laid out as one bank. The two half-size banks are its alternate words.
+    word: Box<[u8; WORD_BYTES]>,
+    bios: Box<[u8]>,
+    /// Internal backup RAM, then the backup cartridge.
+    pub save: Box<[u8]>,
+    pub disc: Disc,
+    /// Duration of the sub CPU's current instruction, and the end of its
+    /// timeslice.
+    duration: u64,
+    until: u64,
+    /// When the sub CPU released the main CPU from polling.
+    woken: Option<u64>,
+    /// When a finished transfer or drawing released the sub CPU from polling.
+    resume: Option<u64>,
+}
+
+/// A validated snapshot that has yet to replace the running machine.
+pub(crate) struct Snapshot<'a> {
+    cpu: SubM68k,
+    gate: Gate,
+    cdc: Cdc,
+    cdd: Cdd,
+    gfx: Gfx,
+    pcm: Pcm,
+    prg: &'a [u8],
+    word: &'a [u8],
+    hint: [u8; 2],
+}
+
+/// The level 4 vector that the main CPU sees, which it can also replace.
+const HINT: usize = 0x72;
+
+impl Mcd {
+    pub fn new(bios: &[u8], disc: Disc) -> Self {
+        let mut bios: Box<[u8]> = bios.into();
+        bios[HINT - 2..HINT + 2].fill(0xff);
+        let mut save = vec![0; cartridge::SAVE_BYTES].into_boxed_slice();
+        format_save(&mut save);
+        let mut mcd = Self {
+            cpu: SubM68k::default(),
+            io: Io {
+                gate: Gate::default(),
+                cdc: Cdc::default(),
+                cdd: Cdd::default(),
+                gfx: Gfx::default(),
+                pcm: Pcm::default(),
+                prg: crate::boxed(),
+                word: crate::boxed(),
+                bios,
+                save,
+                disc,
+                duration: 0,
+                until: 0,
+                woken: None,
+                resume: None,
+            },
+            busy: false,
+        };
+        mcd.cpu.reset(&mut mcd.io);
+        // The devices start once the reset exception is over.
+        mcd.io.power_on(mcd.cpu.ticks);
+        mcd
+    }
+
+    pub fn begin_frame(&mut self, main: u64) {
+        self.io.gate.main_poll.until = main;
+        self.io.gate.sub_poll.until = to_sub(main);
+    }
+
+    /// The end of the scanline that starts now.
+    pub fn line_end(&self) -> u64 {
+        self.io.gate.clock + LINE
+    }
+
+    /// Where both CPUs next have to stop, no later than `end` in main ticks
+    /// and `last` in the unit's: the main CPU's time, then the sub CPU's.
+    pub fn next_stop(&self, end: u64, last: u64) -> (u64, u64) {
+        let gate = &self.io.gate;
+        let timer = gate.clock + gate.timer;
+        if gate.timer > 0 && timer < last {
+            (to_main(timer), timer)
+        } else {
+            (end, last)
+        }
+    }
+
+    /// Advance the drive and the timer once both CPUs have run.
+    pub fn advance(&mut self, until: u64) {
+        let now = self.cpu.ticks;
+        self.io.advance(until, now);
+    }
+
+    /// Transfers and drawing progress a scanline at a time.
+    pub fn end_line(&mut self) {
+        let now = self.io.gate.clock;
+        self.io.dma_update(now);
+        self.io.gfx_update(now);
+        self.resume();
+    }
+
+    /// GX ends a scanline as soon as both CPUs pass it, even if the unit's own
+    /// clock stopped just short for a timer. Its next frame starts from that
+    /// clock, so the time is lost.
+    pub fn end_frame(&mut self) {
+        let clock = &mut self.io.gate.clock;
+        let lost = clock.next_multiple_of(FRAME) - *clock;
+        if lost > 0 {
+            *clock += lost;
+            self.io.gate.stopwatch += lost;
+            self.cpu.ticks += lost;
+            self.io.gfx.at += lost;
+            self.io.cdc.delay(lost);
+        }
+    }
+
+    /// Whether the sub CPU has reached one of `next_stop`'s times.
+    pub fn caught_up_to(&self, sub_end: u64) -> bool {
+        self.cpu.ticks >= sub_end
+    }
+
+    fn resume(&mut self) {
+        if let Some(at) = self.io.resume.take() {
+            self.cpu.ticks = self.cpu.ticks.max(at);
+        }
+    }
+
+    /// Whether the sub CPU is held, stopped or waiting for a register.
+    fn idle(&self) -> bool {
+        self.io.gate.idle != 0 || self.cpu.idle()
+    }
+
+    /// Begin a timeslice: take a pending interrupt, or sleep through it.
+    fn wake(&mut self, target: u64) {
+        self.io.until = target;
+        let level = self.io.irq();
+        if self.cpu.accepts(level) {
+            self.io.gate.idle &= gate::HALT | gate::WAIT;
+            if self.io.gate.idle == 0 {
+                self.cpu.poll(&mut self.io);
+            } else {
+                self.cpu.wake();
+            }
+        }
+        if self.idle() {
+            self.cpu.ticks = target;
+        }
+    }
+
+    fn step(&mut self, target: u64) {
+        self.io.until = target;
+        self.cpu.step(&mut self.io);
+        let idle = self.io.gate.idle;
+        if idle & gate::WAIT != 0 {
+            self.cpu.ticks = target;
+        } else if idle != 0 {
+            self.cpu.ticks = target + self.io.duration;
+        } else if self.cpu.idle() {
+            self.cpu.ticks = self.cpu.ticks.max(target);
+        }
+    }
+
+    /// Run the sub CPU up to `target`, or until it releases the main CPU.
+    /// Returns when it did so, in main ticks.
+    pub fn run(&mut self, target: u64) -> Option<u64> {
+        if self.cpu.ticks < target {
+            self.wake(target);
+            while self.cpu.ticks < target && self.io.woken.is_none() {
+                self.step(target);
+            }
+        }
+        self.io.woken.take().map(to_main)
+    }
+
+    /// Continue a timeslice by one instruction, as `run` does.
+    pub fn run_one(&mut self, target: u64) -> Option<u64> {
+        if self.cpu.ticks < target {
+            if self.idle() {
+                self.cpu.ticks = target;
+            } else {
+                self.step(target);
+            }
+        }
+        self.io.woken.take().map(to_main)
+    }
+
+    /// The sub CPU's clock in main ticks.
+    pub fn time(&self) -> u64 {
+        to_main(self.cpu.ticks)
+    }
+
+    /// Let the sub CPU catch up with an access by the main CPU.
+    fn sync(&mut self, at: u64) {
+        if !self.idle() && !self.busy {
+            // The main CPU is running, so there is nothing to release.
+            let _ = self.run(to_sub(at));
+        }
+    }
+
+    pub const SIZE: usize = SubM68k::SIZE
+        + Gate::SIZE
+        + Cdc::SIZE
+        + Cdd::SIZE
+        + Gfx::SIZE
+        + Pcm::SIZE
+        + PRG_BYTES
+        + WORD_BYTES
+        + 2;
+
+    pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
+        w.write(&self.cpu)?;
+        w.write(&self.io.gate)?;
+        w.write(&self.io.cdc)?;
+        w.write(&self.io.cdd)?;
+        w.write(&self.io.gfx)?;
+        w.write(&self.io.pcm)?;
+        w.bytes(&self.io.prg[..])?;
+        w.bytes(&self.io.word[..])?;
+        w.bytes(&self.io.bios[HINT..HINT + 2])
+    }
+
+    pub fn decode<'a>(
+        &self,
+        r: &mut Reader<'a>,
+        deadline: u64,
+    ) -> Result<Snapshot<'a>, retroflux_sdk::CoreError> {
+        let snapshot = Snapshot {
+            cpu: r.read()?,
+            gate: r.read()?,
+            cdc: r.read()?,
+            cdd: r.read()?,
+            gfx: r.read()?,
+            pcm: r.read()?,
+            prg: r.bytes(PRG_BYTES)?,
+            word: r.bytes(WORD_BYTES)?,
+            hint: r.read()?,
+        };
+        // Leave room to convert between the clocks.
+        if deadline > u64::MAX / 8192 {
+            return Err("inconsistent Sega CD state".into());
+        }
+        let now = to_sub(deadline);
+        // A device can finish work a little ahead of the CPUs.
+        let ahead = now + 16 * FRAME;
+        let clocks = [
+            snapshot.gate.stopwatch,
+            snapshot.cdc.moved,
+            snapshot.cdc.decoded,
+            snapshot.gfx.at,
+        ];
+        if snapshot.gate.clock != now
+            || snapshot.gate.timer > 256 * gate::TICK + FRAME
+            || clocks.iter().any(|&clock| clock > ahead)
+            || !(now..=now + FRAME).contains(&snapshot.cpu.ticks)
+            || !snapshot.pcm.at_boundary(now)
+            || !snapshot.cdd.fits(&self.io.disc)
+        {
+            return Err("inconsistent Sega CD state".into());
+        }
+        Ok(snapshot)
+    }
+
+    pub fn commit(&mut self, snapshot: Snapshot<'_>) {
+        self.cpu = snapshot.cpu;
+        let io = &mut self.io;
+        io.gate = snapshot.gate;
+        io.cdc = snapshot.cdc;
+        io.cdd = snapshot.cdd;
+        io.gfx = snapshot.gfx;
+        io.pcm = snapshot.pcm;
+        io.prg.copy_from_slice(snapshot.prg);
+        io.word.copy_from_slice(snapshot.word);
+        io.bios[HINT..HINT + 2].copy_from_slice(&snapshot.hint);
+    }
+}
+
+impl Io {
+    fn power_on(&mut self, now: u64) {
+        self.gate = Gate::default();
+        self.gate.idle = gate::HALT;
+        self.gate.set(0, 0x0002);
+        self.gate.set(2, 0x0001);
+        self.reset_devices(now);
+    }
+
+    /// GX scd_reset, for the parts that the sub CPU can also reset.
+    fn reset_devices(&mut self, now: u64) {
+        let gate = &mut self.gate;
+        gate.set(0x08, 0xffff);
+        gate.set(0x0a, 0xffff);
+        gate.set(0x36, 0x0100);
+        gate.set(0x40, 0x000f);
+        for command in (0x42..=0x4a).step_by(2) {
+            gate.set(command, 0xffff);
+        }
+        gate.set8(0x07, 1);
+        gate.timer = 0;
+        gate.stopwatch = now;
+        gate.pending = 0;
+        gate.main_poll = Default::default();
+        gate.sub_poll = Default::default();
+        self.cdd.reset(self.gate.clock, now);
+        self.cdc_reset();
+        self.gfx.at = now;
+        self.pcm.reset(self.gate.clock / FRAME * FRAME);
+    }
+
+    fn advance(&mut self, until: u64, now: u64) {
+        let ran = until - self.gate.clock;
+        self.gate.clock = until;
+        if self.cdd.tick(ran) {
+            self.cdd_update(now);
+            if self.gate.get8(0x37) & 4 != 0 {
+                self.gate.pending |= 1 << 4;
+            }
+        }
+        let gate = &mut self.gate;
+        if gate.timer > 0 {
+            gate.timer = gate.timer.saturating_sub(ran);
+            if gate.timer == 0 {
+                gate.timer = (u64::from(gate.get8(0x31)) + 1) * gate::TICK;
+                if gate.get8(0x33) & 8 != 0 {
+                    gate.pending |= 1 << 3;
+                }
+            }
+        }
+    }
+
+    /// Render the frame's samples from both of the unit's sources.
+    pub fn end_frame(
+        &mut self,
+        samples: usize,
+    ) -> (&mut Stream<PCM_FACTOR>, &mut Stream<CD_FACTOR>) {
+        self.pcm.finish(self.gate.clock, samples);
+        self.cdd_render(samples);
+        (&mut self.pcm.stream, &mut self.cdd.stream)
+    }
+}

@@ -2,7 +2,7 @@
 use super::{alu::Arithmetic::*, *};
 use retroflux_cpu::decoder;
 
-impl M68k {
+impl<const SUB: bool> Cpu<SUB> {
     #[decoder(16)]
     pub(super) fn misc(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
@@ -17,9 +17,9 @@ impl M68k {
                 self.flag(Z, value == 0);
                 if value < 0 {
                     self.sr |= N;
-                    self.ticks += 2 * CLOCK;
+                    self.ticks += 2 * Self::CLOCK;
                 } else if value <= bound {
-                    self.ticks += 10 * CLOCK;
+                    self.ticks += 10 * Self::CLOCK;
                     return Ok(());
                 }
                 Err(Fault::Check)
@@ -94,11 +94,11 @@ impl M68k {
                 let ea = self.ea(bus, op, size);
                 let value = self.load(bus, ea)?;
                 self.logic(size, value);
-                // The Mega Drive bus inhibits the TAS memory writeback.
-                if width == 3
-                    && let Ea::Reg(r, _) = ea
-                {
-                    self.r[r] |= 128;
+                match ea {
+                    Ea::Reg(r, _) if width == 3 => self.r[r] |= 128,
+                    // The Mega Drive bus inhibits the TAS memory writeback.
+                    _ if width == 3 && SUB => self.store(bus, ea, value | 128)?,
+                    _ => (),
                 }
                 Ok(())
             }
@@ -170,7 +170,7 @@ impl M68k {
         if size == Long {
             self.variable_cycles(cost);
         } else {
-            self.ticks += u64::from(cost) * CLOCK;
+            self.ticks += u64::from(cost) * Self::CLOCK;
         }
         Ok(())
     }
@@ -204,8 +204,8 @@ impl M68k {
             }
             Reset(0x4e70) => {
                 self.supervisor()?;
-                self.ticks += 132 * CLOCK;
-                self.refresh += REFRESH;
+                self.ticks += 132 * Self::CLOCK;
+                self.refresh += Self::REFRESH;
                 Ok(())
             }
             Nop(0x4e71) => Ok(()),
@@ -232,7 +232,7 @@ impl M68k {
                 if self.sr & V != 0 {
                     return Err(Fault::TrapV);
                 }
-                self.ticks += 4 * CLOCK;
+                self.ticks += 4 * Self::CLOCK;
                 Ok(())
             }
             Rtr(0x4e77) => {

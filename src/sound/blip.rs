@@ -57,10 +57,11 @@ const STEP: [[i32; 8]; 33] = [
     [0, 43, -115, 350, -488, 1136, -914, 5861],
 ];
 
+use super::stream::Stream;
 use retroflux_dsp::floor_pcm;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
-const UNIT: u64 = 1 << 52;
+pub(super) const UNIT: u64 = 1 << 52;
 const FACTOR: u64 = ((UNIT as u128 * 44_100).div_ceil(53_693_175)) as u64;
 const TAIL: usize = 16 + 2;
 const CAPACITY: usize = (super::FRAME * FACTOR).div_ceil(UNIT) as usize + TAIL;
@@ -107,6 +108,16 @@ impl Blip {
                 taps[15 - i][side] = taps[15 - i][side].wrapping_add(back);
             }
         }
+    }
+
+    /// How many samples `finish` will produce.
+    pub(super) fn samples(&self, ticks: u64) -> usize {
+        ((self.offset + ticks * FACTOR) / UNIT) as usize
+    }
+
+    /// Add another source's changes to the samples of this frame.
+    pub(super) fn mix<const RATE: u64>(&mut self, samples: usize, stream: &mut Stream<RATE>) {
+        stream.take(samples, &mut self.buffer);
     }
 
     pub(super) fn finish(&mut self, ticks: u64, out: &mut Vec<[i16; 2]>) {

@@ -1,0 +1,341 @@
+//! The unit as its own CPU sees it, from GX scd.c. See the parent module for
+//! its license.
+use super::{
+    Io,
+    gate::{self, TICK},
+};
+use crate::m68k;
+
+/// Longest gap between reads in a polling loop, in this CPU's clock.
+const POLL: u64 = 392;
+/// The transfer destination that lets this CPU read data from the disc.
+const HOST: u8 = 3;
+
+impl Io {
+    /// The highest pending interrupt that is enabled.
+    fn level(&self) -> u8 {
+        let enabled = self.gate.pending & self.gate.get8(0x33);
+        enabled.checked_ilog2().unwrap_or(0) as u8
+    }
+
+    /// Release the CPU from polling a device that finished at `at`.
+    pub(super) fn release(&mut self, registers: u32, at: u64) {
+        if self.gate.idle & registers != 0 {
+            self.gate.idle &= gate::HALT | gate::WAIT;
+            self.resume = Some(at);
+        }
+    }
+
+    fn poll(&mut self, registers: u32, at: u64, pc: u32) {
+        if self.gate.sub_poll.detect(registers, at, pc, POLL) {
+            self.gate.idle |= registers;
+        }
+    }
+
+    /// Before changing `registers`, release the main CPU from polling them.
+    fn publish(&mut self, registers: u32, at: u64) {
+        if self.gate.main_idle & registers != 0 {
+            self.gate.main_idle = 0;
+            self.woken = Some(at);
+        }
+        self.gate.forget(registers);
+    }
+
+    /// What the CPU last fetched, left on the bus.
+    fn undriven(&self, pc: u32) -> u16 {
+        self.sub_peek(pc).unwrap_or(0xffff)
+    }
+
+    /// Four pixels in the font colours from four bits of a glyph.
+    fn font(&self, a: u32) -> u16 {
+        let shift = ((a & 6) ^ 6) << 1;
+        let bits = self.gate.get(0x4e) >> shift;
+        let colours = u16::from(self.gate.get8(0x4d));
+        (0..4).fold(0, |pixels, i| {
+            let colour = (colours >> (((bits >> i) & 1) * 4)) & 15;
+            pixels | (colour << (4 * i))
+        })
+    }
+
+    fn register8(&mut self, a: u32, at: u64, pc: u32) -> u8 {
+        match a {
+            0x00 => self.gate.get8(6),
+            0x01 => 1,
+            0x03 => {
+                self.poll(1 << 3, at, pc);
+                self.gate.get8(3) & 0x1f
+            }
+            0x04 => {
+                self.poll(1 << 4, at, pc);
+                self.gate.get8(4)
+            }
+            0x07 => self.cdc_read(at),
+            0x0e => {
+                self.poll(1 << 14, at, pc);
+                self.gate.get8(a)
+            }
+            0x10..0x20 => {
+                self.poll(1 << a, at, pc);
+                self.gate.get8(a)
+            }
+            0x50..0x58 => self.font(a).to_be_bytes()[a as usize & 1],
+            0x58 => {
+                self.poll(1 << 8, at, pc);
+                self.gate.get8(a)
+            }
+            0x100.. => self.gate.get8(a & 0x17f),
+            _ => self.gate.get8(a),
+        }
+    }
+
+    fn register(&mut self, a: u32, at: u64, pc: u32) -> u16 {
+        match a {
+            0x00 => self.gate.get(6),
+            0x02 => {
+                self.poll(1 << 3, at, pc);
+                self.gate.get(2) & 0xff1f
+            }
+            0x06 => self.cdc_read(at).into(),
+            0x08 => self.host_read(HOST),
+            0x0c => self.gate.stopwatch(at),
+            0x10..0x20 => {
+                self.poll(3 << a, at, pc);
+                self.gate.get(a)
+            }
+            0x50..0x58 => self.font(a),
+            0x100.. => self.gate.get(a & 0x17f),
+            _ => self.gate.get(a),
+        }
+    }
+
+    /// Whether this is a register that only the main CPU can write.
+    fn read_only(a: u32) -> bool {
+        (0x10..0x20).contains(&a)
+    }
+
+    fn set_register8(&mut self, a: u32, value: u8, at: u64) {
+        match a {
+            0x00 => self.gate.set8(6, value),
+            0x01 if value & 1 == 0 => self.soft_reset(at),
+            0x01 => (),
+            0x02 | 0x03 => self.memory_mode(value, at),
+            0x04 => {
+                self.gate.set8(4, value & 7);
+                self.dma_redirect(at);
+            }
+            0x05 => self.gate.set8(5, value & 15),
+            0x07 => self.cdc_write(value, at),
+            0x0e | 0x0f => self.set_register(0x0e, value.into(), at),
+            0x30 | 0x31 => self.set_register(0x30, value.into(), at),
+            0x33 => self.set_register(0x32, value.into(), at),
+            0x4c | 0x4d => self.gate.set8(0x4d, value),
+            // These latch whole words, from either half of the bus.
+            0x08..0x0e | 0x34 | 0x35 | 0x5a..0x68 => {
+                self.set_register(a & !1, u16::from(value) * 0x101, at);
+            }
+            _ if Self::read_only(a) => (),
+            _ => {
+                if (0x20..0x30).contains(&a) {
+                    self.publish(1 << (a - 0x10), at);
+                }
+                self.gate.set8(a, value);
+            }
+        }
+    }
+
+    fn set_register(&mut self, a: u32, value: u16, at: u64) {
+        let [high, low] = value.to_be_bytes();
+        match a {
+            0x00 => {
+                self.gate.set8(6, high);
+                if low & 1 == 0 {
+                    self.soft_reset(at);
+                }
+            }
+            0x02 => self.memory_mode(low, at),
+            0x04 => {
+                self.gate.set(4, value & 0x070f);
+                self.dma_redirect(at);
+            }
+            0x06 => self.cdc_write(low, at),
+            // Writing still moves the transfer on.
+            0x08 => {
+                self.host_read(HOST);
+            }
+            0x0c => self.gate.clear_stopwatch(at),
+            0x0e => {
+                self.publish(1 << 15, at);
+                self.gate.set8(0x0f, low);
+            }
+            0x30 => {
+                self.gate.set8(0x31, low);
+                self.gate.timer = if low == 0 {
+                    0
+                } else {
+                    (u64::from(low) + 1) * TICK + at.saturating_sub(self.gate.clock)
+                };
+            }
+            0x32 => {
+                self.gate.set8(0x33, low);
+                // The main CPU can see whether it can interrupt this one.
+                self.gate.merge8(0, 0x80, low << 5);
+                self.gate.pending &= 0xfd | low;
+            }
+            0x34 => self.cdd.fade_to(value >> 4),
+            0x36 => self.gate.set8(0x37, low & 4),
+            0x4a => {
+                self.gate.set(a, 0);
+                self.cdd_command();
+            }
+            0x66 => {
+                self.gate.set(a, value);
+                self.gfx_start(value, at);
+            }
+            _ if Self::read_only(a) => (),
+            _ => {
+                if (0x20..0x30).contains(&a) {
+                    self.publish(3 << (a - 0x10), at);
+                }
+                self.gate.set(a, value);
+            }
+        }
+    }
+
+    /// The CPU resets everything around it, but keeps running.
+    fn soft_reset(&mut self, now: u64) {
+        self.gate.clear_devices();
+        self.reset_devices(now);
+    }
+
+    /// Return word RAM to the main CPU, swap its halves, or change how it is
+    /// divided.
+    fn memory_mode(&mut self, value: u8, at: u64) {
+        const PRIORITY: u8 = 0x18;
+        const SPLIT: u8 = 4;
+        const GIVEN: u8 = 2;
+        const RETURN: u8 = 1;
+        self.publish(1 << 3, at);
+        let before = self.gate.get8(3);
+        let mut value = value & (PRIORITY | SPLIT | RETURN);
+        if (value ^ before) & (SPLIT | RETURN) == 0 {
+            self.gate.merge8(3, PRIORITY | SPLIT, value);
+            return;
+        }
+        if value & SPLIT != 0 {
+            if value & RETURN != 0 {
+                self.gate.given = false;
+            }
+        } else {
+            if before & SPLIT != 0 {
+                if !self.gate.given {
+                    value |= RETURN;
+                }
+                if value & RETURN == 0 {
+                    value |= GIVEN;
+                    self.gate.merge8(3, 0x1f, value);
+                    return;
+                }
+            }
+            if value & RETURN == 0 {
+                // Only the main CPU can give it back.
+                self.gate.merge8(3, PRIORITY | SPLIT, value);
+                return;
+            }
+            self.gfx_update(at);
+            self.halt_word_dma(at);
+            self.gate.given = false;
+        }
+        self.gate.merge8(3, 0x1f, value);
+    }
+}
+
+impl m68k::Bus for Io {
+    fn instruction(&mut self, _at: u64, duration: u64) {
+        self.duration = duration;
+    }
+
+    fn read8(&mut self, at: u64, a: u32, pc: u32) -> u8 {
+        if self.sub_waits(a) {
+            self.gate.idle |= gate::WAIT;
+            return 0xff;
+        }
+        let side = a as usize & 1;
+        if (a >> 16) & 15 == 15 {
+            if a & 0x8000 != 0 {
+                return self.register8(a & 0x1ff, at, pc);
+            } else if a & 1 != 0 {
+                return self.pcm.read((a >> 1) & 0x1fff, at);
+            }
+        }
+        let word = self.sub_peek(a).unwrap_or_else(|| self.undriven(pc));
+        word.to_be_bytes()[side]
+    }
+
+    fn read16(&mut self, at: u64, a: u32, pc: u32) -> u16 {
+        if self.sub_waits(a) {
+            self.gate.idle |= gate::WAIT;
+            return 0xffff;
+        }
+        if (a >> 16) & 15 == 15 {
+            return if a & 0x8000 != 0 {
+                self.register(a & 0x1fe, at, pc)
+            } else {
+                self.pcm.read((a >> 1) & 0x1fff, at).into()
+            };
+        }
+        self.sub_peek(a).unwrap_or_else(|| self.undriven(pc))
+    }
+
+    fn write8(&mut self, at: u64, a: u32, value: u8) {
+        if self.sub_waits(a) {
+            self.gate.idle |= gate::WAIT;
+        } else if (a >> 16) & 15 != 15 {
+            self.sub_poke8(a, value);
+        } else if a & 0x8000 != 0 {
+            self.set_register8(a & 0x1ff, value, at);
+        } else if a & 1 != 0 {
+            self.pcm.write((a >> 1) & 0x1fff, value, at);
+        }
+    }
+
+    fn write16(&mut self, at: u64, a: u32, value: u16) {
+        if self.sub_waits(a) {
+            self.gate.idle |= gate::WAIT;
+        } else if (a >> 16) & 15 != 15 {
+            self.sub_poke(a, value);
+        } else if a & 0x8000 != 0 {
+            self.set_register(a & 0x1fe, value, at);
+        } else {
+            self.pcm.write((a >> 1) & 0x1fff, value as u8, at);
+        }
+    }
+
+    fn irq(&self) -> u8 {
+        self.level()
+    }
+
+    fn unmasked_irq(&self) -> u8 {
+        0
+    }
+
+    fn request(&mut self, _level: u8) {}
+
+    fn slice_end(&self) -> u64 {
+        self.until
+    }
+
+    fn acknowledge(&mut self, level: u8) {
+        self.gate.pending &= !(1 << level);
+        if level == 2 {
+            self.gate.merge8(0, 1, 0);
+        }
+    }
+
+    fn counted(&mut self) {
+        self.gate.sub_poll.forget(!0);
+    }
+
+    fn unanswered(&self) -> bool {
+        self.gate.idle & gate::WAIT != 0
+    }
+}

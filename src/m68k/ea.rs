@@ -74,9 +74,14 @@ impl Ea {
     }
 }
 
-impl M68k {
+impl<const SUB: bool> Cpu<SUB> {
     #[inline(always)]
     pub(super) fn fetch(&mut self, bus: &mut impl Bus) -> u16 {
+        if SUB {
+            let pc = self.pc;
+            self.pc = pc.wrapping_add(2);
+            return bus.read16(self.ticks, pc & 0xff_fffe, pc);
+        }
         // GX enables prefetch but disables address traps for program fetches.
         let value = if self.pc == self.pref_addr {
             self.pref_word
@@ -104,9 +109,10 @@ impl M68k {
         if size == Byte {
             return Ok(bus.read8(self.ticks, addr & ADDRESS, self.pc).into());
         }
-        if addr & 1 != 0 {
+        if !SUB && addr & 1 != 0 {
             return Err(Fault::Address(addr, true));
         }
+        let addr = addr & !1;
         let first = u32::from(bus.read16(self.ticks, addr & ADDRESS, self.pc));
         Ok(if size == Long {
             first << 16 | u32::from(bus.read16(self.ticks, addr.wrapping_add(2) & ADDRESS, self.pc))
@@ -121,10 +127,10 @@ impl M68k {
             bus.write8(self.ticks, addr & ADDRESS, value as u8);
             return Ok(());
         }
-        if addr & 1 != 0 {
+        if !SUB && addr & 1 != 0 {
             return Err(Fault::Address(addr, false));
         }
-        let mut addr = addr & ADDRESS;
+        let mut addr = addr & ADDRESS & !1;
         if size == Long {
             bus.write16(self.ticks, addr, (value >> 16) as u16);
             addr = (addr + 2) & ADDRESS;

@@ -1,6 +1,6 @@
 # Retroflux Genesis
 
-Play Sega Genesis (Mega Drive), Pico, Master System, Game Gear and SG-1000 cartridges with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
+Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1000 games with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
 
 [Releases](https://github.com/nchapman/retroflux-genesis/releases) · Technical preview · Non-commercial use only
 
@@ -12,7 +12,8 @@ Play Sega Genesis (Mega Drive), Pico, Master System, Game Gear and SG-1000 cartr
    libretro frontend. In RetroArch, put the library in **Cores** and the
    `.info` file in **Core Info**.
 3. Open your own cartridge image (`.md`, `.gen`, `.bin`, `.sms`, `.gg` or
-   `.sg`), which runs as an NTSC console. **No BIOS is needed.** The file
+   `.sg`), which runs as an NTSC console. **Only [Sega CD](#sega-cd) needs a
+   BIOS.** The file
    extension selects the system, except on Windows or through a symbolic link
    with another extension: rename the file or choose the system in
    [Settings](#settings) there. For `.bin`, `auto` reads the header; if that
@@ -21,12 +22,32 @@ Play Sega Genesis (Mega Drive), Pico, Master System, Game Gear and SG-1000 cartr
    system, choose the system in [Settings](#settings) and reload.
 
 Without content, the core displays a moving bar and plays a stereo tone.
-Genesis FM is enabled. Master System FM, PAL, specialty boards and Sega CD
-are outside the [acceptance scope](ROADMAP.md).
+Genesis FM is enabled. Master System FM, PAL and specialty boards aren't
+supported. SG-1000, Pico and Sega CD (all **main only**, not v0.2.1) are
+outside the [acceptance scope](ROADMAP.md).
 
 Save states only load on the console model that made them. For a Master System
 state from before the core had a second model, set the system to `sms`.
 Light gun, paddle and Sports Pad games can't load such states.
+
+## Sega CD
+
+Put the BIOS for the disc's region in the frontend's system folder:
+
+| Discs | File (128 KiB) |
+| --- | --- |
+| Japan | `bios_CD_J.bin` |
+| Americas | `bios_CD_U.bin` |
+| Europe (runs at 60 Hz) | `bios_CD_E.bin` |
+
+Open a `.chd`, a `.cue` with its `.bin` or `.wav` files, a lone `.iso` or
+`.bin` data track, or an `.m3u` playlist, which plays its first disc. Unpack
+zipped discs first. There is no way to change discs during play, so a set
+stops where it asks for the next one.
+
+Save RAM holds the console's 8 KiB, then a 512 KiB backup cartridge. The
+following aren't supported: 32X discs, CD graphics, Ogg audio, and a cartridge
+running alongside a disc.
 
 ## Settings
 

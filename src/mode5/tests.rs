@@ -179,6 +179,24 @@ fn fifo_full_stalls_until_first_word_slot() {
 }
 
 #[test]
+fn rewinding_stays_on_the_line_and_after_its_interrupt() {
+    let mut vdp = Vdp::default();
+    let line = FRAME + 10 * LINE;
+    vdp.advance(line + 900);
+
+    vdp.rewind(line + 500);
+    assert_eq!(vdp.now, line + 500);
+    vdp.rewind(line - 1);
+    assert_eq!(vdp.now, line);
+
+    let vint = FRAME + vdp.vint_delay();
+    vdp = Vdp::default();
+    vdp.advance(vint + 50);
+    vdp.rewind(vint - 50);
+    assert_eq!(vdp.now, vint);
+}
+
+#[test]
 fn external_dma_wraps_in_source_bank_and_resumes_on_next_line() {
     let mut v = setup();
     v.write_control(0x8154);
