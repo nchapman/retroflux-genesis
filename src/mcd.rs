@@ -20,9 +20,9 @@ mod tests;
 use crate::{
     disc::Disc,
     m68k::{Bus as _, SubM68k},
-    mode5,
     region::Region,
     sound::{CD_FACTOR, PCM_FACTOR, Stream},
+    timing::Timing,
 };
 use cdc::Cdc;
 use cdd::Cdd;
@@ -43,21 +43,9 @@ pub(crate) const fn bios_name(region: Region) -> &'static str {
     }
 }
 
-/// 50 MHz cycles in a scanline.
-const LINE: u64 = 3184;
-/// The unit's cycles in a frame.
-pub(crate) const FRAME: u64 = 262 * LINE;
 pub(crate) const BIOS_BYTES: usize = 0x20000;
 const PRG_BYTES: usize = 0x80000;
 const WORD_BYTES: usize = 0x40000;
-
-fn to_sub(main: u64) -> u64 {
-    main * LINE / mode5::LINE
-}
-
-fn to_main(sub: u64) -> u64 {
-    sub * mode5::LINE / LINE
-}
 
 pub(crate) struct Mcd {
     cpu: SubM68k,
@@ -69,6 +57,7 @@ pub(crate) struct Mcd {
 
 /// Everything on the sub CPU's bus.
 pub(crate) struct Io {
+    timing: Timing,
     gate: Gate,
     cdc: Cdc,
     cdd: Cdd,
@@ -116,7 +105,7 @@ pub(crate) struct Snapshot<'a> {
 const HINT: usize = 0x72;
 
 impl Mcd {
-    pub fn new(bios: &[u8], disc: Disc) -> Self {
+    pub fn new(bios: &[u8], disc: Disc, timing: Timing) -> Self {
         let mut bios: Box<[u8]> = bios.into();
         bios[HINT - 2..HINT + 2].fill(0xff);
         let mut save = vec![0; cartridge::SAVE_BYTES].into_boxed_slice();
@@ -124,6 +113,7 @@ impl Mcd {
         let mut mcd = Self {
             cpu: SubM68k::default(),
             io: Io {
+                timing,
                 gate: Gate::default(),
                 cdc: Cdc::default(),
                 cdd: Cdd::default(),
@@ -153,12 +143,12 @@ impl Mcd {
 
     pub fn begin_frame(&mut self, main: u64) {
         self.io.gate.main_poll.until = main;
-        self.io.gate.sub_poll.until = to_sub(main);
+        self.io.gate.sub_poll.until = self.io.timing.to_cd(main);
     }
 
     /// The end of the scanline that starts now.
     pub fn line_end(&self) -> u64 {
-        self.io.gate.clock + LINE
+        self.io.gate.clock + self.io.timing.cd_line()
     }
 
     /// Where both CPUs next have to stop, no later than `end` in main ticks
@@ -167,7 +157,7 @@ impl Mcd {
         let gate = &self.io.gate;
         let timer = gate.clock + gate.timer;
         if gate.timer > 0 && timer < last {
-            (to_main(timer), timer)
+            (self.io.timing.main_time(timer), timer)
         } else {
             (end, last)
         }
@@ -191,8 +181,9 @@ impl Mcd {
     /// clock stopped just short for a timer. Its next frame starts from that
     /// clock, so the time is lost.
     pub fn end_frame(&mut self) {
+        let frame = self.io.timing.cd_frame();
         let clock = &mut self.io.gate.clock;
-        let lost = clock.next_multiple_of(FRAME) - *clock;
+        let lost = clock.next_multiple_of(frame) - *clock;
         if lost > 0 {
             *clock += lost;
             self.io.gate.stopwatch += lost;
@@ -258,7 +249,7 @@ impl Mcd {
                 self.step(target);
             }
         }
-        self.io.woken.take().map(to_main)
+        self.released()
     }
 
     /// Continue a timeslice by one instruction, as `run` does.
@@ -271,19 +262,25 @@ impl Mcd {
                 self.step(target);
             }
         }
-        self.io.woken.take().map(to_main)
+        self.released()
+    }
+
+    /// When the sub CPU released the main CPU, if it did.
+    fn released(&mut self) -> Option<u64> {
+        let at = self.io.woken.take()?;
+        Some(self.io.timing.main_time(at))
     }
 
     /// The sub CPU's clock in main ticks.
     pub fn time(&self) -> u64 {
-        to_main(self.cpu.ticks)
+        self.io.timing.main_time(self.cpu.ticks)
     }
 
     /// Let the sub CPU catch up with an access by the main CPU.
     fn sync(&mut self, at: u64) {
         if !self.idle() && !self.busy {
             // The main CPU is running, so there is nothing to release.
-            let _ = self.run(to_sub(at));
+            let _ = self.run(self.io.timing.to_cd(at));
         }
     }
 
@@ -329,9 +326,10 @@ impl Mcd {
         if deadline > u64::MAX / 8192 {
             return Err("inconsistent Sega CD state".into());
         }
-        let now = to_sub(deadline);
+        let now = self.io.timing.to_cd(deadline);
+        let frame = self.io.timing.cd_frame();
         // A device can finish work a little ahead of the CPUs.
-        let ahead = now + 16 * FRAME;
+        let ahead = now + 16 * frame;
         let clocks = [
             snapshot.gate.stopwatch,
             snapshot.cdc.moved,
@@ -339,9 +337,9 @@ impl Mcd {
             snapshot.gfx.at,
         ];
         if snapshot.gate.clock != now
-            || snapshot.gate.timer > 256 * gate::TICK + FRAME
+            || snapshot.gate.timer > 256 * gate::TICK + frame
             || clocks.iter().any(|&clock| clock > ahead)
-            || !(now..=now + FRAME).contains(&snapshot.cpu.ticks)
+            || !(now..=now + frame).contains(&snapshot.cpu.ticks)
             || !snapshot.pcm.at_boundary(now)
             || !snapshot.cdd.fits(&self.io.disc)
         {
@@ -392,7 +390,8 @@ impl Io {
         self.cdd.reset(self.gate.clock, now);
         self.cdc_reset();
         self.gfx.at = now;
-        self.pcm.reset(self.gate.clock / FRAME * FRAME);
+        let frame = self.timing.cd_frame();
+        self.pcm.reset(self.gate.clock / frame * frame);
     }
 
     fn advance(&mut self, until: u64, now: u64) {

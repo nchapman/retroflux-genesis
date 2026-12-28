@@ -5,7 +5,7 @@
 //!
 //! These are properties of the hardware sold with an image: which console it
 //! needs, RAM on its board and the controller in its box. Images are named by CRC-32.
-use crate::{model::Model, region::Region, sega8::Board};
+use crate::{model::Model, region::Region, sega8::Board, timing::Timing};
 
 /// A console, its cartridge board and what is plugged into it.
 #[derive(Clone, Copy)]
@@ -18,6 +18,7 @@ pub(crate) struct Kit {
     /// Whether the game alternates left and right pictures for shutter glasses.
     pub glasses: bool,
     pub region: Region,
+    pub timing: Timing,
     /// Whether the console has the FM sound chip.
     pub fm: bool,
 }
@@ -31,6 +32,7 @@ impl From<Model> for Kit {
             controller: None,
             glasses: false,
             region: Region::America,
+            timing: Timing::default(),
             fm: false,
         }
     }
@@ -45,6 +47,7 @@ impl Kit {
         requested: Model,
         fixed: bool,
         region: Option<Region>,
+        fifty: Option<bool>,
         fm: Option<bool>,
     ) -> Self {
         let crc = crc32fast::hash(rom);
@@ -69,6 +72,7 @@ impl Kit {
         Self {
             model,
             region,
+            timing: Timing::new(region, fifty),
             fm: fm && model.takes_fm(),
             expansion: expansion(crc),
             board: board(crc),

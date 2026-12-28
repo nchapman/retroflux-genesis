@@ -271,6 +271,9 @@ impl Io {
 }
 
 impl m68k::Bus for Io {
+    fn phase(&self, ticks: u64) -> u64 {
+        ticks % self.timing.cd_frame()
+    }
     fn instruction(&mut self, _at: u64, duration: u64) {
         self.duration = duration;
     }

@@ -1,5 +1,5 @@
 //! GX vdp_ctrl.c DMA scheduler. See the license in mode5.rs.
-use super::{FRAME, LINE, Vdp};
+use super::{LINE, Vdp};
 use std::ops::Range;
 
 impl Vdp {
@@ -16,7 +16,7 @@ impl Vdp {
         self.dma_left = if self.fill_pending { 0 } else { self.length() };
         if self.fill_pending {
             // Busy while waiting for data, but GX forgets it at the next frame.
-            self.dma_end = self.now + FRAME;
+            self.dma_end = self.now + self.timing.frame();
         } else if self.dma_bank >> 6 == 3 {
             self.dma_batch(0);
         }
@@ -91,11 +91,11 @@ impl Vdp {
             rate
         }
     }
-    // GX batches all blanking lines except line 261; active lines have
+    // GX batches all blanking lines except the last; active lines have
     // separate integer budgets. Do not carry fractional slots between them.
     fn budget(&self, at: u64, rows: u16, remaining: u32, delay: u64) -> (u32, u64) {
-        let blank_end = (261 - rows as u64) * LINE;
-        let phase = at % FRAME;
+        let blank_end = u64::from(self.last_line() - rows) * LINE;
+        let phase = self.timing.phase(at);
         let blank = phase < blank_end;
         let rate = self.rate(blank);
         let duration = if blank {
@@ -122,7 +122,7 @@ impl Vdp {
                 self.budget(at, rows, left, if at == self.now { delay } else { 0 });
             at += ticks;
             left -= count;
-            if at.is_multiple_of(FRAME) {
+            if self.timing.phase(at) == 0 {
                 rows = self.next_height();
             }
         }

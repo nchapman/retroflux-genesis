@@ -79,18 +79,20 @@ pub fn installed(rom: &[u8]) -> bool {
     }) || unnamed(rom)
 }
 
+/// Where a cartridge was sold.
+pub fn region(rom: &[u8]) -> Region {
+    // The first cartridges don't say. They are Japanese.
+    if Region::sold_in(rom).is_none() && unnamed(rom) {
+        Region::Japan
+    } else {
+        Region::of_cartridge(rom)
+    }
+}
+
 impl Pico {
     pub const SIZE: usize = 4;
 
-    pub fn new(rom: &[u8], region: Option<Region>) -> Self {
-        let region = region.unwrap_or_else(|| {
-            // The first cartridges don't say. They are Japanese.
-            if Region::sold_in(rom).is_none() && unnamed(rom) {
-                Region::Japan
-            } else {
-                Region::of_cartridge(rom)
-            }
-        });
+    pub fn new(region: Region) -> Self {
         Self {
             tablet: Tablet::default(),
             page: 0,
@@ -192,7 +194,7 @@ mod tests {
             (b"\xff\xff\xff\xff", 0x40),
         ] {
             assert_eq!(
-                Pico::new(&rom(b"", region), None).read(0x800001),
+                Pico::new(super::region(&rom(b"", region))).read(0x800001),
                 Some(version)
             );
         }
@@ -200,7 +202,7 @@ mod tests {
 
     #[test]
     fn pen_position_and_buttons_reach_the_registers() {
-        let mut pico = Pico::new(&[], None);
+        let mut pico = Pico::new(Region::America);
         let word =
             |pico: &Pico, a| u16::from_be_bytes([pico.read(a).unwrap(), pico.read(a + 2).unwrap()]);
         for (at, x, y) in [(-32767, 0x3c, 0x1fc), (32767, 0x17c, 0x2f7)] {
@@ -217,7 +219,7 @@ mod tests {
 
     #[test]
     fn queued_speech_takes_up_space_until_it_is_played() {
-        let mut pico = Pico::new(&[], None);
+        let mut pico = Pico::new(Region::America);
         let free = |pico: &Pico| pico.read(0x11).unwrap() & 0x3f;
         assert_eq!(free(&pico), 63);
         pico.write(0x10);
@@ -231,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_held_control_turns_one_page() {
-        let mut pico = Pico::new(&[], None);
+        let mut pico = Pico::new(Region::America);
         let next = Tablet {
             hold: [false, true],
             ..Tablet::default()

@@ -1,10 +1,10 @@
 use super::Vdp;
 use crate::{
-    FRAME,
     mode5::{
         LINE,
         tests::{checkpoint, put, setup},
     },
+    timing::FRAME,
 };
 
 // Look up one nibble at a time, independent of the packed row layout.

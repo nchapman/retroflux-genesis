@@ -340,3 +340,14 @@ fn a_held_picture_ignores_transfers_that_cross_a_line() {
         assert!(v.pixels() == held, "line {line}");
     }
 }
+
+#[test]
+fn a_european_picture_has_more_lines_around_it() {
+    let mut v = Vdp::new(Model::Sms);
+    v.timing = Timing::new(crate::region::Region::Europe, None);
+    // Time starts at the bottom of the picture.
+    for (line, count) in [(191 + 51, 0xf2), (191 + 52, 0xba), (312, 0xff), (313, 0)] {
+        v.advance((line - 192) * LINE);
+        assert_eq!(v.v_counter(), count, "line {line}");
+    }
+}

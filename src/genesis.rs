@@ -7,7 +7,7 @@ use crate::diagnostics::{
     location,
 };
 use crate::{
-    FRAME, POWER_ON, boxed,
+    boxed,
     cartridge::Linear,
     disc::Disc,
     gun::{Aim, Gun},
@@ -16,10 +16,10 @@ use crate::{
     mode5::{LINE, Vdp},
     pad::Pad,
     pico::{Pico, Tablet},
-    region::Region,
     reset::ResetClock,
     sound::Sound,
     svp::Svp,
+    timing::{Locale, Timing},
     ym2612::Ym2612,
     z80::{self, Z80},
 };
@@ -80,29 +80,39 @@ pub(crate) struct Bus {
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
 
 impl Genesis {
-    pub fn new(rom: &[u8], region: Region, six: bool) -> Self {
-        let mut console = Self::build(Linear::new(rom), Gun::installed(rom), None, six);
+    pub fn new(rom: &[u8], locale: impl Into<Locale>, six: bool) -> Self {
+        let Locale { region, timing } = locale.into();
+        let mut console = Self::build(Linear::new(rom), Gun::installed(rom), None, timing, six);
         // The line that an expansion unit pulls down is high.
         console.bus.io[0] = region.version() | 0x20;
         console
     }
 
     /// The console started by a Sega CD's BIOS.
-    pub fn sega_cd(bios: &[u8], disc: Disc, region: Region, six: bool) -> Self {
-        let mcd = Box::new(Mcd::new(bios, disc));
-        let mut console = Self::build(Linear::empty(), None, Some(mcd), six);
+    pub fn sega_cd(bios: &[u8], disc: Disc, locale: impl Into<Locale>, six: bool) -> Self {
+        let Locale { region, timing } = locale.into();
+        let mcd = Box::new(Mcd::new(bios, disc, timing));
+        let mut console = Self::build(Linear::empty(), None, Some(mcd), timing, six);
         // An expansion unit pulls down a line of the version register.
         console.bus.io[0] = region.version();
         console
     }
 
-    fn build(board: Linear, gun: Option<Gun>, mcd: Option<Box<Mcd>>, six: bool) -> Self {
+    fn build(
+        board: Linear,
+        gun: Option<Gun>,
+        mcd: Option<Box<Mcd>>,
+        timing: Timing,
+        six: bool,
+    ) -> Self {
+        let mut video = Vdp::default();
+        video.timing = timing;
         let mut bus = Bus {
             #[cfg(feature = "diagnostics")]
             probe: Probe::default(),
             board,
             ram: boxed(),
-            video: Vdp::default(),
+            video,
             zram: boxed(),
             bank: 0,
             request: false,
@@ -119,7 +129,7 @@ impl Genesis {
             wait: 0,
             dispatch: 0,
             duration: 0,
-            sound: Sound::genesis(),
+            sound: Sound::genesis().with_timing(timing),
             fm: Ym2612::default(),
             io: IO,
             pads: [Pad::default(); 4],
@@ -131,7 +141,7 @@ impl Genesis {
             mcd,
         };
         let mut main = M68k::default();
-        main.ticks = POWER_ON;
+        main.ticks = timing.power_on();
         main.reset(&mut bus);
         Self {
             main,
@@ -144,9 +154,10 @@ impl Genesis {
         }
     }
 
-    pub fn pico(rom: &[u8], region: Option<Region>) -> Self {
-        let mut console = Self::new(rom, Region::America, false);
-        console.bus.pico = Some(Pico::new(rom, region));
+    pub fn pico(rom: &[u8], locale: impl Into<Locale>) -> Self {
+        let locale = locale.into();
+        let mut console = Self::new(rom, locale, false);
+        console.bus.pico = Some(Pico::new(locale.region));
         console.bus.gun = None;
         console
     }
@@ -201,7 +212,7 @@ impl Genesis {
 
     pub fn reset(&mut self) {
         let b = &mut self.bus;
-        let phase = self.reset_clock.next();
+        let phase = self.reset_clock.next(b.video.timing);
         self.main.ticks = self.deadline + phase;
         self.sub.ticks = self.deadline + phase / 15 * 15;
         self.sub.reset();
@@ -249,11 +260,12 @@ impl Genesis {
     pub fn frame(&mut self, input: [u16; 4], audio: &mut Vec<[i16; 2]>) {
         #[cfg(feature = "profile")]
         crate::profile::select(crate::profile::Family::Genesis);
-        self.deadline += FRAME;
+        let timing = self.bus.video.timing;
+        let start = self.deadline;
+        self.deadline += timing.frame();
         self.bus.input = input;
         // GX runs the 68000 first in each scanline (split at VINT). Even
         // an earlier bank access in that slice sees the resulting DMA end.
-        let start = self.deadline - FRAME;
         if let Some(mcd) = &mut self.bus.mcd {
             mcd.begin_frame(start);
         }
@@ -266,7 +278,7 @@ impl Genesis {
                 .irq(vint, Owner::Z80, self.bus.zirq.into(), 1);
             self.bus.zirq = true;
         }
-        for line in 1..=FRAME / LINE {
+        for line in 1..=u64::from(timing.lines()) {
             self.run_until(start + line * LINE);
             #[cfg(feature = "diagnostics")]
             self.bus
@@ -379,7 +391,8 @@ impl Genesis {
         // The VINT falls on the first line of a frame, where a bus access can
         // also cross it and leave it due. On any other line, the video has no
         // event until the slice ends.
-        let quiet = end % FRAME > LINE || end.is_multiple_of(FRAME);
+        let phase = self.bus.video.timing.phase(end);
+        let quiet = phase > LINE || phase == 0;
         self.bus.horizon = if quiet { end } else { 0 };
         // Memory may have changed since the last timeslice.
         self.bus.disturbed = true;
@@ -541,8 +554,10 @@ impl Genesis {
     pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let main: M68k = r.read()?;
         let sub: Z80 = r.read()?;
-        let video: Vdp = r.read()?;
-        let sound: Sound = r.read()?;
+        let timing = self.bus.video.timing;
+        let mut video: Vdp = r.read()?;
+        video.timing = timing;
+        let sound = r.read::<Sound>()?.resume(timing);
         let fm: Ym2612 = r.read()?;
         let deadline: u64 = r.read()?;
         let ram = r.bytes(65536)?;
@@ -598,17 +613,17 @@ impl Genesis {
         }
         let reset_clock = r.read()?;
         let low_pass = self.low_pass.map(|_| r.read()).transpose()?;
-        if !deadline.is_multiple_of(FRAME)
+        if timing.phase(deadline) != 0
             || deadline > u64::MAX / 2
             || video.time() != deadline
             || !video.dma_can_finish()
             || !sound.at_boundary(deadline, crate::model::Model::Sms)
             || !fm.at_boundary(deadline)
-            || !(deadline..=deadline + 32 * FRAME).contains(&main.ticks)
+            || !(deadline..=deadline + 32 * timing.frame()).contains(&main.ticks)
             || bank & !0xff8000 != 0
             || (released
                 && !request
-                && !(deadline..=deadline + FRAME).contains(&sub.ticks)
+                && !(deadline..=deadline + timing.frame()).contains(&sub.ticks)
                 && !(sub.ticks == main.ticks && video.external_dma_until(sub.ticks)))
         {
             return Err("inconsistent Genesis state".into());
@@ -1110,6 +1125,9 @@ impl Bus {
 }
 
 impl m68k::Bus for Bus {
+    fn phase(&self, ticks: u64) -> u64 {
+        self.video.timing.phase(ticks)
+    }
     #[cfg(feature = "diagnostics")]
     fn trace_pc(&mut self, pc: Option<u32>) {
         self.probe.instruction(Owner::M68k, pc);
@@ -1331,6 +1349,7 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::m68k::Bus as _;
+    use crate::{region::Region, timing::FRAME};
 
     #[test]
     fn cartridge_words_follow_both_lanes_across_an_sram_overlay() {
@@ -1964,7 +1983,7 @@ mod tests {
         let mut rom = vec![0; 0x400];
         rom[..12].copy_from_slice(&[0, 0xff, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0]);
         rom[0x200..0x204].copy_from_slice(&[0x60, 0xfe, 0x4e, 0x71]);
-        let mut pico = Genesis::pico(&rom, None);
+        let mut pico = Genesis::pico(&rom, Region::Japan);
         pico.draw(Tablet {
             at: [i16::MAX; 2],
             buttons: Tablet::buttons(0, false, true),
@@ -1983,7 +2002,7 @@ mod tests {
         pico.frame([0; 4], &mut Vec::new());
         assert!(!pico.bus.running());
         let state = snapshot(&pico);
-        let mut restored = Genesis::pico(&rom, None);
+        let mut restored = Genesis::pico(&rom, Region::Japan);
         restored.restore(Reader::new(&state)).unwrap();
         assert_eq!(snapshot(&restored), state);
         assert_eq!(restored.bus.pico.unwrap().read(0x0d), Some(1));

@@ -98,7 +98,7 @@ fn a_snapshot_at_another_time_is_refused() {
     let mcd = console.bus.mcd.as_ref().unwrap();
     let mut state = vec![0; Mcd::SIZE];
     mcd.encode(&mut Writer::new(&mut state)).unwrap();
-    let frame = |n: u64| mcd.decode(&mut Reader::new(&state), n * 262 * mode5::LINE);
+    let frame = |n: u64| mcd.decode(&mut Reader::new(&state), n * 262 * crate::timing::LINE);
     assert!(frame(2).is_ok());
     assert!(frame(1).is_err());
     assert!(frame(3).is_err());
@@ -115,7 +115,7 @@ fn impossible_clocks_are_refused() {
         mcd.encode(&mut Writer::new(&mut state)).unwrap();
         mcd.decode(&mut Reader::new(&state), deadline).is_err()
     }
-    let now = 2 * 262 * mode5::LINE;
+    let now = 2 * 262 * crate::timing::LINE;
     assert!(!refused(now, |_| ()));
     assert!(refused(u64::MAX / 2, |_| ()));
     assert!(refused(now, |io| io.gate.timer = u64::MAX));

@@ -66,7 +66,6 @@ pub(crate) use tables::wave;
 
 const CLOCK: u64 = 42;
 const SAMPLE: u64 = CLOCK * 24;
-const FRAME: u64 = 3420 * 262;
 
 record!(Channel {
     ops: [Operator; 4],
@@ -511,9 +510,9 @@ impl Ym2612 {
     }
 }
 
-// Keep a frame of not-yet-mixed audio in the fixed-size checkpoint. Normal
+// Keep an NTSC frame of not-yet-mixed audio in the fixed-size checkpoint. Normal
 // frame-boundary saves have already drained it, but mid-frame saves may not.
-const CAPACITY: usize = FRAME.div_ceil(SAMPLE) as usize;
+const CAPACITY: usize = (262 * crate::timing::LINE).div_ceil(SAMPLE) as usize;
 impl State for Ym2612 {
     const SIZE: usize = Chip::SIZE + u16::SIZE + CAPACITY * <[i32; 2]>::SIZE;
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {

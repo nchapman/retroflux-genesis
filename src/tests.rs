@@ -27,7 +27,7 @@ fn valid_digest_does_not_excuse_inconsistent_device_times() {
             )
         };
         for offset in [cpu, deadline] {
-            body[offset..offset + 8].copy_from_slice(&(FRAME * 100).to_le_bytes());
+            body[offset..offset + 8].copy_from_slice(&(crate::timing::FRAME * 100).to_le_bytes());
         }
         hash.copy_from_slice(blake3::hash(body).as_bytes());
         assert!(core.unserialize(&bad).is_err(), "{name}");

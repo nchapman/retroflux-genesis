@@ -2,7 +2,6 @@
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics::{Action, Address, Owner, Probe, Value::Byte};
 use crate::{
-    FRAME, POWER_ON,
     accessory::{Accessory, Host},
     catalog::Kit,
     mode4::{TALL_ROWS, Vdp},
@@ -36,6 +35,8 @@ pub(crate) struct Bus {
     model: Model,
     /// Whether this is that Master System.
     japanese: bool,
+    /// Whether controller lines set as outputs read low, as on Japanese consoles.
+    outputs_low: bool,
     glasses: bool,
     pub accessory: Option<Accessory>,
     /// Cycles the sound chip holds the CPU at the end of this instruction.
@@ -57,16 +58,19 @@ impl Sms {
             glasses,
             region,
             fm,
+            timing,
             ..
         } = kit;
         let japanese = model.is_master() && region == Region::Japan;
         // Neither console has an I/O chip to turn the controller lines around.
         let fixed = model.is_sg() || model == Model::MarkThree;
         let mut cpu = Z80::default();
-        cpu.ticks = POWER_ON / 15 * 15;
+        cpu.ticks = timing.power_on() / 15 * 15;
         if !fixed {
             cpu.set_stack(0xdff0);
         }
+        let mut video = Vdp::new(model);
+        video.timing = timing;
         let mut console = Self {
             cpu,
             deadline: 0,
@@ -76,12 +80,13 @@ impl Sms {
                 #[cfg(feature = "diagnostics")]
                 probe: Probe::default(),
                 board: Sega8::new(rom, kit),
-                video: Vdp::new(model),
-                sound: Sound::new(model),
+                video,
+                sound: Sound::new(model).with_timing(timing),
                 fm: fm.then(|| Box::new(Ym2413::new())),
                 mixer: 0xff,
                 model,
                 japanese,
+                outputs_low: region == Region::Japan,
                 glasses,
                 accessory: controller.map(|kind| Accessory::new(kind, region)),
                 stall: 0,
@@ -121,6 +126,7 @@ impl Sms {
     pub fn frame(&mut self, mut pads: [u16; 2], host: Host, audio: &mut Vec<[i16; 2]>) {
         #[cfg(feature = "profile")]
         crate::profile::select(crate::profile::Family::Eight);
+        let timing = self.bus.video.timing;
         if let Some(accessory) = self.bus.plugged() {
             pads[0] = accessory.update(host, pads[0]);
         }
@@ -134,7 +140,8 @@ impl Sms {
         if !self.bus.model.is_gear() {
             // The first line boundary settles this picture's height.
             self.run_until(self.deadline + 3420);
-            self.run_until(self.deadline + (261 - self.bus.video.height() as u64) * 3420);
+            let blank = u64::from(timing.lines()) - 1 - self.bus.video.height() as u64;
+            self.run_until(self.deadline + blank * 3420);
             let down = pads[0] & 128 != 0;
             if down && !self.pause {
                 self.cpu.nmi();
@@ -143,7 +150,7 @@ impl Sms {
         }
         // The game says here which lens is open. Show only the left picture.
         self.bus.video.hold = self.bus.glasses && self.bus.board.ram[0x1ffb] & 1 != 0;
-        self.deadline += FRAME;
+        self.deadline += timing.frame();
         self.run_until(self.deadline);
         self.bus.advance(self.cpu.ticks);
         if let Some(fm) = &mut self.bus.fm {
@@ -154,7 +161,8 @@ impl Sms {
 
     pub fn reset(&mut self) {
         self.cpu.reset();
-        self.cpu.ticks = self.deadline + self.reset_clock.next() / 15 * 15;
+        let phase = self.reset_clock.next(self.bus.video.timing);
+        self.cpu.ticks = self.deadline + phase / 15 * 15;
         self.bus.video.discard_overshoot(self.deadline);
 
         // sms_cart_reset restores paging and the BIOS-less SMS RAM marker,
@@ -226,7 +234,9 @@ impl Sms {
     pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let cpu: Z80 = r.read()?;
         let mut video: Vdp = r.read()?;
-        let sound: Sound = r.read()?;
+        let timing = self.bus.video.timing;
+        video.timing = timing;
+        let sound = r.read::<Sound>()?.resume(timing);
         let deadline: u64 = r.read()?;
         let pause = r.read()?;
         let registers: [u8; 4] = r.read()?;
@@ -257,13 +267,13 @@ impl Sms {
         // Before the first instruction after reset, video has not yet
         // advanced from the frame boundary to the new CPU phase.
         let awaiting_reset = video.time() == deadline
-            && cpu.ticks.checked_sub(deadline) == Some(reset_clock.phase() / 15 * 15);
-        if !deadline.is_multiple_of(FRAME)
+            && cpu.ticks.checked_sub(deadline) == Some(reset_clock.phase(timing) / 15 * 15);
+        if timing.phase(deadline) != 0
             || deadline > u64::MAX / 2
             || (!awaiting_reset && video.time() != if deadline == 0 { 0 } else { cpu.ticks })
             || !sound.at_boundary(deadline, b.model)
             || fm.as_ref().is_some_and(|fm| !fm.at_boundary(deadline))
-            || !(deadline..=deadline + FRAME).contains(&cpu.ticks)
+            || !(deadline..=deadline + timing.frame()).contains(&cpu.ticks)
             || (b.board.unpaged() && registers != [0, 0, 1, 2])
             || video.model() != b.model
             || !matches!(video.output_rows, 192 | 224 | 240)
@@ -495,8 +505,7 @@ impl z80::Bus for Bus {
                 if !self.control & value & 0xa0 != 0 {
                     self.h_latch = self.video.h_counter();
                 }
-                // Lines set as outputs read low in Japan.
-                self.control = if self.japanese { value & 15 } else { value };
+                self.control = if self.outputs_low { value & 15 } else { value };
                 if let Some(accessory) = self.plugged() {
                     accessory.drive(value);
                 }
@@ -525,6 +534,7 @@ impl z80::Bus for Bus {
 mod tests {
     use super::*;
     use crate::z80::Bus as _;
+    use crate::{region::Region, timing::FRAME};
     fn snapshot(m: &Sms) -> Vec<u8> {
         let mut bytes = vec![0; m.state_bytes()];
         let mut w = Writer::new(&mut bytes);
@@ -640,9 +650,16 @@ mod tests {
         // It decodes the whole address.
         bus.output(0, 0x01, 0xff);
         assert_eq!(bus.input(0, 0xdd) & 0xc0, 0);
-        let mut bus = with_fm(Model::SmsTwo, Region::America);
-        bus.output(0, 0x3f, 0xf0);
-        assert_eq!(bus.input(0, 0xdd) & 0xc0, 0xc0);
+        for (model, region, high) in [
+            (Model::SmsTwo, Region::America, 0xc0),
+            (Model::Gear, Region::America, 0xc0),
+            (Model::Gear, Region::Japan, 0),
+            (Model::GearSms, Region::Japan, 0),
+        ] {
+            let mut bus = with_fm(model, region);
+            bus.output(0, 0x3f, 0xf0);
+            assert_eq!(bus.input(0, 0xdd) & 0xc0, high, "{model:?} {region:?}");
+        }
     }
 
     #[test]

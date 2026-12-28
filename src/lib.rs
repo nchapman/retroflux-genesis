@@ -67,6 +67,7 @@ mod sound;
 mod svp;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod ym2413;
 mod ym2612;
 mod z80;
@@ -87,9 +88,7 @@ use retroflux_sdk::{
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
-
-const CLOCK: f64 = 53_693_175.;
-const FRAME: u64 = 3420 * 262;
+use timing::{Locale, Timing};
 
 /// Zeroed memory that never passes through the stack.
 fn boxed<T: Clone + Default, const N: usize>() -> Box<[T; N]> {
@@ -98,12 +97,10 @@ fn boxed<T: Clone + Default, const N: usize>() -> Box<[T; N]> {
         .try_into()
         .unwrap_or_else(|_| unreachable!("the vector has N cells"))
 }
-// No-BIOS power-on releases /VRES in active line 159. Align the 68000
-// first, then the Z80 (GX gen_reset).
-const POWER_ON: u64 = ((262 - 192 + 159) * 3420 + 1004) / 7 * 7;
 const SYSTEM: &str = "retroflux_genesis_system";
 const PAD: &str = "retroflux_genesis_pad";
 const REGION: &str = "retroflux_genesis_region";
+const VIDEO: &str = "retroflux_genesis_video";
 const SMS_FM: &str = "retroflux_genesis_sms_fm";
 const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
 const HEADER: usize = 8 + 2 + 32 + 1;
@@ -251,7 +248,19 @@ fn buttons(pad: Joypad) -> u16 {
 }
 
 impl Hardware {
+    fn timing(&self) -> Timing {
+        match self {
+            Self::Fixture(_) => Timing::default(),
+            Self::Eight(m) => m.bus.video.timing,
+            Self::Sixteen(m) => m.bus.video.timing,
+        }
+    }
+
     fn profile(&self) -> u8 {
+        self.wiring() | self.timing().tag()
+    }
+
+    fn wiring(&self) -> u8 {
         match self {
             Self::Fixture(_) => 0,
             // Old snapshots of these images encoded different board wiring.
@@ -312,16 +321,16 @@ impl Hardware {
         let ratio = if handheld {
             1.2 * w as f64 / h as f64
         } else {
-            let dots = CLOCK / if w == 320 { 8. } else { 10. };
-            (135_000_000. / 11. / dots) * (w as f64 / (h as f64 * 2.))
+            self.timing().pixel_aspect(if w == 320 { 8 } else { 10 }) * w as f64 / h as f64
         };
+        let timing = self.timing();
         AvInfo {
             geometry: Geometry {
                 width: w as u32,
                 height: h as u32,
                 aspect_ratio: Some(ratio as f32),
             },
-            frames_per_second: CLOCK / 262. / 3420.,
+            frames_per_second: timing.frames_per_second(),
             sample_rate_hz: 44100.,
         }
     }
@@ -333,6 +342,8 @@ struct Startup<'a> {
     pad: &'a str,
     /// Unless the game decides.
     region: Option<Region>,
+    /// 313 lines at 50 Hz, unless the region decides.
+    fifty: Option<bool>,
     sms_fm: Option<bool>,
     low_pass: bool,
 }
@@ -343,6 +354,7 @@ impl<'a> Startup<'a> {
             system: "auto",
             pad: "auto",
             region: None,
+            fifty: None,
             sms_fm: None,
             low_pass: true,
         };
@@ -364,6 +376,7 @@ impl<'a> Startup<'a> {
                         _ => None,
                     }
                 }
+                VIDEO => startup.fifty = (value != "auto").then_some(value == "50hz"),
                 SMS_FM => startup.sms_fm = (value != "auto").then_some(value == "enabled"),
                 AUDIO_FILTER => startup.low_pass = value == "low-pass",
                 _ => return Err("unknown Sega option".into()),
@@ -394,7 +407,7 @@ impl Core {
             configured: hardware.mode(),
             hardware,
             image,
-            audio: Vec::with_capacity(800),
+            audio: Vec::with_capacity(960),
         }
     }
 
@@ -419,7 +432,8 @@ impl Core {
             image.update(&track.end.to_le_bytes());
         }
         let image = *image.finalize().as_bytes();
-        let console = Genesis::sega_cd(bios, disc, region, startup.six(&header));
+        let locale = Locale::new(region, startup.fifty);
+        let console = Genesis::sega_cd(bios, disc, locale, startup.six(&header));
         Ok(Self::new(startup.console(console), image))
     }
 
@@ -439,15 +453,21 @@ impl Core {
                             model,
                             system != "auto",
                             startup.region,
+                            startup.fifty,
                             startup.sms_fm,
                         );
                         Hardware::Eight(Box::new(Sms::new(rom, kit)))
                     }
                     System::Genesis => {
                         let region = startup.region.unwrap_or(Region::of_cartridge(rom));
-                        startup.console(Genesis::new(rom, region, startup.six(rom)))
+                        let locale = Locale::new(region, startup.fifty);
+                        startup.console(Genesis::new(rom, locale, startup.six(rom)))
                     }
-                    System::Pico => startup.console(Genesis::pico(rom, startup.region)),
+                    System::Pico => {
+                        let region = startup.region.unwrap_or_else(|| pico::region(rom));
+                        let locale = Locale::new(region, startup.fifty);
+                        startup.console(Genesis::pico(rom, locale))
+                    }
                 };
                 (hw, *blake3::hash(rom).as_bytes())
             }
@@ -579,6 +599,12 @@ impl Emulator for Core {
             values: &["auto", "usa", "japan", "europe"],
         },
         CoreOption {
+            key: VIDEO,
+            description: "Frame rate",
+            default: "auto",
+            values: &["auto", "60hz", "50hz"],
+        },
+        CoreOption {
             key: SMS_FM,
             description: "Master System FM sound",
             default: "auto",
@@ -606,7 +632,7 @@ impl Emulator for Core {
     // Consoles are told apart by file name, and discs refer to other files.
     const NEED_FULLPATH: bool = true;
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] =
-        &[SYSTEM, PAD, REGION, SMS_FM, AUDIO_FILTER];
+        &[SYSTEM, PAD, REGION, VIDEO, SMS_FM, AUDIO_FILTER];
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         Self::load_configured(content, &[])
     }

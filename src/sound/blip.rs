@@ -58,27 +58,47 @@ const STEP: [[i32; 8]; 33] = [
 ];
 
 use super::stream::Stream;
+use crate::{
+    region::Region,
+    timing::{LONGEST_FRAME, Timing},
+};
 use retroflux_dsp::floor_pcm;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
 pub(super) const UNIT: u64 = 1 << 52;
-const FACTOR: u64 = ((UNIT as u128 * 44_100).div_ceil(53_693_175)) as u64;
+/// Output samples in a master clock.
+const fn factor(clock: u64) -> u64 {
+    (UNIT as u128 * 44_100).div_ceil(clock as u128) as u64
+}
+const NTSC: u64 = factor(Timing::new(Region::America, None).clock());
+/// The slowest clock has the most samples in a frame.
+const FASTEST: u64 = factor(Timing::new(Region::Europe, None).clock());
 const TAIL: usize = 16 + 2;
-const CAPACITY: usize = (super::FRAME * FACTOR).div_ceil(UNIT) as usize + TAIL;
+const CAPACITY: usize = (LONGEST_FRAME * FASTEST).div_ceil(UNIT) as usize + TAIL;
+/// Snapshots hold this many. Between frames, all but the tail are zero.
+const SAVED: usize = (super::FRAME * NTSC).div_ceil(UNIT) as usize + TAIL;
 
 pub(super) struct Blip {
+    /// Follows the master clock, so not in snapshots.
+    factor: u64,
     offset: u64,
     sum: [i32; 2],
     buffer: [[i32; 2]; CAPACITY],
 }
 
 impl Blip {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(clock: u64) -> Self {
+        let factor = factor(clock);
         Self {
-            offset: FACTOR / 2,
+            factor,
+            offset: factor / 2,
             sum: [0; 2],
             buffer: [[0; 2]; CAPACITY],
         }
+    }
+
+    pub(super) fn set_clock(&mut self, clock: u64) {
+        self.factor = factor(clock);
     }
 
     pub(super) fn add(&mut self, ticks: u64, delta: [i32; 2]) {
@@ -86,7 +106,7 @@ impl Blip {
             return;
         }
         // Split the top 32 bits into sample, phase, and Q15 interpolation.
-        let fixed = (ticks * FACTOR + self.offset) >> 32;
+        let fixed = (ticks * self.factor + self.offset) >> 32;
         let pos = (fixed >> 20) as usize;
         let phase = ((fixed >> 15) & 31) as usize;
         let fraction = (fixed & 0x7fff) as i32;
@@ -112,7 +132,7 @@ impl Blip {
 
     /// How many samples `finish` will produce.
     pub(super) fn samples(&self, ticks: u64) -> usize {
-        ((self.offset + ticks * FACTOR) / UNIT) as usize
+        ((self.offset + ticks * self.factor) / UNIT) as usize
     }
 
     /// Add another source's changes to the samples of this frame.
@@ -121,7 +141,7 @@ impl Blip {
     }
 
     pub(super) fn finish(&mut self, ticks: u64, out: &mut Vec<[i16; 2]>) {
-        self.offset += ticks * FACTOR;
+        self.offset += ticks * self.factor;
         let count = (self.offset / UNIT) as usize;
         self.offset %= UNIT;
         out.clear();
@@ -143,11 +163,13 @@ impl Blip {
 }
 
 impl State for Blip {
-    const SIZE: usize = u64::SIZE + (CAPACITY + 1) * <[i32; 2]>::SIZE;
+    const SIZE: usize = u64::SIZE + (SAVED + 1) * <[i32; 2]>::SIZE;
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
         w.write(&self.offset)?;
         w.write(&self.sum)?;
-        w.write(&self.buffer)
+        self.buffer[..SAVED]
+            .iter()
+            .try_for_each(|cell| w.write(cell))
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let offset = r.read()?;
@@ -157,21 +179,25 @@ impl State for Blip {
                 Kind::Invariant("invalid blip phase"),
             ));
         }
-        Ok(Self {
+        let mut blip = Self {
             offset,
             sum: r.read()?,
-            buffer: r.read()?,
-        })
+            ..Self::new(Timing::default().clock())
+        };
+        for cell in &mut blip.buffer[..SAVED] {
+            *cell = r.read()?;
+        }
+        Ok(blip)
     }
 }
 
 #[test]
 fn output_precedes_impulses_and_clipped_pcm_drives_feedback() {
-    let mut blip = Blip::new();
+    let mut blip = Blip::new(Timing::default().clock());
     blip.sum = [-1, 1];
     blip.buffer[0] = [i32::MIN, i32::MAX - 1];
     let mut out = Vec::new();
-    blip.finish((2 * UNIT).div_ceil(FACTOR), &mut out);
+    blip.finish((2 * UNIT).div_ceil(NTSC), &mut out);
     assert_eq!(out, [[-1, 0], [i16::MIN, i16::MAX]]);
     assert_eq!(
         blip.sum,

@@ -12,7 +12,8 @@ Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1
    libretro frontend. In RetroArch, put the library in **Cores** and the
    `.info` file in **Core Info**.
 3. Open your own cartridge image (`.md`, `.gen`, `.bin`, `.sms`, `.gg` or
-   `.sg`), which runs as an NTSC console. **Only [Sega CD](#sega-cd) needs a
+   `.sg`), which runs on the kind of console it was
+   sold for ([Settings](#settings)). **Only [Sega CD](#sega-cd) needs a
    BIOS.** The file
    extension selects the system, except on Windows or through a symbolic link
    with another extension: rename the file or choose the system in
@@ -22,17 +23,18 @@ Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1
    system, choose the system in [Settings](#settings) and reload.
 
 Without content, the core displays a moving bar and plays a stereo tone.
-PAL timing isn't supported. On `main`, the core emulates the Mark III, the
-Japanese Master System and their FM sound, which is on for the games that Genesis
-Plus GX lists. It also recognizes the Korean and other special 8-bit boards that Genesis
-Plus GX lists, and the libretro pointer draws in Terebi Oekaki. SG-1000, Pico and Sega CD (all **main only**, not v0.2.1) are
-outside the [acceptance scope](ROADMAP.md).
+v0.2.1 has NTSC timing only. On `main`, European games run at 50 Hz with PAL
+timing. `main` also emulates the Mark III, the Japanese Master System and their
+FM sound, which is on for the games that Genesis Plus GX lists. It also
+recognizes the Korean and other special 8-bit boards that Genesis Plus GX lists,
+and the libretro pointer draws in Terebi Oekaki. SG-1000, Pico and Sega CD (all
+**main only**, not v0.2.1) are outside the [acceptance scope](ROADMAP.md).
 
 Save states only load on the console model that made them. For a Master System
-state from before the core had a second model, set the system to `sms`.
-States also need the same region and FM setting. For a Master System state from
-v0.2.1, set the region to `usa` and FM to `disabled`.
-Light gun, paddle and Sports Pad games can't load such states.
+state from before the core had a second model, set the system to `sms`. States
+also need the same region, frame rate and FM setting. For a Master System state
+from v0.2.1, set the region to `usa` and FM to `disabled`. Light gun, paddle and
+Sports Pad games can't load such states.
 
 ## Sega CD
 
@@ -42,7 +44,7 @@ Put the BIOS for the disc's region in the frontend's system folder:
 | --- | --- |
 | Japan | `bios_CD_J.bin` |
 | Americas | `bios_CD_U.bin` |
-| Europe (runs at 60 Hz) | `bios_CD_E.bin` |
+| Europe | `bios_CD_E.bin` |
 
 Open a `.chd`, a `.cue` with its `.bin` or `.wav` files, a lone `.iso` or
 `.bin` data track, or an `.m3u` playlist, which plays its first disc. Unpack
@@ -62,6 +64,7 @@ Set these core options before loading a cartridge:
 | `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
 | `retroflux_genesis_region` (**main only**, not v0.2.1) | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
+| `retroflux_genesis_video` (**main only**, not v0.2.1) | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |
 | `retroflux_genesis_sms_fm` (**main only**, not v0.2.1) | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
 | `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
 
@@ -84,8 +87,7 @@ Sega Pico cartridges are recognized by their header. The pen follows the
 libretro pointer; touch or left-click to press it. Right-click for the red
 button and use the wheel to turn pages. On a pad, A presses the pen, B the red
 button, and L and R turn pages. Recorded speech is silent, as it is in Genesis
-Plus GX, and a few games wait for it forever. European cartridges run at 60 Hz;
-some refuse to start on an NTSC console.
+Plus GX, and a few games wait for it forever.
 
 **v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
 Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis

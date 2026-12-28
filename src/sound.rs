@@ -52,12 +52,14 @@ mod blip;
 mod stream;
 
 use crate::model::Model;
+use crate::timing::{LINE, Timing};
 use blip::Blip;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 pub(crate) use stream::{CD_FACTOR, PCM_FACTOR, Stream};
 
 const DIVIDER: u64 = 15 * 16;
-const FRAME: u64 = 3420 * 262;
+/// A snapshot has room for this much of an unfinished frame.
+const FRAME: u64 = 262 * LINE;
 // GX truncates the -2 dB attenuation steps before applying the 150% preamp.
 const VOLUME: [i32; 16] = [
     4200, 3336, 2649, 2104, 1671, 1327, 1054, 837, 664, 528, 420, 333, 264, 210, 166, 0,
@@ -86,6 +88,8 @@ fn noise_width(model: Model) -> u32 {
 }
 
 pub(crate) struct Sound {
+    /// Not in snapshots. See `Timing`.
+    timing: Timing,
     model: Model,
     pan: u8,
     latch: u8,
@@ -106,8 +110,21 @@ impl Sound {
     pub(crate) fn at_boundary(&self, deadline: u64, model: Model) -> bool {
         self.model == model && self.start == deadline && self.clock <= deadline + 1024
     }
+    /// Set how long a frame is and how many samples it has.
+    pub(crate) fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self.blip = Blip::new(timing.clock());
+        self
+    }
+    /// The same for a snapshot, which has its place between samples.
+    pub(crate) fn resume(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self.blip.set_clock(timing.clock());
+        self
+    }
     pub(crate) fn new(model: Model) -> Self {
         Self {
+            timing: Timing::default(),
             model,
             pan: 0xff,
             latch: 3,
@@ -121,7 +138,7 @@ impl Sound {
             clock: 0,
             start: 0,
             fm_last: [0; 2],
-            blip: Blip::new(),
+            blip: Blip::new(Timing::default().clock()),
         }
     }
 
@@ -167,7 +184,7 @@ impl Sound {
     }
 
     pub(crate) fn frame_end(&self) -> u64 {
-        self.start + FRAME
+        self.start + self.timing.frame()
     }
 
     /// The Game Gear's stereo register.
@@ -327,6 +344,7 @@ impl State for Sound {
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let s = Self {
+            timing: Timing::default(),
             model: r.read()?,
             pan: r.read()?,
             latch: r.read()?,

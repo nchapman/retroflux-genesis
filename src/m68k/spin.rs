@@ -134,6 +134,9 @@ mod tests {
     }
 
     impl Bus for Memory {
+        fn phase(&self, ticks: u64) -> u64 {
+            crate::timing::Timing::default().phase(ticks)
+        }
         fn read8(&mut self, at: u64, a: u32, pc: u32) -> u8 {
             self.read16(at, a & !1, pc).to_be_bytes()[a as usize & 1]
         }

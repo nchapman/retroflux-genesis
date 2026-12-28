@@ -1,4 +1,5 @@
 use super::*;
+use crate::timing::FRAME;
 
 fn write(ym: &mut Ym2612, at: u64, reg: u8, value: u8) {
     ym.write(at, at - at % FRAME, 0, reg);

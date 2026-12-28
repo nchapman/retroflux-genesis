@@ -42,7 +42,7 @@ impl State for Vdp {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let mut vdp = Self::new(r.read()?);
-        vdp.now = r.read()?;
+        vdp.set_time(r.read()?);
         vdp.height = r.read()?;
         vdp.reg = r.read()?;
         vdp.addr = r.read()?;

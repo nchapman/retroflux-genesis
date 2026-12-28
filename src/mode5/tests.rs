@@ -1,4 +1,5 @@
-use super::{FRAME, LINE, Vdp};
+use super::{LINE, Vdp};
+use crate::timing::FRAME;
 use retroflux_state::{State, decode, encode};
 
 pub(super) fn setup() -> Vdp {

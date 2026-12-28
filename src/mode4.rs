@@ -53,9 +53,8 @@ mod tests;
 mod tms;
 
 use crate::model::Model;
+use crate::timing::{LINE, Timing};
 
-const LINE: u64 = 3420;
-const LINES: u16 = 262;
 const VRAM: usize = 0x4000;
 const SCREEN: usize = 256 * 192;
 /// Pixels below the usual picture, which only some models show.
@@ -63,9 +62,13 @@ pub(crate) const TALL_ROWS: usize = 256 * 48;
 
 pub(crate) struct Vdp {
     model: Model,
+    /// Not in snapshots. See `Timing`.
+    pub(crate) timing: Timing,
     /// The picture shows through closed shutter glasses, so keep the last one.
     pub(crate) hold: bool,
     now: u64,
+    /// Where the scanline that `now` is on ends. Follows `now`.
+    line_end: u64,
     height: u16,
     pub(crate) output_rows: u16,
     reg: [u8; 11],
@@ -110,8 +113,10 @@ impl Vdp {
         }
         Self {
             model,
+            timing: Timing::default(),
             hold: false,
             now: 0,
+            line_end: LINE,
             height: 192,
             output_rows: 192,
             reg,
@@ -145,10 +150,14 @@ impl Vdp {
     pub(crate) fn time(&self) -> u64 {
         self.now
     }
+    fn set_time(&mut self, now: u64) {
+        self.now = now;
+        self.line_end = now - now % LINE + LINE;
+    }
     // A soft reset replaces the Z80 cycle carry from the last instruction.
     // Keep the line events already dispatched, but resume at the frame origin.
     pub(crate) fn discard_overshoot(&mut self, deadline: u64) {
-        self.now = deadline;
+        self.set_time(deadline);
         self.hint_at = self.hint_at.min(deadline);
     }
 
@@ -195,12 +204,12 @@ impl Vdp {
     }
 
     fn line(&self) -> u16 {
-        ((self.now / LINE + u64::from(self.height)) % u64::from(LINES)) as u16
+        self.timing.line(self.now / LINE + u64::from(self.height))
     }
 
     /// Whether a scanline starts between the last access and this one.
     pub(crate) fn crosses(&self, at: u64) -> bool {
-        self.now / LINE != at / LINE
+        at >= self.line_end
     }
 
     pub(crate) fn advance(&mut self, at: u64) {
@@ -209,12 +218,13 @@ impl Vdp {
         // The bus advances at instruction start and again at I/O completion.
         // Only a transfer spanning the boundary can precede GX's line loop.
         self.delayed_hint = (self.crossed_hint || self.hint && self.now == self.hint_at)
-            && self.now.is_multiple_of(LINE)
+            && self.now + LINE == self.line_end
             && self.reg[0] & 0x10 != 0;
         self.crossed_line = self.crosses(at);
         self.crossed_hint = false;
-        while self.now / LINE < at / LINE {
-            self.now += LINE - self.now % LINE;
+        while self.crosses(at) {
+            self.now = self.line_end;
+            self.line_end += LINE;
             self.start_line();
         }
         self.now = at;
@@ -222,7 +232,7 @@ impl Vdp {
 
     fn start_line(&mut self) {
         // system_frame_sms begins with the first line after active display.
-        let phase = (self.now / LINE % u64::from(LINES)) as u16;
+        let phase = self.timing.line(self.now / LINE);
         if phase == 0 {
             self.height = self.mode_height();
         } else if phase == 1 {
@@ -230,7 +240,7 @@ impl Vdp {
         }
         let y = self.line();
         self.crossed_hint = y <= self.height && self.remaining == 0;
-        if y == LINES - 1 {
+        if y == self.timing.lines() - 1 {
             self.remaining = self.reg[10];
             self.parse_sprites(-1);
         } else if y <= self.height {
@@ -272,17 +282,7 @@ impl Vdp {
     }
 
     pub(crate) fn v_counter(&self) -> u8 {
-        let max = match self.mode_height() {
-            224 => 0xea,
-            240 => 0x106,
-            _ => 0xda,
-        };
-        let y = self.line();
-        if y > max {
-            y.wrapping_sub(LINES) as u8
-        } else {
-            y as u8
-        }
+        self.timing.count(self.line(), self.mode_height()) as u8
     }
 
     // Live value for the I/O bus to latch on a rising TH edge. The SMS
@@ -422,7 +422,9 @@ impl Vdp {
             self.hint_irq = self.delayed_hint || value & 0x10 != 0;
         }
         let offset = self.now % LINE;
-        if index == 10 && (self.crossed_hint || (self.crossed_line && self.line() == LINES - 1)) {
+        if index == 10
+            && (self.crossed_hint || (self.crossed_line && self.line() == self.timing.lines() - 1))
+        {
             self.remaining = value;
         }
         if index == 8 && offset + 15 < LINE {

@@ -41,7 +41,7 @@
  *
  ****************************************************************************************/
 
-// NTSC Genesis, no BIOS. Port of Genesis Plus GX 51348f65738b0c75f4b8b4488fbc67645e3769af.
+// Genesis, no BIOS. Port of Genesis Plus GX 51348f65738b0c75f4b8b4488fbc67645e3769af.
 // The notice above also covers the submodules.
 mod dma;
 mod render;
@@ -49,10 +49,11 @@ mod render;
 mod tests;
 mod vram;
 
+use crate::timing::{LONGEST_FRAME, Timing};
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
-pub(crate) const LINE: u64 = 3420;
-const FRAME: u64 = 262 * LINE;
+pub(crate) use crate::timing::LINE;
+
 // Sprite collision and overflow, returned and cleared by a status read.
 const STATUS: u16 = 0x60;
 // How the level the 68000 sees differs from the live one (see `irq`).
@@ -99,9 +100,13 @@ impl<const N: usize> State for Words<N> {
 // Keep reset values and the fixed snapshot layout together.
 macro_rules! device {
     ($($field:ident: $ty:ty = $init:expr,)+) => {
-        pub(crate) struct Vdp { $($field: $ty,)+ }
+        pub(crate) struct Vdp {
+            /// Not in snapshots. See `Timing`.
+            pub(crate) timing: Timing,
+            $($field: $ty,)+
+        }
         impl Default for Vdp {
-            fn default() -> Self { Self { $($field: $init,)+ } }
+            fn default() -> Self { Self { timing: Timing::default(), $($field: $init,)+ } }
         }
         impl State for Vdp {
             const SIZE: usize = 0 $(+ <$ty>::SIZE)+;
@@ -110,7 +115,7 @@ macro_rules! device {
                 Ok(())
             }
             fn decode(r: &mut Reader<'_>) -> Result<Self> {
-                let vdp = Self { $($field: r.read()?,)+ };
+                let vdp = Self { timing: Timing::default(), $($field: r.read()?,)+ };
                 if !vdp.valid() {
                     return Err(Error::new(r.position(), Kind::Invariant("invalid Mode 5 state")));
                 }
@@ -174,14 +179,14 @@ impl Vdp {
             && self.latch & 0x3fff == 0
             && matches!(self.interlace, 0 | 2 | 4 | 6)
             && self.flags & !(STATUS | LAG | SPOT | RESIZED) == 0
-            && self.stalls <= FRAME * 32
-            && self.dma_end <= self.now.saturating_add(FRAME * 32)
+            && self.stalls <= LONGEST_FRAME * 32
+            && self.dma_end <= self.now.saturating_add(LONGEST_FRAME * 32)
             && self.sprite_count.iter().all(|&n| n <= 20)
             && self.consumed <= self.supplied
             && self.dma_left <= 65536
             && self.consumed <= 65536 - self.dma_left
             && self.supplied <= self.dma_left + self.consumed
-            && self.now <= u64::MAX - FRAME * 64
+            && self.now <= u64::MAX - LONGEST_FRAME * 64
             && self.drained.iter().all(|&t| t <= self.now + LINE * 2)
     }
     /// Between machine frames, an unfinished bus DMA has all its words and
@@ -244,7 +249,7 @@ impl Vdp {
             return (self.dma_end - at, false);
         }
         let end = if self.blank() {
-            self.now - self.now % FRAME + (261 - u64::from(self.rows)) * LINE
+            self.frame_start() + u64::from(self.last_line() - self.rows) * LINE
         } else {
             self.now - self.now % LINE + LINE
         };
@@ -279,10 +284,14 @@ impl Vdp {
         }
     }
     fn line(&self) -> u16 {
-        ((self.now % FRAME / LINE) as u16 + self.rows) % 262
+        self.timing.line(self.now / LINE + u64::from(self.rows))
+    }
+    /// The line before the picture, which GX runs apart from the blank ones.
+    fn last_line(&self) -> u16 {
+        self.timing.lines() - 1
     }
     fn blank(&self) -> bool {
-        (self.rows..261).contains(&self.line())
+        (self.rows..self.last_line()).contains(&self.line())
     }
     fn early(&self) -> bool {
         self.line() < self.rows && self.now % LINE <= 860
@@ -304,10 +313,10 @@ impl Vdp {
             self.raise_vint();
         }
         while self.now < at {
-            let phase = self.now % FRAME;
+            let phase = self.timing.phase(self.now);
             let vint = self.vint_delay();
             // On reset GX already has v_counter == viewport.h; no first VINT.
-            if self.now >= FRAME && phase < vint && at - self.now >= vint - phase {
+            if self.now >= self.timing.frame() && phase < vint && at - self.now >= vint - phase {
                 self.raise_vint();
             }
             let left = LINE - self.now % LINE;
@@ -325,7 +334,7 @@ impl Vdp {
     /// should have, but not past an interrupt that was raised.
     pub(crate) fn rewind(&mut self, at: u64) {
         let line = self.now - self.now % LINE;
-        let vint = self.now - self.now % FRAME + self.vint_delay();
+        let vint = self.frame_start() + self.vint_delay();
         let floor = if vint <= self.now {
             line.max(vint)
         } else {
@@ -340,7 +349,10 @@ impl Vdp {
             return;
         }
         let vint = self.vint_delay();
-        if self.now >= FRAME && self.now % FRAME < vint && at % FRAME >= vint {
+        if self.now >= self.timing.frame()
+            && self.timing.phase(self.now) < vint
+            && self.timing.phase(at) >= vint
+        {
             self.flags |= DUE;
         }
         self.now = at;
@@ -353,7 +365,7 @@ impl Vdp {
     }
 
     fn start_line(&mut self) {
-        if self.now.is_multiple_of(FRAME) {
+        if self.timing.phase(self.now) == 0 {
             // Expose the completed frame, not next frame's pending geometry.
             self.output_cols = self.cols;
             self.output_rows = self.rows;
@@ -373,11 +385,11 @@ impl Vdp {
             }
         }
         let y = self.line();
-        if y > self.rows && y < 261 {
+        if y > self.rows && y < self.last_line() {
             return;
         }
         self.dma_batch(0);
-        if y == 261 {
+        if y == self.last_line() {
             self.h_counter = self.reg[10];
             if self.enabled() {
                 self.parse_sprites(0, self.mode_width());
@@ -394,8 +406,9 @@ impl Vdp {
     }
 
     /// The frame being run. A bus cycle can land past its end.
+    #[inline]
     pub(crate) fn frame_start(&self) -> u64 {
-        self.now - self.now % FRAME
+        self.now - self.timing.phase(self.now)
     }
     /// The level latched at the 68000. GX updates it at interrupt events,
     /// acknowledges and register writes, so it can lag the pending flags.
@@ -442,7 +455,7 @@ impl Vdp {
         let sample = self.now + cycles;
         let phase = self.now % LINE + cycles;
         self.pending = false;
-        let mut result = self.flags & STATUS;
+        let mut result = self.flags & STATUS | u16::from(self.timing.is_pal());
         self.flags &= !STATUS;
         if self.dma_bank & 128 != 0 && (self.dma_left != 0 || self.dma_end > sample) {
             result |= 2;
@@ -458,9 +471,10 @@ impl Vdp {
             result |= 16;
         }
         let vint = self.vint_delay();
+        let phase_in_frame = self.timing.phase(self.now);
         if self.vint
             || self.flags & DUE != 0
-            || (self.now % FRAME < vint && self.now % FRAME + cycles >= vint)
+            || (phase_in_frame < vint && phase_in_frame + cycles >= vint)
         {
             result |= 128;
         }
@@ -520,16 +534,9 @@ impl Vdp {
         // refresh before the scheduler advances the raster.
         let mut v = self.line();
         if at / LINE > self.now / LINE {
-            v = (v + 1) % 262;
+            v = self.timing.line(u64::from(v) + 1);
         }
-        let max = match self.next_height() {
-            224 => 0xea,
-            240 => 0x106,
-            _ => 0xda,
-        };
-        if v > max {
-            v = v.wrapping_sub(262);
-        }
+        v = self.timing.count(v, self.next_height());
         if self.interlace & 2 != 0 {
             v <<= u16::from(self.interlace == 6);
             v = (v & !1) | ((v >> 8) & 1);
@@ -695,9 +702,9 @@ impl Vdp {
         // relative to the frame, and the second half sees the first wait.
         let at = self.now + self.stalls;
         if at < ready {
-            let frame_start = self.now - self.now % FRAME;
+            let frame_start = self.frame_start();
             let release = (ready - frame_start).div_ceil(7) * 7;
-            self.stalls = release - self.now % FRAME;
+            self.stalls = release - self.timing.phase(self.now);
         }
         let start = at.max(self.drained[(i + 3) & 3]);
         let slots = if self.wide() { H40 } else { H32 };

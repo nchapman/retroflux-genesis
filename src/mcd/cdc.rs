@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_write_by_either_cpu_moves_its_transfer_on() {
-        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank());
+        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank(), Default::default());
         mcd.io.cdc.count = 100;
         mcd.io.gate.set8(4, READY | 2);
         let access = Access {

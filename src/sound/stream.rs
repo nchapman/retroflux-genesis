@@ -5,7 +5,9 @@ use super::blip::UNIT;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
 /// A frame of output with room for a source that runs slightly ahead.
-const CAPACITY: usize = 800;
+const CAPACITY: usize = 960;
+/// Snapshots hold this many. Between frames, the rest are zero.
+const SAVED: usize = 800;
 /// Output samples in each of the Sega CD PCM chip's, whose 50 MHz clock it
 /// divides by 1536.
 pub(crate) const PCM_FACTOR: u64 = (UNIT as u128 * 44_100 * 1536).div_ceil(50_000_000) as u64;
@@ -71,10 +73,12 @@ impl<const FACTOR: u64> Stream<FACTOR> {
 }
 
 impl<const FACTOR: u64> State for Stream<FACTOR> {
-    const SIZE: usize = u64::SIZE + CAPACITY * <[i32; 2]>::SIZE;
+    const SIZE: usize = u64::SIZE + SAVED * <[i32; 2]>::SIZE;
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
         w.write(&self.offset)?;
-        w.write(&*self.buffer)
+        self.buffer[..SAVED]
+            .iter()
+            .try_for_each(|cell| w.write(cell))
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let offset = r.read()?;
@@ -89,7 +93,7 @@ impl<const FACTOR: u64> State for Stream<FACTOR> {
             offset,
             ..Self::default()
         };
-        for cell in &mut *stream.buffer {
+        for cell in &mut stream.buffer[..SAVED] {
             *cell = r.read()?;
         }
         Ok(stream)

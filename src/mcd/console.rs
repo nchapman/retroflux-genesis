@@ -1,6 +1,6 @@
 //! The unit as the main CPU sees it, from the $A12000 registers in GX
 //! mem68k.c. See the parent module for its license.
-use super::{HINT, Mcd, gate, to_sub};
+use super::{HINT, Mcd, gate};
 
 /// Longest gap between reads in a polling loop, in main ticks.
 const POLL: u64 = 840;
@@ -43,7 +43,8 @@ impl Mcd {
         let gate = &mut self.io.gate;
         if gate.idle & registers & !(gate::HALT | gate::WAIT) != 0 {
             gate.idle &= gate::HALT | gate::WAIT;
-            self.cpu.ticks = to_sub(access.at) + to_sub(access.duration);
+            self.cpu.ticks =
+                self.io.timing.to_cd(access.at) + self.io.timing.to_cd(access.duration);
         }
         gate.forget(registers);
     }
@@ -85,7 +86,7 @@ impl Mcd {
                 }
                 return Some(self.io.host_read(HOST));
             }
-            0x0c => return Some(self.io.gate.stopwatch(to_sub(access.at))),
+            0x0c => return Some(self.io.gate.stopwatch(self.io.timing.to_cd(access.at))),
             0x20..0x30 => {
                 self.sync(access.at);
                 self.poll(3 << (a - 0x10), access);
@@ -179,7 +180,7 @@ impl Mcd {
             state &= !HOLD;
         }
         self.io.gate.set8(1, state);
-        let now = to_sub(access.at);
+        let now = self.io.timing.to_cd(access.at);
         if state & HOLD == 0 {
             self.io.cdc.resume_prg(now);
         } else if !held {
@@ -210,7 +211,7 @@ impl Mcd {
         }
         gate.given = true;
         gate.merge8(3, BANK | GIVE | RETURNED, value & !RETURNED);
-        let now = to_sub(access.at);
+        let now = self.io.timing.to_cd(access.at);
         if gate.idle & gate::WAIT != 0 {
             gate.idle &= !gate::WAIT;
             self.cpu.ticks = now;

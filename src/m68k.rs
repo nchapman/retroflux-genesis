@@ -33,6 +33,8 @@ pub(crate) trait Bus {
     fn read16(&mut self, at: u64, addr: u32, pc: u32) -> u16;
     fn write8(&mut self, at: u64, addr: u32, value: u8);
     fn write16(&mut self, at: u64, addr: u32, value: u16);
+    /// Clocks since the start of a frame, when GX restarts a CPU's count.
+    fn phase(&self, ticks: u64) -> u64;
     fn irq(&self) -> u8;
     /// The level of a pending IRQ enabled by this instruction, or zero. It
     /// reaches `irq` only through `request`.
@@ -186,8 +188,6 @@ type Exec<T = ()> = Result<T, Fault>;
 impl<const SUB: bool> Cpu<SUB> {
     const CLOCK: u64 = if SUB { 4 } else { CLOCK };
     const REFRESH: u64 = 128 * Self::CLOCK;
-    /// GX restarts this CPU's cycle count here.
-    const FRAME: u64 = if SUB { crate::mcd::FRAME } else { crate::FRAME };
 
     pub(crate) fn pc(&self) -> u32 {
         self.pc
@@ -206,7 +206,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.pc = self.immediate(bus, Long);
         self.ticks += 40 * Self::CLOCK;
         if !SUB {
-            self.refresh = self.ticks + Self::REFRESH - (self.ticks % Self::FRAME) % Self::REFRESH;
+            self.refresh = self.ticks + Self::REFRESH - bus.phase(self.ticks) % Self::REFRESH;
         }
     }
 
@@ -431,7 +431,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.pc = target;
         // Autovector acknowledge waits for the next E-clock edge.
         // GX indexes the wait table after subtracting each completed raster.
-        let phase = self.ticks % Self::FRAME / Self::CLOCK % 10;
+        let phase = bus.phase(self.ticks) / Self::CLOCK % 10;
         self.ticks += (50 + (10 - phase) % 10) * Self::CLOCK;
         Ok(())
     }
