@@ -79,7 +79,7 @@ pub(crate) struct Vdp {
     buffer: u8,
     // The first byte of an SG-1000 command or a Game Gear color.
     low: u8,
-    vram: Box<[u8]>,
+    vram: Box<[u8; VRAM]>,
     palette: [u16; 32],
     status: u8,
     hint: bool,
@@ -127,7 +127,7 @@ impl Vdp {
             pending: false,
             buffer: 0,
             low: 0,
-            vram: vec![0; VRAM].into_boxed_slice(),
+            vram: Box::new([0; VRAM]),
             palette: [0; 32],
             status: 0,
             hint: false,

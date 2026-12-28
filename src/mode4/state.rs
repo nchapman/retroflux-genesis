@@ -16,7 +16,7 @@ impl State for Vdp {
         w.write(&self.pending)?;
         w.write(&self.buffer)?;
         w.write(&self.low)?;
-        w.bytes(&self.vram)?;
+        w.bytes(&*self.vram)?;
         w.write(&self.palette)?;
         w.write(&self.status)?;
         w.write(&self.hint)?;
@@ -58,7 +58,7 @@ impl State for Vdp {
         vdp.pending = r.read()?;
         vdp.buffer = r.read()?;
         vdp.low = r.read()?;
-        r.bytes_into(&mut vdp.vram)?;
+        r.bytes_into(&mut *vdp.vram)?;
         vdp.palette = r.read()?;
         vdp.status = r.read()?;
         vdp.hint = r.read()?;
