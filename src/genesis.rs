@@ -58,6 +58,12 @@ pub(crate) struct Bus {
     horizon: u64,
     // The 68000 has used something other than memory, or written to it.
     disturbed: bool,
+    // Until when what else it has read stays the same.
+    steady: u64,
+    #[cfg(test)]
+    never_skips: bool,
+    #[cfg(test)]
+    device_reads: u64,
     wait: u64,
     dispatch: u64,
     duration: u64,
@@ -126,6 +132,11 @@ impl Genesis {
             slice_end: 0,
             horizon: 0,
             disturbed: false,
+            steady: 0,
+            #[cfg(test)]
+            never_skips: false,
+            #[cfg(test)]
+            device_reads: 0,
             wait: 0,
             dispatch: 0,
             duration: 0,
@@ -878,8 +889,7 @@ impl Bus {
             // GX vdp_read_word: the six undriven lines keep the 68000's
             // prefetched word. The Z80's bank window pulls them high.
             4 if self.duration != 0 => {
-                let delay = self.dispatch.saturating_sub(self.video.time());
-                self.video.read_status_after(self.duration + delay)
+                self.video.read_status_after(self.status_delay())
                     | (self.data_word(pc & 0xff_fffe) & 0xfc00)
             }
             4 => self.video.read_status() | 0xfc00,
@@ -1024,9 +1034,28 @@ impl Bus {
             .event(ticks, Action::Read(self.main_mapping(a), value));
     }
 
+    /// Note what a read by the 68000 of anything but plain memory means for a
+    /// loop that it repeats.
+    fn note_device(&mut self, a: u32) {
+        #[cfg(test)]
+        {
+            self.device_reads += 1;
+        }
+        if matches!(a, 0xc00000..=0xdfffff) && a & 0xfc == 4 && self.duration != 0 {
+            let steady = self.video.status_steady(self.status_delay());
+            self.steady = self.steady.min(steady);
+        } else {
+            self.disturbed = true;
+        }
+    }
+    /// How long after the video chip's time a status read samples it.
+    fn status_delay(&self) -> u64 {
+        self.duration + self.dispatch.saturating_sub(self.video.time())
+    }
+
     /// Word reads of anything but plain memory.
     fn read_device(&mut self, at: u64, a: u32, pc: u32) -> u16 {
-        self.disturbed = true;
+        self.note_device(a);
         match a {
             0x400000..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => {
                 self.cd_read(at, a, pc)
@@ -1144,6 +1173,22 @@ impl m68k::Bus for Bus {
         self.duration = duration;
         self.unmasked = 0;
     }
+    /// As `read16`, with the usual place for a program at hand.
+    #[cfg(not(feature = "diagnostics"))]
+    #[inline(always)]
+    fn fetch16(&mut self, at: u64, a: u32, pc: u32) -> u16 {
+        match a {
+            0..0x380000 if let Some(word) = self.board.direct_word(a) => {
+                count!(long_read);
+                word
+            }
+            0xe00000.. => {
+                count!(long_read);
+                self.ram_word(a)
+            }
+            _ => self.read16(at, a, pc),
+        }
+    }
     fn unmasked_irq(&self) -> u8 {
         self.unmasked
     }
@@ -1152,9 +1197,18 @@ impl m68k::Bus for Bus {
     }
     fn watch(&mut self, _at: u64) {
         self.disturbed = false;
+        self.steady = u64::MAX;
     }
     fn steady_until(&self, _at: u64) -> u64 {
-        if self.disturbed { 0 } else { self.horizon }
+        #[cfg(test)]
+        if self.never_skips {
+            return 0;
+        }
+        if self.disturbed {
+            0
+        } else {
+            self.horizon.min(self.steady)
+        }
     }
     fn counted(&mut self) {
         if let Some(mcd) = &mut self.mcd {
@@ -1190,7 +1244,7 @@ impl m68k::Bus for Bus {
             return word.unwrap_or_else(|| self.undriven(pc)).to_be_bytes()[a as usize & 1];
         }
         if a >= 0x380000 || self.board.direct_word(a & !1).is_none() {
-            self.disturbed = true;
+            self.note_device(a);
         }
         // GX mem68k.c m68k_read_bus_8: only a byte access on the undriven
         // upper lane sees the instruction stream. Word reads return D0 alone.
@@ -1527,6 +1581,91 @@ mod tests {
         assert_eq!(md.bus.video.irq(), 4); // VINT won IACK, HINT still pending
         md.main.step(&mut md.bus);
         assert_eq!(md.main.pc(), 0x304); // no level-6 preemption
+    }
+
+    /// Random loops that poll the video status after random work for the chip,
+    /// against a console that never skips.
+    #[test]
+    fn random_status_waits_end_at_the_same_time() {
+        const WORK: [&[u16]; 7] = [
+            &[0x33c1, 0xc0, 0],                  // MOVE.W D1,$C00000
+            &[0x23c1, 0xc0, 0, 0x33c1, 0xc0, 0], // MOVE.L, then MOVE.W
+            &[0x33fc, 0x8f01, 0xc0, 4],          // increment
+            &[0x33fc, 0x8c00, 0xc0, 4],          // H32
+            &[0x33fc, 0x8c81, 0xc0, 4],          // H40
+            &[0x33fc, 0x8114, 0xc0, 4],          // display off
+            // A fill of 256 bytes.
+            &[
+                0x33fc, 0x93ff, 0xc0, 4, 0x33fc, 0x9400, 0xc0, 4, 0x33fc, 0x9780, 0xc0, 4, 0x23fc,
+                0x4000, 0x0080, 0xc0, 4, 0x33c1, 0xc0, 0,
+            ],
+        ];
+        let mut random = 1u32;
+        let mut next = move |n: u32| {
+            random = random.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+            (random >> 8) % n
+        };
+        let (mut long, mut short) = (0, 0);
+        for case in 0..60 {
+            let mut code = vec![0x46fc, 0x2000]; // MOVE #$2000,SR
+            for register in [0x8004, 0x8174, 0x8a00 | next(9) as u16, 0x8f02] {
+                code.extend([0x33fc, register, 0xc0, 4]);
+            }
+            let top = code.len();
+            for _ in 0..8 {
+                (0..next(3)).for_each(|_| code.extend(WORK[next(7) as usize]));
+                code.push(0x5241); // ADDQ.W #1,D1
+                let bit = [9, 8, 7, 3, 3, 2, 2, 1, 5][next(9) as usize];
+                let branch = 0x6600 | (next(2) as u16) << 8;
+                let start = code.len();
+                if next(2) == 0 {
+                    code.extend([0x3039, 0xc0, 4]); // MOVE.W $C00004,D0
+                    (0..next(3)).for_each(|_| code.push(0x4e71));
+                    code.extend([0x0240, 1 << bit]); // ANDI.W #bit,D0
+                } else {
+                    let (at, bit) = (5 - bit / 8, bit % 8);
+                    code.extend([0x0839, bit, 0xc0, at]); // BTST #bit,$C0000x
+                }
+                // Leave in the end, as some bits never change.
+                let test = code.len();
+                code.push(branch | (2 * (start as i32 - test as i32 - 1)) as u8 as u16);
+            }
+            code.push(0x6000); // BRA
+            code.push((2 * (top as i32 - code.len() as i32)) as u16);
+            let mut rom = vec![0; 2048];
+            rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+            for level in [28, 30] {
+                rom[level * 4 + 2..level * 4 + 4].copy_from_slice(&[7, 0]);
+            }
+            for (i, word) in code.into_iter().enumerate() {
+                rom[0x200 + 2 * i..][..2].copy_from_slice(&u16::to_be_bytes(word));
+            }
+            // An interrupt gets it out of its wait: ADDQ.W #1,D1; RTE, or on to
+            // the next one: ADDQ.L #2,2(SP); RTE
+            let out: &[u8] = if next(2) == 0 {
+                &[0x52, 0x41, 0x4e, 0x73]
+            } else {
+                &[0x54, 0xaf, 0, 2, 0x4e, 0x73]
+            };
+            rom[0x700..0x700 + out.len()].copy_from_slice(out);
+            let [mut fast, mut slow] = [(); 2].map(|()| Genesis::new(&rom, Region::America, false));
+            slow.bus.never_skips = true;
+            for frame in 0..12 {
+                for m in [&mut fast, &mut slow] {
+                    m.frame([0; 4], &mut Vec::new());
+                }
+                assert!(
+                    snapshot(&fast) == snapshot(&slow),
+                    "case {case}, frame {frame}"
+                );
+            }
+            long += slow.bus.device_reads;
+            short += fast.bus.device_reads;
+        }
+        assert!(
+            cfg!(feature = "diagnostics") || short * 4 < long * 3,
+            "{short} reads of {long}"
+        );
     }
 
     #[test]

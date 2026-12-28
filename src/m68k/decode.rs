@@ -17,8 +17,33 @@ impl<const SUB: bool> Cpu<SUB> {
     // Keep the large opcode map out of step's interrupt and refresh path.
     // Inlining it slowed both the ADDQ loop and the mixed EA benchmark on ARM64.
     #[inline(never)]
-    #[decoder(16)]
     pub(super) fn execute(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
+        // The compiler makes a chain of tests of the patterns below, which are
+        // hard to predict. Naming each line gets one jump and drops the rest.
+        let rest = op & 0xfff;
+        match op >> 12 {
+            0 => self.opcode(bus, rest),
+            1 => self.opcode(bus, 0x1000 | rest),
+            2 => self.opcode(bus, 0x2000 | rest),
+            3 => self.opcode(bus, 0x3000 | rest),
+            4 => self.opcode(bus, 0x4000 | rest),
+            5 => self.opcode(bus, 0x5000 | rest),
+            6 => self.opcode(bus, 0x6000 | rest),
+            7 => self.opcode(bus, 0x7000 | rest),
+            8 => self.opcode(bus, 0x8000 | rest),
+            9 => self.opcode(bus, 0x9000 | rest),
+            10 => self.opcode(bus, 0xa000 | rest),
+            11 => self.opcode(bus, 0xb000 | rest),
+            12 => self.opcode(bus, 0xc000 | rest),
+            13 => self.opcode(bus, 0xd000 | rest),
+            14 => self.opcode(bus, 0xe000 | rest),
+            _ => self.opcode(bus, 0xf000 | rest),
+        }
+    }
+
+    #[inline(always)]
+    #[decoder(16)]
+    fn opcode(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
             ImmediateAndBit("0000 ............") => self.group_zero(bus, op),
             MoveByte("0001 dst:r3 mode:b3 ......") => self.move_data(bus, op, Byte, mode, dst),

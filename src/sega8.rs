@@ -243,6 +243,11 @@ impl Sega8 {
         self.read_slow(address)
     }
 
+    /// Whether every write can reach more than a byte of memory.
+    pub fn rare(&self) -> bool {
+        self.rare
+    }
+
     #[inline(never)]
     fn read_slow(&self, address: u16) -> u8 {
         if address == 0x8000

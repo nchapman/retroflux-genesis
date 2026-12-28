@@ -203,6 +203,8 @@ pub(crate) trait Bus {
     fn input(&mut self, at: u64, port: u16) -> u8;
     fn output(&mut self, at: u64, port: u16, value: u8);
     fn irq(&self) -> bool;
+    /// The program read or set the refresh counter, which `waits_since` ignores.
+    fn refresh_used(&mut self) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -367,24 +369,34 @@ impl Z80 {
         self.pc
     }
 
-    /// Repeat the instructions since `before` for as long as they fit before
-    /// `end`, if they led back to the same state: HALT, or a loop that waits.
-    /// The caller must know that they had no side effects, and that neither
-    /// memory nor an interrupt can end the wait until then.
-    pub(crate) fn wait_in_place(&mut self, before: &Self, end: u64) {
-        let same = Self {
-            ticks: self.ticks,
-            r: self.r,
-            ..*before
-        };
-        let time = self.ticks - before.ticks;
-        if *self != same || time == 0 || self.ticks >= end {
-            return;
-        }
-        let passes = (end - self.ticks) / time;
-        self.ticks += passes * time;
+    /// Whether the instructions since `before` led back to the same state: HALT,
+    /// or a loop that waits. A loop that uses the refresh counter is not one.
+    #[inline]
+    pub(crate) fn waits_since(&self, before: &Self) -> bool {
+        self.pc == before.pc
+            && self.ticks != before.ticks
+            && *self
+                == Self {
+                    ticks: self.ticks,
+                    r: self.r,
+                    ..*before
+                }
+    }
+
+    /// Repeat the instructions since `before`, which `waits_since` accepts. The
+    /// caller must know that they had no side effects, and that nothing they
+    /// can notice happens until then.
+    pub(crate) fn repeat(&mut self, before: &Self, passes: u64) {
+        self.ticks += passes * (self.ticks - before.ticks);
         let refreshes = self.r.wrapping_sub(before.r).wrapping_mul(passes as u8);
         self.r = (self.r & 0x80) | (self.r.wrapping_add(refreshes) & 0x7f);
+    }
+
+    /// Repeat a wait since `before` for as long as it fits before `end`.
+    pub(crate) fn wait_in_place(&mut self, before: &Self, end: u64) {
+        if self.ticks < end && self.waits_since(before) {
+            self.repeat(before, (end - self.ticks) / (self.ticks - before.ticks));
+        }
     }
 
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {

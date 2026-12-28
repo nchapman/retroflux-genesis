@@ -86,11 +86,11 @@ impl<const SUB: bool> Cpu<SUB> {
         let value = if self.pc == self.pref_addr {
             self.pref_word
         } else {
-            bus.read16(self.ticks, self.pc & 0xff_fffe, self.pc)
+            bus.fetch16(self.ticks, self.pc & 0xff_fffe, self.pc)
         };
         self.pc = self.pc.wrapping_add(2);
         self.pref_addr = self.pc;
-        self.pref_word = bus.read16(self.ticks, self.pc & 0xff_fffe, self.pc);
+        self.pref_word = bus.fetch16(self.ticks, self.pc & 0xff_fffe, self.pc);
         value
     }
 

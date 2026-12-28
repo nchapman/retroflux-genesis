@@ -1,6 +1,7 @@
 //! Mode 4 scanline pipeline. See the Genesis Plus GX notices in mode4.rs.
 
 use super::Vdp;
+use std::ops::Range;
 
 pub(super) const BACKDROP: u8 = 0x40;
 const PRIORITY: u8 = 0x20;
@@ -45,19 +46,26 @@ impl Vdp {
         }
     }
 
-    pub(super) fn remap(&mut self, y: u16) {
-        let (width, height) = if self.model.is_gear() {
-            (160, 144)
+    /// The lines that reach the screen.
+    fn shown(&self) -> Range<usize> {
+        let height = usize::from(self.height);
+        if self.model.is_gear() {
+            let top = (height - 144) / 2;
+            top..top + 144
         } else {
-            (256, usize::from(self.height))
-        };
-        let top = (usize::from(self.height) - height) / 2;
+            0..height
+        }
+    }
+
+    pub(super) fn remap(&mut self, y: u16) {
+        let width = if self.model.is_gear() { 160 } else { 256 };
         let left = (256 - width) / 2;
         let y = usize::from(y);
-        if !(top..top + height).contains(&y) {
+        let shown = self.shown();
+        if !shown.contains(&y) {
             return;
         }
-        let start = (y - top) * width;
+        let start = (y - shown.start) * width;
         count!(mapped, width as u64);
         if self.tms() {
             self.map_tms(start, left, width);
@@ -80,6 +88,17 @@ impl Vdp {
 
     /// `FIRST` is the first model, which uses spare base address bits as masks.
     fn background<const FIRST: bool>(&mut self, y: usize, vscroll: u8) {
+        // A Game Gear shows only the middle. Sprites still collide outside it.
+        let columns = if !self.model.is_gear() {
+            0..32
+        } else if self.shown().contains(&y) {
+            5..26
+        } else {
+            0..0
+        };
+        if columns.len() < 32 {
+            self.row.fill(0);
+        }
         let scroll = if y < 16 && self.reg[0] & 0x40 != 0 {
             0
         } else {
@@ -97,11 +116,10 @@ impl Vdp {
         } else {
             !0
         };
-        let low_mask = 1 | (usize::from(self.reg[3]) << 1);
-        let high_mask = 0x3f | (usize::from(self.reg[4] & 7) << 6);
         let mut sy = (y + usize::from(vscroll)) % period;
-        for column in 0..32 {
-            if column == 24 && self.reg[0] & 0x80 != 0 {
+        let mut last = (usize::MAX, 0, [0; 8]);
+        for column in columns {
+            if column >= 24 && self.reg[0] & 0x80 != 0 {
                 sy = y;
             }
             let tile_x = (column + 32 - (scroll >> 3)) & 31;
@@ -112,30 +130,42 @@ impl Vdp {
             } else {
                 sy & 7
             };
-            let address = (attr & 511) * 32 + row * 4;
-            let mut masked = [0; 4];
-            let planes = if FIRST {
-                let at = |mask| (attr & 511 & mask) * 32 + row * 4;
-                let (low, high) = (at(low_mask), at(high_mask) + 2);
-                masked[..2].copy_from_slice(&self.vram[low..low + 2]);
-                masked[2..].copy_from_slice(&self.vram[high..high + 2]);
-                &masked[..]
-            } else {
-                &self.vram[address..address + 4]
-            };
-            let mut pixels = decode(planes);
-            if attr & 0x200 != 0 {
-                pixels = pixels.swap_bytes();
+            // Neighbors are often the same.
+            if last.0 != attr || last.1 != row {
+                last = (attr, row, self.tile_row::<FIRST>(attr, row).to_le_bytes());
             }
-            // Priority and palette, in every pixel.
-            pixels |= (attr >> 7 & 0x30) as u64 * 0x0101_0101_0101_0101;
-            let pixels = pixels.to_le_bytes();
+            let pixels = last.2;
             let row = &mut self.row[shift + 8 * column..];
             match row.first_chunk_mut() {
                 Some(tile) => *tile = pixels,
                 None => row.copy_from_slice(&pixels[..row.len()]),
             }
         }
+    }
+
+    /// The pixels of a tile's row, for its name table entry.
+    #[inline(always)]
+    fn tile_row<const FIRST: bool>(&self, attr: usize, row: usize) -> u64 {
+        let mut pixels = if FIRST {
+            let low_mask = 1 | (usize::from(self.reg[3]) << 1);
+            let high_mask = 0x3f | (usize::from(self.reg[4] & 7) << 6);
+            let at = |mask| (attr & 511 & mask) * 32 + row * 4;
+            let (low, high) = (at(low_mask), at(high_mask) + 2);
+            decode(&[
+                self.vram[low],
+                self.vram[low + 1],
+                self.vram[high],
+                self.vram[high + 1],
+            ])
+        } else {
+            let address = (attr & 511) * 32 + row * 4;
+            decode(&self.vram[address..address + 4])
+        };
+        if attr & 0x200 != 0 {
+            pixels = pixels.swap_bytes();
+        }
+        // Priority and palette, in every pixel.
+        pixels | ((attr >> 7 & 0x30) as u64 * 0x0101_0101_0101_0101)
     }
 
     pub(super) fn parse_sprites(&mut self, y: i16) {

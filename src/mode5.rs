@@ -504,6 +504,23 @@ impl Vdp {
         result
     }
 
+    /// Until when `read_status_after` gives the same value again, in a line
+    /// where no interrupt falls due. Zero if this read would change something.
+    pub(crate) fn status_steady(&self, cycles: u64) -> u64 {
+        if self.pending || self.flags & STATUS != 0 {
+            return 0;
+        }
+        let sample = self.now + cycles;
+        let line = self.now - self.now % LINE;
+        let hblank = if self.wide() { [228, 872] } else { [280, 860] };
+        let [slot, last] = [0, 3].map(|i| self.drained[(self.slot as usize + i) & 3]);
+        [line + hblank[0], line + hblank[1], self.dma_end, slot, last]
+            .into_iter()
+            .filter(|&at| at > sample)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
     pub(crate) fn hv(&self, at: u64) -> u16 {
         if self.mode5() && (self.reg[0] & 2 != 0 || self.flags & SPOT != 0) {
             return self.frozen;

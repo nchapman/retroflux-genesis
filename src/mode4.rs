@@ -298,6 +298,27 @@ impl Vdp {
         !self.hint_irq && !self.irq()
     }
 
+    /// When the next interrupt can arrive, if it is quiet now and no program
+    /// touches the chip.
+    pub(crate) fn quiet_until(&self) -> u64 {
+        if self.reg[0] & 0x10 != 0 {
+            return self.line_end;
+        }
+        // The picture's end is noticed at the start of the second line.
+        let (line, lines) = (self.now / LINE, u64::from(self.timing.lines()));
+        let ahead = lines - (u64::from(self.timing.line(line)) + lines - 1) % lines;
+        (line + ahead) * LINE
+    }
+
+    /// Whether reading the status would change nothing, and give the same for
+    /// the rest of the line. The converter's also shows where the beam is.
+    pub(crate) fn idle(&self) -> bool {
+        self.status == 0
+            && !self.converter()
+            && !(self.pending || self.hint || self.hint_irq)
+            && !(self.crossed_line || self.crossed_hint || self.delayed_hint)
+    }
+
     pub(crate) fn line_end(&self) -> u64 {
         self.line_end
     }

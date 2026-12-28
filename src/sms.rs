@@ -10,13 +10,16 @@ use crate::{
     reset::ResetClock,
     sega8::{Sega8, Tablet},
     sound::Sound,
+    timing::LINE,
     ym2413::Ym2413,
     z80::{self, Z80},
 };
 use retroflux_state::{Reader, State, Writer};
 
-/// The most instructions in a loop that waits for an interrupt.
-const WAIT: usize = 8;
+/// The most instructions in a loop that waits for something.
+const WAIT: usize = 64;
+/// How many times something in the loop may change before giving up on it.
+const RESTARTS: u8 = 2;
 
 pub(crate) struct Sms {
     cpu: Z80,
@@ -24,6 +27,9 @@ pub(crate) struct Sms {
     deadline: u64,
     pause: bool,
     reset_clock: ResetClock,
+    /// How often it passed the time of a wait.
+    #[cfg(test)]
+    passed: u32,
 }
 
 pub(crate) struct Bus {
@@ -44,8 +50,10 @@ pub(crate) struct Bus {
     pub accessory: Option<Accessory>,
     /// Cycles the sound chip holds the CPU at the end of this instruction.
     stall: u64,
-    /// Set by anything but a read of memory.
+    /// Set by an access that changes anything, or may.
     touched: bool,
+    /// Set by a read that can differ in the next line.
+    looked: bool,
     pads: [u16; 2],
     serial: [u8; 6],
     memory: u8,
@@ -83,6 +91,8 @@ impl Sms {
             deadline: 0,
             pause: false,
             reset_clock: ResetClock::NEW,
+            #[cfg(test)]
+            passed: 0,
             bus: Bus {
                 #[cfg(feature = "diagnostics")]
                 probe: Probe::default(),
@@ -98,6 +108,7 @@ impl Sms {
                 accessory: controller.map(|kind| Accessory::new(kind, region)),
                 stall: 0,
                 touched: false,
+                looked: false,
                 pads: [0; 2],
                 serial: [0x80 | region.version() >> 1, 0, 0xff, 0, 0xff, 0],
                 memory: if model.is_master() { 0xa8 } else { 0 },
@@ -124,49 +135,103 @@ impl Sms {
     /// The one busy loop, kept out of line so that the CPU can be inlined in it.
     #[inline(never)]
     fn run_until(&mut self, end: u64) {
-        while self.cpu.ticks < end {
+        // Traces list every fetch, and looking at the tablet changes it.
+        let skips = !cfg!(feature = "diagnostics") && self.bus.board.tablet.is_none();
+        if self.cpu.ticks < end {
             self.bus.advance(self.cpu.ticks);
-            let line = self.bus.video.line_end().min(end);
-            // Traces list every fetch.
-            if !cfg!(feature = "diagnostics") {
-                self.skip_wait(line);
+        }
+        while self.cpu.ticks < end {
+            if skips {
+                self.skip_wait(end);
             }
+            let line = self.bus.video.line_end().min(end);
             while self.cpu.ticks < line {
-                self.step(line);
+                self.step(end);
             }
         }
     }
 
-    /// Run an instruction. The next one in the same line starts with the
-    /// devices up to date. They must not advance to the same time twice, which
-    /// would hide a line that started during the instruction.
-    fn step(&mut self, line: u64) {
+    /// Run an instruction. The next one before `end` starts with the devices
+    /// up to date. They must not advance to the same time twice, which would
+    /// hide a line that started during the instruction.
+    fn step(&mut self, end: u64) {
         self.cpu.step(&mut self.bus);
         self.cpu.ticks += std::mem::take(&mut self.bus.stall);
-        if self.cpu.ticks < line {
+        if self.cpu.ticks < end {
             self.bus.advance(self.cpu.ticks);
         }
     }
 
-    /// Run a few instructions. If they are a loop that waits for an interrupt,
-    /// pass the rest of the line, in which none can come.
-    fn skip_wait(&mut self, line: u64) {
-        let before = self.cpu.clone();
+    /// Run a few instructions. If they are a loop that waits for something,
+    /// pass the time in which it can't come.
+    fn skip_wait(&mut self, end: u64) {
+        let mut before = self.cpu.clone();
+        let mut line = self.bus.video.line_end();
         self.bus.touched = false;
+        self.bus.looked = false;
+        let mut longest = 0;
+        let mut restarts = 0;
         for _ in 0..WAIT {
-            self.step(line);
-            if self.cpu.ticks >= line {
+            let start = self.cpu.ticks;
+            self.step(end);
+            if self.cpu.ticks >= end {
                 return;
             }
-            if self.cpu.pc() == before.pc() {
-                if !self.bus.touched && self.bus.video.quiet() {
-                    self.cpu.wait_in_place(&before, line);
-                    if self.cpu.ticks < line {
-                        self.bus.advance(self.cpu.ticks);
-                    }
+            if self.bus.touched {
+                // The first poll in a line can clear what the line set.
+                if restarts == RESTARTS {
+                    return;
                 }
-                return;
+                restarts += 1;
+                before = self.cpu.clone();
+                line = self.bus.video.line_end();
+                self.bus.touched = false;
+                self.bus.looked = false;
+                longest = 0;
+                continue;
             }
+            longest = longest.max(self.cpu.ticks - start);
+            if self.cpu.waits_since(&before) {
+                break;
+            }
+        }
+        let video = &self.bus.video;
+        if !self.cpu.waits_since(&before) || !video.quiet() {
+            return;
+        }
+        let until = if !self.bus.looked {
+            video.quiet_until().min(end)
+        } else if video.line_end() == line {
+            line.min(end)
+        } else {
+            return;
+        };
+        let pass = self.cpu.ticks - before.ticks;
+        let mut passes = until.saturating_sub(self.cpu.ticks) / pass;
+        // The video chip remembers a line that starts during an instruction.
+        // Stop where the last one can't have.
+        let now = self.cpu.ticks;
+        while passes > 0
+            && now + passes * pass >= video.line_end()
+            && (now + passes * pass) % LINE < longest
+        {
+            passes -= 1;
+        }
+        if passes == 0 {
+            return;
+        }
+        self.cpu.repeat(&before, passes);
+        #[cfg(test)]
+        {
+            self.passed += 1;
+        }
+        let ticks = self.cpu.ticks;
+        let start = ticks - ticks % LINE;
+        if start >= self.bus.video.line_end() {
+            self.bus.advance(start + 1);
+        }
+        if ticks < end {
+            self.bus.advance(ticks);
         }
     }
 
@@ -484,6 +549,9 @@ impl z80::Bus for Bus {
     fn irq(&self) -> bool {
         self.video.irq()
     }
+    fn refresh_used(&mut self) {
+        self.touched = true;
+    }
     fn fetch(&mut self, at: u64, addr: u16) -> u8 {
         self.fetched = self.read(at, addr);
         self.fetched
@@ -498,13 +566,16 @@ impl z80::Bus for Bus {
         value
     }
     fn write(&mut self, _at: u64, addr: u16, mut value: u8) {
-        self.touched = true;
         #[cfg(feature = "diagnostics")]
         self.probe.event(
             _at,
             Action::Write(Address::new(addr, self.board.location(addr)), Byte(value)),
         );
+        // The rest can reach a mapper.
+        let plain = (0xc000..0xfffc).contains(&addr) && !self.board.rare();
+        self.touched |= !plain;
         if let Some(cell) = self.board.write_cell(addr, &mut value) {
+            self.touched |= *cell != value;
             #[cfg(feature = "diagnostics")]
             let before = *cell;
             *cell = value;
@@ -518,11 +589,20 @@ impl z80::Bus for Bus {
         }
     }
     fn input(&mut self, at: u64, port: u16) -> u8 {
-        self.touched = true;
         self.advance(at);
         #[cfg(feature = "diagnostics")]
         let irq = self.video.irq();
         let p = port as u8;
+        match p & 0xc1 {
+            0x40 => self.looked = true,
+            0x80 => self.touched = true,
+            0x81 => {
+                self.looked = true;
+                self.touched |= !self.video.idle();
+            }
+            // Accessories count reads.
+            _ => self.touched |= self.accessory.is_some(),
+        }
         let value = match p & 0xc1 {
             0 | 1 if self.model.is_gear() && p < 6 => match p {
                 0 => self.serial[0] & !(self.pads[0] as u8 & 128),
@@ -686,6 +766,179 @@ mod tests {
             }
             assert_ne!(fast.bus.board.ram[0], 0);
         }
+    }
+
+    fn run_slowly(m: &mut Sms, end: u64) {
+        while m.cpu.ticks < end {
+            m.bus.advance(m.cpu.ticks);
+            m.cpu.step(&mut m.bus);
+            m.cpu.ticks += std::mem::take(&mut m.bus.stall);
+        }
+    }
+
+    /// Games roll dice with the refresh counter, which changes in every pass.
+    #[test]
+    fn a_loop_that_reads_the_refresh_counter_is_not_a_wait() {
+        let mut rom = vec![0; 32768];
+        // DI; then LD A,R; AND $40; JR Z back to it; LD ($C000),A; HALT
+        rom[..11].copy_from_slice(&[
+            0xf3, 0xed, 0x5f, 0xe6, 0x40, 0x28, 0xfa, 0x32, 0, 0xc0, 0x76,
+        ]);
+        let [mut fast, mut slow] = [(); 2].map(|()| Sms::new(&rom, Model::Sg));
+        for lines in 1..5 {
+            let end = slow.cpu.ticks + lines * LINE;
+            fast.run_until(end);
+            run_slowly(&mut slow, end);
+            assert_eq!(fast.cpu, slow.cpu);
+        }
+        assert_eq!(fast.bus.board.ram[0], 0x40);
+    }
+
+    /// Looking for a wait must not hide a line that starts just as it gives up.
+    #[test]
+    fn long_work_keeps_every_line_interrupt() {
+        for case in 0..600u16 {
+            // DI; LD SP,$DFF0; IM 1; line interrupts on, every one to three lines
+            let mut code = vec![0xf3, 0x31, 0xf0, 0xdf, 0xed, 0x56];
+            for (register, value) in [(0x80, 0x36), (0x81, 0xc0), (0x8a, case as u8 % 3)] {
+                code.extend([0x3e, value, 0xd3, 0xbf, 0x3e, register, 0xd3, 0xbf]);
+            }
+            let top = 0x100 + code.len() as u16;
+            code.extend(vec![0x00; usize::from(case % 40)]); // NOP
+            code.extend(vec![0x23; 90 + usize::from(case / 40)]); // INC HL
+            // IN A,($BF); EI; NOP; DI; JP back
+            code.extend([0xdb, 0xbf, 0xfb, 0x00, 0xf3, 0xc3, top as u8, 1]);
+            let mut rom = vec![0; 32768];
+            rom[..3].copy_from_slice(&[0xc3, 0, 1]);
+            // PUSH AF; LD A,($C000); INC A; LD ($C000),A; POP AF; RET
+            rom[0x38..0x42]
+                .copy_from_slice(&[0xf5, 0x3a, 0, 0xc0, 0x3c, 0x32, 0, 0xc0, 0xf1, 0xc9]);
+            rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+
+            let [mut fast, mut slow] = [(); 2].map(|()| Sms::new(&rom, Model::Sms));
+            for _ in 0..7 {
+                let end = slow.cpu.ticks + 262 * LINE;
+                fast.run_until(end);
+                run_slowly(&mut slow, end);
+                assert!(fast.cpu == slow.cpu, "case {case}");
+            }
+        }
+    }
+
+    /// The first look at the tablet after choosing an axis says it is busy.
+    #[test]
+    fn a_look_at_the_tablet_is_not_a_wait() {
+        // DI; LD HL,$8000; LD B,$80; LD A,1; BIT 7,B; NOP; LD ($6000),A; then
+        // BIT 7,(HL); JR NZ back to it; HALT
+        let code = [
+            0xf3, 0x21, 0, 0x80, 0x06, 0x80, 0x3e, 1, 0xcb, 0x78, 0, 0x32, 0, 0x60, 0xcb, 0x7e,
+            0x20, 0xfc, 0x76,
+        ];
+        let mut rom = vec![0; 32768];
+        rom[..3].copy_from_slice(&[0xc3, 0xf3, 0]);
+        rom[0xf3..0xf3 + code.len()].copy_from_slice(&code);
+        let kit = || Kit {
+            board: Some(crate::sega8::Board::Terebi),
+            ..Model::Sg.into()
+        };
+        let [mut fast, mut slow] = [(); 2].map(|()| Sms::new(&rom, kit()));
+        let end = slow.cpu.ticks + LINE;
+        fast.run_until(end);
+        run_slowly(&mut slow, end);
+        assert_eq!(fast.cpu, slow.cpu);
+    }
+
+    /// Loops of random instructions, with interrupts whose handlers may forget
+    /// to acknowledge them, against a machine that never skips.
+    #[test]
+    fn random_waits_end_at_the_same_time() {
+        const BODY: [&[u8]; 16] = [
+            &[0x3a, 0x00, 0xc0], // LD A,($C000), which the handler counts up
+            &[0x3a, 0x01, 0xc0], // LD A,($C001)
+            &[0x32, 0x01, 0xc0], // LD ($C001),A
+            &[0xdb, 0xbf],       // IN A,($BF)
+            &[0xdb, 0x7e],       // IN A,($7E)
+            &[0xdb, 0xdc],       // IN A,($DC)
+            &[0xdb, 0x00],       // IN A,($00)
+            &[0xcd, 0x80, 0x00], // CALL $80
+            &[0xe6, 0x3f],       // AND $3F
+            &[0xb7],             // OR A
+            &[0x28, 0x01],       // JR Z over the next byte
+            &[0x00],             // NOP
+            &[0xe3, 0xe3],       // EX (SP),HL twice
+            &[0xed, 0x5f],       // LD A,R
+            &[0xed, 0x4f],       // LD R,A
+            &[0x76],             // HALT
+        ];
+        let mut random = 1u32;
+        let mut next = move |n: u32| {
+            random = random.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+            (random >> 8) % n
+        };
+        let mut skipped = 0;
+        for case in 0..120 {
+            let model = [
+                Model::Sms,
+                Model::Gear,
+                Model::SmsTwo,
+                Model::Sg,
+                Model::Converter,
+            ][case % 5];
+            let mut rom = vec![0; 32768];
+            rom[..5].copy_from_slice(&[0x31, 0xf0, 0xdf, 0xed, 0x56]); // LD SP,$DFF0; IM 1
+            let mut at = 5;
+            let (hint, picture) = (next(2) as u8 * 0x10, next(4).min(1) as u8 * 0x20);
+            for (register, value) in [
+                (0x80, 0x26 | hint),
+                (0x81, 0xc0 | picture),
+                (0x8a, next(40) as u8),
+            ] {
+                let write = [0x3e, value, 0xd3, 0xbf, 0x3e, register, 0xd3, 0xbf];
+                rom[at..at + 8].copy_from_slice(&write);
+                at += 8;
+            }
+            rom[at] = if next(8) == 0 { 0xf3 } else { 0xfb };
+            let top = at + 1;
+            at = top;
+            for _ in 0..1 + next(12) {
+                let kinds = if next(4) == 0 { 16 } else { 15 };
+                let part = BODY[next(kinds) as usize];
+                rom[at..at + part.len()].copy_from_slice(part);
+                at += part.len();
+            }
+            rom[at..at + 3].copy_from_slice(&[0xc3, top as u8, 0]); // JP
+            rom[0x80..0x84].copy_from_slice(&[0xc5, 0xc1, 0xb7, 0xc9]); // PUSH BC; POP BC; OR A
+            // PUSH AF; LD A,($C000); INC A; LD ($C000),A; maybe IN A,($BF)
+            let read: &[u8] = if next(4) == 0 { &[0, 0] } else { &[0xdb, 0xbf] };
+            rom[0x38..0x40].copy_from_slice(&[0xf5, 0x3a, 0, 0xc0, 0x3c, 0x32, 0, 0xc0]);
+            rom[0x40..0x42].copy_from_slice(read);
+            rom[0x42..0x45].copy_from_slice(&[0xf1, 0xfb, 0xc9]);
+
+            let [mut fast, mut slow] = [(); 2].map(|()| Sms::new(&rom, model));
+            for m in [&mut fast, &mut slow] {
+                // Something to draw, and to collide.
+                m.bus.video.write_control(0);
+                m.bus.video.write_control(0x40);
+                (0..0x4000).for_each(|i| m.bus.video.write_data((i * 7 / 8) as u8));
+            }
+            let start = fast.cpu.ticks;
+            for part in 1..30 {
+                let end = start + part * (7777 + 1000 * (case as u64 % 90));
+                fast.run_until(end);
+                run_slowly(&mut slow, end);
+                assert!(fast.cpu == slow.cpu, "case {case} at {end}");
+                for m in [&mut fast, &mut slow] {
+                    m.bus.advance(m.cpu.ticks);
+                }
+                assert!(snapshot(&fast) == snapshot(&slow), "case {case} at {end}");
+                assert!(fast.bus.video.pixels() == slow.bus.video.pixels());
+            }
+            skipped += u32::from(fast.passed > 0);
+        }
+        assert!(
+            cfg!(feature = "diagnostics") || skipped > 25,
+            "{skipped} skipped"
+        );
     }
 
     #[test]
@@ -954,7 +1207,6 @@ mod tests {
 
     #[test]
     fn status_read_crossing_a_scanline_acknowledges_only_the_old_line_interrupt() {
-        const LINE: u64 = 3420;
         let mut bus = Sms::new(&[], Model::Sms).bus;
         // Request HINT on every active line. Line zero's request is still
         // pending when IN A,($BF) begins just before the line-one boundary.
@@ -972,7 +1224,6 @@ mod tests {
 
     #[test]
     fn counter_reload_uses_control_write_finishing_on_the_line_boundary() {
-        const LINE: u64 = 3420;
         let mut bus = Sms::new(&[], Model::Gear).bus;
         for byte in [0x14, 0x80, 0, 0x8a] {
             bus.output(0, 0xbf, byte);

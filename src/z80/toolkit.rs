@@ -159,6 +159,9 @@ impl Z80 {
             Mode("01 . mode:r2 110") => self.im = [0, 0, 1, 2][mode],
             Special("010 load:bool refresh:bool 111") => {
                 self.wait(1);
+                if refresh {
+                    bus.refresh_used();
+                }
                 let reg = if refresh { &mut self.r } else { &mut self.i };
                 if load {
                     self.a = *reg;
