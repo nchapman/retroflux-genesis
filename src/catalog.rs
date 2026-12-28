@@ -5,13 +5,15 @@
 //!
 //! These are properties of the hardware sold with an image: which console it
 //! needs, RAM on its board and the controller in its box. Images are named by CRC-32.
-use crate::model::Model;
+use crate::{model::Model, sega8::Board};
 
 /// A console, its cartridge board and what is plugged into it.
 #[derive(Clone, Copy)]
 pub(crate) struct Kit {
     pub model: Model,
     pub expansion: Option<Expansion>,
+    /// A board other than those that the image itself identifies.
+    pub board: Option<Board>,
     pub controller: Option<Controller>,
     /// Whether the game alternates left and right pictures for shutter glasses.
     pub glasses: bool,
@@ -22,6 +24,7 @@ impl From<Model> for Kit {
         Self {
             model,
             expansion: None,
+            board: None,
             controller: None,
             glasses: false,
         }
@@ -38,6 +41,7 @@ impl Kit {
         Self {
             model: listed.unwrap_or(requested),
             expansion: expansion(crc),
+            board: board(crc),
             controller: controller(crc),
             glasses: glasses(crc),
         }
@@ -115,6 +119,38 @@ fn expansion(crc: u32) -> Option<Expansion> {
         0x16f2_40d3 | 0x2233_97a1 | 0x281d_2888 | 0x29e0_47cc | 0x2e71_66d5 | 0x306d_5f78
         | 0x4041_4556 | 0x5cbd_1163 | 0x7c55_057c | 0xc550_b4f0 | 0xce56_48c3 | 0xdf7c_bfa5
         | 0xe081_6bb7 | 0xfc87_463c => Expansion::Low,
+        _ => return None,
+    })
+}
+
+fn board(crc: u32) -> Option<Board> {
+    use Board::*;
+    Some(match crc {
+        0xdd4a_661b => Terebi,
+        0xff67_359b => Sega,
+        0x23ba_c434 => SegaPlain,
+        0x0696_5ed9 | 0x0a77_fa5e | 0x4455_25e2 | 0x77ef_e84a | 0x83f0_eede | 0x9195_c34c
+        | 0xa052_58f5 | 0xf89a_f3cc => Msx8k,
+        0xe316_c06d => Nemesis,
+        0x5e7b_18c8 => Msx16k,
+        0x1929_49d5 => Korea8k,
+        0x18fb_98a3 | 0x89b7_9e77 | 0x9292_22c4 | 0x97d0_3541 => Korea16k,
+        0x01a2_d595 | 0x76c5_bdfb | 0x9fa7_27a0 | 0xfb48_1971 => Korea16kRam,
+        0xa67f_2a5c => Multi16k,
+        0xedb1_3847 => Multi2x16k,
+        0x4e20_2aa2 | 0xa841_c0b7 | 0xba5d_2776 => Multi2x16kLow,
+        0x5390_4167 | 0x7f66_7485 | 0xc0ac_6956 | 0xf60e_71ec => Multi16k32k,
+        0x919b_4b6e => Multi16k32kRam,
+        0x4342_db9d => Multi32k,
+        0x1b89_56d1 | 0xd9ef_7d69 => Multi32k16k,
+        0x00e9_809f | 0x4088_eeb4 | 0x6ebf_e1c3 | 0x81a3_6a4f | 0x82c0_9b57 | 0x8333_c86e
+        | 0x8d2d_695d | 0x98af_0236 | 0xfba9_4148 => Hicom,
+        0x0cde_0938 | 0x38b3_a72f | 0x660b_f6ec | 0xab07_ecd4 | 0xc29b_b8cd | 0xd305_6492
+        | 0xe6ad_4d4b | 0xeb77_90de => Multi8k,
+        0x380d_7400 | 0xba5e_c0e3 | 0xc766_01e0 => Multi4x8k,
+        0x3c33_9d9e | 0xd816_9fe2 | 0xe6c9_c046 => Zemina4x8k,
+        0x7cd5_1467 => Zemina16k32k,
+        0x1b3e_032e => Hwasung,
         _ => return None,
     })
 }

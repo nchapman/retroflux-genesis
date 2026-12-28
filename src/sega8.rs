@@ -1,6 +1,12 @@
 //! Boards for the 8-bit consoles, from Genesis Plus GX 51348f6
 //! core/cart_hw/sms_cart.c. See NOTICE-Genesis-Plus-GX.md.
-use crate::{catalog::Expansion, model::Model};
+use crate::{catalog::Expansion, catalog::Kit};
+use board::{Block, Paging};
+
+mod board;
+mod tablet;
+pub(crate) use board::Board;
+pub(crate) use tablet::Tablet;
 
 // GX 51348f6 core/cart_hw/sms_cart.c selects Codemasters via a board
 // database. Identify the board from its extended header instead: page
@@ -34,6 +40,12 @@ fn codemasters_header(rom: &[u8]) -> bool {
 pub(crate) struct Sega8 {
     pub codemasters: bool,
     pub serial: Option<crate::microwire::Microwire>,
+    special: Option<Board>,
+    /// Whether writes concern `special` or `tablet`.
+    rare: bool,
+    pub tablet: Option<Tablet>,
+    /// Whether the control register moves pages, as on Sega's boards.
+    page_offset: bool,
     rom: Box<[u8]>,
     pub registers: [u8; 4],
     pub pages: [u8; 3],
@@ -53,7 +65,15 @@ pub(crate) struct Sega8 {
 const SLOW: u32 = 1 << 31;
 
 impl Sega8 {
-    pub fn new(rom: &[u8], model: Model, expansion: Option<Expansion>) -> Self {
+    pub fn new(rom: &[u8], kit: impl Into<Kit>) -> Self {
+        let Kit {
+            model,
+            expansion,
+            board: special,
+            ..
+        } = kit.into();
+        let ordinary = special.is_none() && rom.len() > 0xc000;
+        let page_offset = special != Some(Board::SegaPlain);
         let mut ram = vec![0; 8192].into_boxed_slice();
         if model.is_master() {
             ram[0] = 0xa8;
@@ -65,9 +85,13 @@ impl Sega8 {
             Some(Expansion::Low) => (0x2000..0x4000, 0x2000),
         };
         let mut board = Self {
-            codemasters: codemasters_header(rom),
-            serial: (model.is_gear() && rom.len() > 0xc000 && crate::microwire::installed(rom))
+            codemasters: ordinary && codemasters_header(rom),
+            serial: (model.is_gear() && ordinary && crate::microwire::installed(rom))
                 .then_some(crate::microwire::Microwire::NEW),
+            special: special.filter(|board| board.special()),
+            page_offset,
+            rare: special.is_some_and(|board| !board.is_sega()),
+            tablet: (special == Some(Board::Terebi)).then(Tablet::new),
             rom: rom.into(),
             registers: [0; 4],
             pages: [0; 3],
@@ -75,7 +99,15 @@ impl Sega8 {
             ram_mask: model.work_ram() - 1,
             extra: vec![0; extra].into_boxed_slice(),
             window,
-            save: vec![0xff; if rom.len() > 0xc000 { 32768 } else { 0 }].into_boxed_slice(),
+            save: vec![
+                0xff;
+                if ordinary || special.is_some_and(Board::has_ram) {
+                    32768
+                } else {
+                    0
+                }
+            ]
+            .into_boxed_slice(),
             map: [SLOW; 48],
         };
         board.reset_paging();
@@ -83,6 +115,10 @@ impl Sega8 {
     }
 
     pub fn reset_paging(&mut self) {
+        if let Some(board) = self.special {
+            self.set_paging(board.power_on());
+            return;
+        }
         let last = if self.codemasters || self.serial.is_some() {
             0
         } else {
@@ -93,8 +129,40 @@ impl Sega8 {
         self.map_all();
     }
 
+    /// Whether the registers never change.
+    pub fn unpaged(&self) -> bool {
+        self.special.is_none() && self.save.is_empty()
+    }
+
+    fn paging(&self) -> Paging {
+        Paging {
+            registers: self.registers,
+            over_ram: self.pages[0] != 0,
+        }
+    }
+
+    fn set_paging(&mut self, paging: Paging) {
+        self.registers = paging.registers;
+        self.pages = [paging.over_ram.into(), 0, 0];
+        self.map_all();
+    }
+
+    /// What a special board has at an address below $C000.
+    fn block(&self, board: Board, addr: usize) -> Block {
+        board.block(self.paging(), self.rom.len().div_ceil(1024), addr >> 10)
+    }
+
     /// Follow a change to any register, including a restored one.
     pub fn map_all(&mut self) {
+        if let Some(board) = self.special {
+            for i in 0..48 {
+                self.map[i] = match self.block(board, i << 10) {
+                    Block::Rom(block) => (block << 10) as u32,
+                    _ => SLOW,
+                };
+            }
+            return;
+        }
         for window in 0..3 {
             self.map_window(window);
         }
@@ -105,7 +173,8 @@ impl Sega8 {
         if self.save.is_empty() {
             for block in start..start + 16 {
                 let addr = block << 10;
-                self.map[block] = if self.window.contains(&addr) {
+                let measured = self.tablet.is_some() && matches!(addr, 0x8000 | 0xa000);
+                self.map[block] = if measured || self.window.contains(&addr) {
                     SLOW
                 } else {
                     self.rom_offset(addr) as u32
@@ -139,6 +208,12 @@ impl Sega8 {
             return ((0xa000..0xc000).contains(&addr) && self.registers[2] & 0x80 != 0)
                 .then_some(addr & 0x3fff);
         }
+        if self
+            .special
+            .is_some_and(|board| board != Board::Korea16kRam)
+        {
+            return None;
+        }
         let ctrl = self.registers[0];
         match addr {
             0x8000..=0xbfff if ctrl & 8 != 0 => {
@@ -166,7 +241,24 @@ impl Sega8 {
         {
             return chip.read();
         }
+        if let Some(tablet) = &self.tablet
+            && let 0x8000 | 0xa000 = address
+        {
+            return tablet.read(address == 0xa000);
+        }
         let addr = usize::from(address);
+        if let Some(board) = self.special
+            && addr < 0xc000
+        {
+            match self.block(board, addr) {
+                Block::Reversed(block) => {
+                    let byte = self.rom.get(block << 10 | addr & 1023);
+                    return byte.map_or(0xff, |byte| byte.reverse_bits());
+                }
+                Block::Ram => (),
+                _ => return 0xff,
+            }
+        }
         if let Some(i) = self.save_offset(addr) {
             return self.save[i];
         }
@@ -185,6 +277,12 @@ impl Sega8 {
     }
 
     fn rom_offset(&self, addr: usize) -> usize {
+        if let Some(board) = self.special {
+            return match self.block(board, addr) {
+                Block::Rom(block) | Block::Reversed(block) => block << 10 | addr & 1023,
+                _ => self.rom.len(),
+            };
+        }
         match addr {
             0..1024 if !self.codemasters => addr,
             // Boards without a mapper decode $8000 separately, and leave it
@@ -220,18 +318,43 @@ impl Sega8 {
     }
 
     #[cfg(test)]
-    pub fn write(&mut self, address: u16, value: u8) {
-        if let Some(cell) = self.write_cell(address, value) {
+    pub fn write(&mut self, address: u16, mut value: u8) {
+        if let Some(cell) = self.write_cell(address, &mut value) {
             *cell = value;
         }
     }
 
+    /// Follow a write to a special board or a tablet. Kept apart from the
+    /// ordinary path, which every write to RAM takes.
+    #[cold]
+    #[inline(never)]
+    fn write_rare(&mut self, address: u16, value: u8) -> Option<u8> {
+        if let Some(tablet) = &mut self.tablet
+            && address == 0x6000
+        {
+            tablet.write(value);
+        }
+        let Some(board) = self.special else {
+            return Some(value);
+        };
+        let mut paging = self.paging();
+        let kept = board.write(&mut paging, address, value);
+        if paging != self.paging() {
+            self.set_paging(paging);
+        }
+        kept
+    }
+
     // Mapper writes take effect before selecting the backing byte, even
     // when the write itself changes the upper window at FFFC.
+    // Some boards also change the value on its way to RAM.
     #[inline(always)]
-    pub fn write_cell(&mut self, address: u16, value: u8) -> Option<&mut u8> {
+    pub fn write_cell(&mut self, address: u16, stored: &mut u8) -> Option<&mut u8> {
         let addr = usize::from(address);
-        if let Some(chip) = &mut self.serial {
+        let value = *stored;
+        if self.rare {
+            *stored = self.write_rare(address, value)?;
+        } else if let Some(chip) = &mut self.serial {
             match addr {
                 0xfffc => chip.control(value),
                 0x8000 if chip.enabled => {
@@ -258,7 +381,11 @@ impl Sega8 {
             let reg = addr & 3;
             self.registers[reg] = value;
             let window = if reg == 0 { 2 } else { reg - 1 };
-            let increment = ((4 - (self.registers[0] & 3)) & 3) * 8;
+            let increment = if self.page_offset {
+                ((4 - (self.registers[0] & 3)) & 3) * 8
+            } else {
+                0
+            };
             self.pages[window] = ((usize::from(self.registers[window + 1])
                 + usize::from(increment))
                 % self.rom.len().div_ceil(16384)) as u8;
@@ -279,10 +406,11 @@ impl Sega8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Model;
 
     #[test]
     fn microwire_uses_serial_io_instead_of_parallel_ram() {
-        let mut board = Sega8::new(&vec![0x55; 65536], Model::Gear, None);
+        let mut board = Sega8::new(&vec![0x55; 65536], Model::Gear);
         board.serial = Some(crate::microwire::Microwire::NEW);
         board.reset_paging();
         board.write(0xfffc, 8);
@@ -315,13 +443,13 @@ mod tests {
     fn invalid_codemasters_checksum_keeps_sega_paging() {
         let mut rom = codemasters_rom();
         rom[0x9000] ^= 1;
-        let board = Sega8::new(&rom, Model::Sms, None);
+        let board = Sega8::new(&rom, Model::Sms);
         assert_eq!(board.read(0x8000), 2);
     }
 
     #[test]
     fn codemasters_pages_include_vectors_and_leave_work_ram_alone() {
-        let mut board = Sega8::new(&codemasters_rom(), Model::Gear, None);
+        let mut board = Sega8::new(&codemasters_rom(), Model::Gear);
         assert_eq!(board.read(0x8000), 0);
         board.write(0, 3);
         board.write(0xfffd, 2);
@@ -336,7 +464,7 @@ mod tests {
 
     #[test]
     fn codemasters_ram_overlays_only_the_upper_half_of_bank_two() {
-        let mut board = Sega8::new(&codemasters_rom(), Model::Sms, None);
+        let mut board = Sega8::new(&codemasters_rom(), Model::Sms);
         board.write(0x4000, 0x81);
         board.write(0xa000, 42);
         board.write(0x8000, 3);
@@ -350,7 +478,7 @@ mod tests {
     #[test]
     fn switching_banks_preserves_vectors_ram_and_both_save_pages() {
         let rom: Vec<_> = (0..65536).map(|i| (i >> 14) as u8).collect();
-        let mut board = Sega8::new(&rom, Model::Sms, None);
+        let mut board = Sega8::new(&rom, Model::Sms);
         board.write(0xfffd, 3);
         assert_eq!(
             (board.read(1023), board.read(1024), board.read(0xdffd)),
@@ -371,12 +499,12 @@ mod tests {
     #[test]
     fn small_cartridges_leave_the_third_window_open() {
         let mut rom: Vec<_> = (0..40).flat_map(|page| [page; 1024]).collect();
-        let board = Sega8::new(&rom[..0x4000], Model::Sg, None);
+        let board = Sega8::new(&rom[..0x4000], Model::Sg);
         assert_eq!((board.read(0x4400), board.read(0x8000)), (1, 0xff));
-        let board = Sega8::new(&rom, Model::Sg, None);
+        let board = Sega8::new(&rom, Model::Sg);
         assert_eq!((board.read(0x8400), board.read(0xa400)), (33, 33));
         rom.truncate(0x400);
-        assert_eq!(Sega8::new(&rom, Model::Sg, None).read(0xbfff), 0xff);
+        assert_eq!(Sega8::new(&rom, Model::Sg).read(0xbfff), 0xff);
     }
 
     #[test]
@@ -386,7 +514,7 @@ mod tests {
             (Model::SgTwo, 0x800),
             (Model::SgExpanded, 0x2000),
         ] {
-            let mut board = Sega8::new(&[0; 0x8000], model, None);
+            let mut board = Sega8::new(&[0; 0x8000], model);
             assert_eq!(board.read(0xc000), 0);
             board.write(0xc000, 1);
             board.write(0xc000 + size / 2, 2);
@@ -402,7 +530,13 @@ mod tests {
             (Expansion::Large, 0x8000, 0x2000),
             (Expansion::Low, 0x2000, 0x2000),
         ] {
-            let mut board = Sega8::new(&[7; 0x8000], Model::Sg, Some(expansion));
+            let mut board = Sega8::new(
+                &[7; 0x8000],
+                Kit {
+                    expansion: Some(expansion),
+                    ..Model::Sg.into()
+                },
+            );
             assert_eq!(board.read(at), 0);
             board.write(at, 5);
             board.write(at - 1, 6);

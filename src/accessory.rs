@@ -10,6 +10,9 @@ pub struct Host {
     pub aim: Aim,
     /// Signed analog stick axes.
     pub stick: [i16; 2],
+    /// Pointer axes, and whether its button is down.
+    pub pointer: [i16; 2],
+    pub pen: bool,
 }
 
 /// What a port read sees: the seven input lines, and a counter value if the

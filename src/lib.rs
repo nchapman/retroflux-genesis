@@ -670,6 +670,8 @@ impl Emulator for Core {
                 let host = Host {
                     aim: aim(frame, 0),
                     stick: STICK.map(|axis| frame.input(0, axis)),
+                    pointer: [0, 1].map(|axis| frame.input(0, TABLET[axis].0)),
+                    pen: frame.input(0, TABLET[2].0) != 0 || frame.input(0, TABLET[3].0) != 0,
                 };
                 m.frame([pads[0], pads[1]], host, &mut self.audio);
                 frame.copy_save_ram_from(&m.bus.board.save)?;

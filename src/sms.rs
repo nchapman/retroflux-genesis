@@ -8,7 +8,7 @@ use crate::{
     mode4::{TALL_ROWS, Vdp},
     model::Model,
     reset::ResetClock,
-    sega8::Sega8,
+    sega8::{Sega8, Tablet},
     sound::Sound,
     z80::{self, Z80},
 };
@@ -43,12 +43,13 @@ pub(crate) struct Bus {
 
 impl Sms {
     pub fn new(rom: &[u8], kit: impl Into<Kit>) -> Self {
+        let kit = kit.into();
         let Kit {
             model,
-            expansion,
             controller,
             glasses,
-        } = kit.into();
+            ..
+        } = kit;
         let mut cpu = Z80::default();
         cpu.ticks = POWER_ON / 15 * 15;
         if !model.is_sg() {
@@ -62,7 +63,7 @@ impl Sms {
             bus: Bus {
                 #[cfg(feature = "diagnostics")]
                 probe: Probe::default(),
-                board: Sega8::new(rom, model, expansion),
+                board: Sega8::new(rom, kit),
                 video: Vdp::new(model),
                 sound: Sound::new(model),
                 model,
@@ -95,6 +96,11 @@ impl Sms {
         if let Some(accessory) = self.bus.plugged() {
             pads[0] = accessory.update(host, pads[0]);
         }
+        if let Some(tablet) = &mut self.bus.board.tablet {
+            // It takes the place of the first pad, except for Pause.
+            tablet.draw(host.pointer, host.pen);
+            pads[0] &= 0x80;
+        }
         self.bus.pads = pads;
         // Pause is sampled at the beginning of the last line before active display.
         if !self.bus.model.is_gear() {
@@ -124,6 +130,9 @@ impl Sms {
         // not the I/O registers, pause edge detector or audiovisual devices.
         let board = &mut self.bus.board;
         board.reset_paging();
+        if let Some(tablet) = &mut board.tablet {
+            tablet.reset();
+        }
         if self.bus.model.is_master() {
             board.ram[0] = 0xa8;
         }
@@ -139,6 +148,7 @@ impl Sms {
                 0
             }
             + self.bus.board.extra.len()
+            + self.bus.board.tablet.as_ref().map_or(0, |_| Tablet::SIZE)
             + if self.bus.accessory.is_some() { 2 } else { 0 }
             + if self.bus.model.tall() {
                 2 * TALL_ROWS + 2
@@ -162,6 +172,9 @@ impl Sms {
             w.write(chip)?;
         }
         w.bytes(&b.board.extra)?;
+        if let Some(tablet) = &b.board.tablet {
+            w.bytes(&tablet.state())?;
+        }
         if let Some(accessory) = &b.accessory {
             w.bytes(&accessory.phase)?;
         }
@@ -186,6 +199,13 @@ impl Sms {
         let [memory, control, h_latch]: [u8; 3] = r.read()?;
         let serial_chip = self.bus.board.serial.map(|_| r.read()).transpose()?;
         let extra = r.bytes(self.bus.board.extra.len())?;
+        let measuring: Option<[u8; 2]> = self
+            .bus
+            .board
+            .tablet
+            .as_ref()
+            .map(|_| r.read())
+            .transpose()?;
         let phase: Option<[u8; 2]> = self.bus.accessory.as_ref().map(|_| r.read()).transpose()?;
         if video.model().tall() {
             video.output_rows = r.read()?;
@@ -204,7 +224,7 @@ impl Sms {
             || (!awaiting_reset && video.time() != if deadline == 0 { 0 } else { cpu.ticks })
             || !sound.at_boundary(deadline, b.model)
             || !(deadline..=deadline + FRAME).contains(&cpu.ticks)
-            || (b.board.save.is_empty() && registers != [0, 0, 1, 2])
+            || (b.board.unpaged() && registers != [0, 0, 1, 2])
             || video.model() != b.model
             || !matches!(video.output_rows, 192 | 224 | 240)
         {
@@ -221,6 +241,9 @@ impl Sms {
         b.board.map_all();
         b.board.ram.copy_from_slice(ram);
         b.board.extra.copy_from_slice(extra);
+        if let (Some(tablet), Some(state)) = (&mut b.board.tablet, measuring) {
+            tablet.restore(state);
+        }
         if let (Some(accessory), Some(phase)) = (&mut b.accessory, phase) {
             accessory.phase = phase;
         }
@@ -290,13 +313,13 @@ impl z80::Bus for Bus {
         );
         value
     }
-    fn write(&mut self, _at: u64, addr: u16, value: u8) {
+    fn write(&mut self, _at: u64, addr: u16, mut value: u8) {
         #[cfg(feature = "diagnostics")]
         self.probe.event(
             _at,
             Action::Write(Address::new(addr, self.board.location(addr)), Byte(value)),
         );
-        if let Some(cell) = self.board.write_cell(addr, value) {
+        if let Some(cell) = self.board.write_cell(addr, &mut value) {
             #[cfg(feature = "diagnostics")]
             let before = *cell;
             *cell = value;
@@ -642,5 +665,20 @@ mod tests {
         bus.input(70 * LINE + 225, 0xbf);
         bus.video.advance(71 * LINE + 60);
         assert!(!bus.irq());
+    }
+
+    #[test]
+    fn a_special_board_keeps_its_pages_in_a_state() {
+        let mut kit: Kit = Model::Sms.into();
+        kit.board = Some(crate::sega8::Board::Msx8k);
+        let rom: Vec<u8> = (0..32u8).flat_map(|page| [page; 8192]).collect();
+        let mut m = Sms::new(&rom, kit);
+        m.bus.board.write(0, 9);
+        m.bus.board.write(3, 12);
+        let state = snapshot(&m);
+        let mut other = Sms::new(&rom, kit);
+        other.restore(Reader::new(&state)).unwrap();
+        let read = |addr| other.bus.board.read(addr);
+        assert_eq!([read(0x8000), read(0x6000), read(0x2000)], [9, 12, 1]);
     }
 }
