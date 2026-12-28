@@ -12,6 +12,7 @@ use crate::{
     disc::Disc,
     gun::{Aim, Gun},
     m68k::{self, M68k},
+    mapper::Open,
     mcd::{self, Mcd},
     mode5::{LINE, Vdp},
     pad::Pad,
@@ -234,12 +235,7 @@ impl Genesis {
         b.video.request(0);
         b.fm.reset(self.deadline);
         b.bank = 0;
-        if let Some(banks) = &mut b.board.banks {
-            *banks = Linear::POWER_BANKS;
-        }
-        if let Some(svp) = &mut b.board.svp {
-            svp.reset();
-        }
+        b.board.reset();
         if let Some(pico) = &mut b.pico {
             pico.reset();
         }
@@ -517,6 +513,12 @@ impl Genesis {
             + usize::from(self.bus.board.j_cart) * (2 * bool::SIZE + 2 * Pad::SIZE)
             + self.bus.gun.map_or(0, |_| bool::SIZE + u8::SIZE)
             + self.bus.board.svp.as_ref().map_or(0, |_| Svp::SIZE)
+            + self
+                .bus
+                .board
+                .mapper
+                .as_ref()
+                .map_or(0, |m| m.state_bytes())
             + self.bus.pico.as_ref().map_or(0, |_| Pico::SIZE)
             + self.bus.mcd.as_ref().map_or(0, |_| Mcd::SIZE)
     }
@@ -555,6 +557,7 @@ impl Genesis {
         if let Some(svp) = &b.board.svp {
             svp.encode(w)?;
         }
+        b.board.encode_mapper(w)?;
         if let Some(pico) = &b.pico {
             pico.encode(w)?;
         }
@@ -618,6 +621,7 @@ impl Genesis {
             gun.lines = r.read()?;
         }
         let svp = self.bus.board.restore_svp(&mut r)?;
+        let mapper = self.bus.board.decode_mapper(&mut r)?;
         let pico = match &self.bus.pico {
             Some(pico) => Some(pico.decode(&mut r)?),
             None => None,
@@ -665,7 +669,10 @@ impl Genesis {
         b.bank = bank;
         b.request = request;
         b.released = released;
-        b.board.control = control;
+        b.board.set_control(control);
+        if let Some(mapper) = mapper {
+            b.board.restore_mapper(mapper);
+        }
         b.board.banks = banks;
         b.board.serial = serial;
         b.board.bank.copy_from_slice(cells);
@@ -869,6 +876,7 @@ impl Bus {
     fn physical(&self, a: u32) -> u8 {
         match a {
             0..=0x7fffff => self.board.read(a),
+            0x800000..=0x9fffff if self.is_mapped(a) || self.board.drives(a) => self.board.read(a),
             0xe00000..=0xffffff => self.ram[a as u16 as usize],
             _ => 0xff,
         }
@@ -1010,6 +1018,9 @@ impl Bus {
     fn memory_location(&self, a: u32) -> retroflux_sdk::Location {
         match a {
             0..=0x7fffff => self.board.location(a),
+            0x800000..=0x9fffff if self.is_mapped(a) || self.board.drives(a) => {
+                self.board.location(a)
+            }
             0xe00000.. => location("system", a as u16 as usize),
             _ => location("unmapped", a as usize),
         }
@@ -1074,9 +1085,22 @@ impl Bus {
         self.duration + self.dispatch.saturating_sub(self.video.time())
     }
 
+    /// Whether the cartridge's mapper decodes this address. A Pico's own
+    /// devices are where it would have more ROM and its registers.
+    fn is_mapped(&self, a: u32) -> bool {
+        self.board.is_mapped(a) && (a < 0x800000 || self.pico.is_none())
+    }
+
     /// Word reads of anything but plain memory.
     fn read_device(&mut self, at: u64, a: u32, pc: u32) -> u16 {
         self.note_device(a);
+        if self.is_mapped(a) {
+            return match self.board.mapped_read(a, true, self.input[0]) {
+                Ok(value) => value,
+                Err(Open::Narrow) => self.undriven(pc) >> 8,
+                Err(Open::Bus | Open::Wide) => self.undriven(pc),
+            };
+        }
         match a {
             0x400000..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => {
                 self.cd_read(at, a, pc)
@@ -1096,6 +1120,13 @@ impl Bus {
     // Word operations can use byte handlers without issuing extra attempts.
     fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
+        if self.is_mapped(a) {
+            return match self.board.mapped_read(a, false, self.input[0]) {
+                Ok(value) => value as u8,
+                Err(Open::Wide) => self.undriven(pc) as u8,
+                Err(Open::Bus | Open::Narrow) => self.undriven(pc).to_be_bytes()[a as usize & 1],
+            };
+        }
         match a {
             0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_read8(at, a, pc),
             0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
@@ -1135,6 +1166,9 @@ impl Bus {
     }
     fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
+        if self.is_mapped(a) {
+            return self.board.mapped_write(a, v.into(), false);
+        }
         match a {
             0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write8(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v),
@@ -1328,6 +1362,12 @@ impl m68k::Bus for Bus {
                 self.ram[usize::from(i.wrapping_add(1))] = low;
             }
             0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write(at, a, v),
+            _ if self.is_mapped(a) => self.board.mapped_write(a, v, true),
+            // One strobe, which cartridges tell apart by its address.
+            0xa13000..=0xa130ff if self.pico.is_none() => {
+                self.board
+                    .write_control(a & !1 | u32::from(a & 0xff >= 0x60), v as u8);
+            }
             0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v as u8),
@@ -2189,6 +2229,7 @@ mod tests {
             bank[32] = index as u8;
         }
         rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+        rom[0x120..0x135].copy_from_slice(b"SUPER STREET FIGHTER2");
         assert_eq!(
             crate::cartridge::System::resolve(&rom, "auto", ""),
             Ok(crate::cartridge::System::Genesis)
@@ -2292,6 +2333,18 @@ mod tests {
         restored.restore(Reader::new(&state)).unwrap();
         assert_eq!(snapshot(&restored), state);
         assert_eq!(restored.bus.pico.unwrap().read(0x0d), Some(1));
+    }
+
+    #[test]
+    fn a_pico_keeps_its_tablet_beside_a_mapper() {
+        let mut rom = vec![0; 0x400];
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x80\0\x01\0\x80\xff\xff");
+        let mut pico = Genesis::pico(&rom, Region::Japan);
+        assert!(pico.bus.board.mapper.is_some());
+        let version = pico.bus.pico.as_ref().unwrap().read(1).unwrap();
+        assert_eq!(pico.bus.read8(0, 0x800001, 0), version);
+        pico.bus.write8(0, 0x200000, 7);
+        assert_eq!(pico.bus.read8(0, 0x200000, 0), 7);
     }
 
     #[test]

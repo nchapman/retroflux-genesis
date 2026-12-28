@@ -110,17 +110,34 @@ Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported. On `main`, the core also supports
 EA mirrored SRAM between two ROM chips, Game Gear 93C46 and the serial
 EEPROMs on Genesis Sega, EA, Acclaim and Codemasters boards. The Genesis core
-checks board IDs as well as the backup header. SPI storage is not supported.
-*Virtua Racing*'s SVP chip is emulated; its older states won't load.
+checks board IDs as well as the backup header. *Virtua Racing*'s SVP chip is emulated; its older states won't load.
 
 For Genesis images up to 2 MiB without a backup declaration or recognized
 board, `main` maps 64 KiB of SRAM at `$200000`. This exposes save RAM even
 on games that never write it. Older states made with the wrong mapper won't
-load on these boards, EA mirrored SRAM, serial EEPROM or Codemasters
+load on these boards, the special boards below, EA mirrored SRAM, serial EEPROM or Codemasters
 boards. The same applies to J-Cart and light gun games, and to parallel SRAM
 that fills only part of its 64 KiB bank: states now keep the rest of that bank.
-Save files for boards that already saved correctly are unchanged. See the
+Save files for boards that already saved correctly are unchanged, except
+that homebrew with page registers and ROMs over 4 MB, *Super Street Fighter II*
+aside, now keep all 64 KiB. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
+
+## Special cartridges
+
+`main` runs the Genesis cartridge boards that Genesis Plus GX knows:
+
+- ROMs up to 10 MB, and 512 KiB pages chosen through `$A130F1`–`$A130FF`
+- The copy protection and page switches of 71 mostly unlicensed cartridges,
+  recognized by checksum, and *Super Mario World 64*
+- Multi-game cartridges, including the Radica consoles' ROMs
+- Homebrew that saves to flash or SPI EEPROM, and the SF-001, SF-002 and
+  SF-004 boards
+
+Apart from *VS Puyo Puyo Sun*, these are tested with generated ROMs against
+Genesis Plus GX, not with the games. Three things that it supports are missing:
+the MegaSD's extra features, MP3 music from cartridges with a YX5200 chip (they
+play without it) and Sega's license screen before a game.
 
 ## Build and test
 

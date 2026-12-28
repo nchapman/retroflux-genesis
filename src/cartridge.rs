@@ -1,10 +1,12 @@
 //! Cartridge headers and physical board wiring. See NOTICE-Genesis-Plus-GX.md.
 use crate::{
     i2c::{Model, Port, Wiring},
+    mapper::Open,
+    mapper::{Cells, Mapper},
     model::Model as Console,
     svp::{self, Svp},
 };
-use retroflux_state::Reader;
+use retroflux_state::{Reader, Writer};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum System {
@@ -13,10 +15,12 @@ pub(crate) enum System {
     Pico,
 }
 
-const SSF_SIZE: usize = 0x500000;
+pub(crate) const SSF_SIZE: usize = 0x500000;
+/// GX 51348f6 loadrom.h: the largest cartridge.
+const MAX_GENESIS: usize = 0xa00000;
 
 pub(crate) fn valid_genesis_size(len: usize) -> bool {
-    len.is_multiple_of(2) && matches!(len, 512..=0x400000 | SSF_SIZE)
+    len.is_multiple_of(2) && (512..=MAX_GENESIS).contains(&len)
 }
 
 // Used for names that don't say which console an image is for.
@@ -136,20 +140,28 @@ const AMBIGUOUS: &str = "ambiguous or missing Sega header; select the cartridge 
 fn split_rom(rom: &[u8]) -> bool {
     rom.len() == 0x80000
         && rom[0x1a0..0x1a8] == [0, 0, 0, 0, 0, 0x13, 0xff, 0xff]
-        && rom[0x200..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .fold(0u16, |sum, &word| {
-                sum.wrapping_add(u16::from_be_bytes(word))
-            })
-            == u16::from_be_bytes([rom[0x18e], rom[0x18f]])
+        && word_sum(&rom[0x200..]) == u16::from_be_bytes([rom[0x18e], rom[0x18f]])
+}
+
+/// The checksum that headers carry.
+pub(crate) fn word_sum(rom: &[u8]) -> u16 {
+    rom.as_chunks::<2>()
+        .0
+        .iter()
+        .fold(0, |sum, &word| sum.wrapping_add(u16::from_be_bytes(word)))
+}
+
+/// A 48-byte name from the header. GX closes up runs of spaces.
+pub(crate) fn title(rom: &[u8], at: usize) -> Vec<u8> {
+    let mut name = rom[at..at + 48].to_vec();
+    name.dedup_by(|a, b| (*a, *b) == (b' ', b' '));
+    name
 }
 
 // GX 51348f6 loadrom.c: the 12-byte product field includes the revision.
 // Compare complete board IDs, not prefixes or text from the title fields.
 // Acclaim separates the revision with a space instead of a dash.
-fn product(rom: &[u8]) -> &[u8] {
+pub(crate) fn product(rom: &[u8]) -> &[u8] {
     let field = rom[0x182..0x18e].trim_ascii();
     match field {
         [id @ .., b'-' | b' ', a, b] if a.is_ascii_digit() && b.is_ascii_digit() => {
@@ -234,11 +246,17 @@ enum Layout {
     EaSram { packed: bool },
 }
 
+/// What `control` holds: Sega's RAM latch, then the first ROM page that a
+/// multi-game cartridge shows.
+const LATCH: u8 = 3;
+
 /// Genesis cartridge with optional backup storage. A single parallel byte
 /// lane has half as many physical cells as the address span.
 pub(crate) struct Linear {
     rom: Box<[u8]>,
     direct_end: usize,
+    /// `direct_end` while the ROM starts from its first page.
+    first_end: usize,
     mirror: usize,
     start: u32,
     end: u32,
@@ -257,6 +275,24 @@ pub(crate) struct Linear {
     pub bank: Box<[u8]>,
     /// Boxed to keep the fields every bus access needs together.
     pub svp: Option<Box<Svp>>,
+    /// A board that answers instead of everything above.
+    pub mapper: Option<Box<Mapper>>,
+    /// What new save memory holds.
+    pub erased: u8,
+}
+
+/// GX sram.c: titles outrank product codes, which hacks can change.
+pub(crate) fn titled(rom: &[u8], name: &[u8]) -> bool {
+    title(rom, 0x150).windows(name.len()).any(|t| t == name)
+}
+
+/// What new backup RAM holds. One game needs zeros.
+fn erased(rom: &[u8]) -> u8 {
+    if titled(rom, b"Sonic 1 Remastered") {
+        0
+    } else {
+        0xff
+    }
 }
 
 impl Linear {
@@ -282,6 +318,15 @@ impl Linear {
         let catalog =
             catalog_sram(product, rom.len()).filter(|_| backup == (product == b"T-26013"));
         let split = split_rom(rom);
+        let svp = svp::installed(rom).then(|| Box::new(Svp::new(rom)));
+        let j_cart = j_cart(product, rom);
+        let erased = erased(rom);
+        if serial.is_none() && !split && !j_cart && svp.is_none() {
+            let mut image = rom.to_vec();
+            if let Some((mapper, has_ram)) = Mapper::detect(&mut image) {
+                return Self::with_mapper(image, mapper, has_ram, erased);
+            }
+        }
         // GX 51348f6 sram_init and md_cart_init: a board without a
         // backup declaration can still decode a full 64 KiB RAM bank
         // above ROM. Excluding it needs positive evidence of other wiring.
@@ -291,7 +336,9 @@ impl Linear {
             && !backup
             && !split
             && &rom[0x1b0..0x1b2] != b"FL"
-            && !no_sram(product);
+            && !no_sram(product)
+            && !titled(rom, b"SONIC & KNUCKLES")
+            && !titled(rom, b"SONIC THE HEDGEHOG 2");
         let (start, end) = if default_sram {
             (0x200000, 0x20ffff)
         } else {
@@ -347,13 +394,16 @@ impl Linear {
         } else if size != 0 {
             direct_end = direct_end.min((start & !0xffff) as usize);
         }
-        let svp = svp::installed(rom).then(|| Box::new(Svp::new(rom)));
         if svp.is_some() {
             direct_end = direct_end.min(0x300000);
+        }
+        if j_cart {
+            direct_end = direct_end.min(0x380000);
         }
         Self {
             rom: rom.into(),
             direct_end,
+            first_end: direct_end,
             // The lock-on connector, not a ROM mirror, answers above 2 MiB.
             mirror: if product == b"MK-1563" {
                 0x3fffff
@@ -364,10 +414,11 @@ impl Linear {
             end,
             shift,
             control: u8::from(
-                start as usize >= rom.len() || matches!(layout, Layout::EaSram { .. }),
+                (start as usize >= rom.len() && !titled(rom, b"SONIC THE HEDGEHOG 3"))
+                    || matches!(layout, Layout::EaSram { .. }),
             ),
             layout,
-            j_cart: j_cart(product, rom),
+            j_cart,
             repeats: product == b"T-119186" && start as usize >= rom.len(),
             bank: if serial.is_none() && size != 0 && size != 65536 {
                 vec![0xff; 65536].into_boxed_slice()
@@ -377,8 +428,90 @@ impl Linear {
             serial,
             svp,
             banks: (rom.len() == SSF_SIZE).then_some(Self::POWER_BANKS),
-            save: vec![0xff; size as usize].into_boxed_slice(),
+            save: vec![erased; size as usize].into_boxed_slice(),
+            mapper: None,
+            erased,
         }
+    }
+
+    fn with_mapper(rom: Vec<u8>, mapper: Mapper, has_ram: bool, erased: u8) -> Self {
+        let save = vec![erased; if has_ram { 65536 } else { 0 }];
+        Self {
+            direct_end: mapper.direct_end(),
+            save: save.into_boxed_slice(),
+            mapper: Some(Box::new(mapper)),
+            erased,
+            rom: rom.into_boxed_slice(),
+            ..Self::empty()
+        }
+    }
+
+    /// Whether a mapper decodes this address.
+    pub fn is_mapped(&self, addr: u32) -> bool {
+        self.mapper.is_some() && matches!(addr, 0..=0x9fffff | 0xa13000..=0xa130ff)
+    }
+
+    /// An error if the board leaves the bus alone. Reads can switch pages.
+    pub fn mapped_read(&mut self, addr: u32, word: bool, pad: u16) -> Result<u16, Open> {
+        let mapper = self.mapper.as_mut().ok_or(Open::Bus)?;
+        let mut cells = Cells {
+            rom: &mut self.rom,
+            ram: &mut self.save,
+        };
+        let value = mapper.read(addr, word, &mut cells, pad);
+        self.direct_end = mapper.direct_end();
+        value
+    }
+
+    pub fn mapped_write(&mut self, addr: u32, value: u16, word: bool) {
+        if let Some(mapper) = &mut self.mapper {
+            let mut cells = Cells {
+                rom: &mut self.rom,
+                ram: &mut self.save,
+            };
+            mapper.write(addr, value, word, &mut cells);
+            self.direct_end = mapper.direct_end();
+        }
+    }
+
+    /// What the reset button does to the board.
+    pub fn reset(&mut self) {
+        if let Some(banks) = &mut self.banks {
+            *banks = Self::POWER_BANKS;
+        }
+        if let Some(svp) = &mut self.svp {
+            svp.reset();
+        }
+        if let Some(mapper) = &mut self.mapper {
+            mapper.reset();
+            self.direct_end = mapper.direct_end();
+        } else {
+            self.set_control(self.control & LATCH);
+        }
+    }
+
+    pub fn set_control(&mut self, control: u8) {
+        self.control = control;
+        self.direct_end = if control > LATCH { 0 } else { self.first_end };
+    }
+
+    pub fn encode_mapper(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
+        self.mapper
+            .as_ref()
+            .map_or(Ok(()), |mapper| mapper.encode(&self.rom, w))
+    }
+
+    pub fn decode_mapper<'a>(
+        &self,
+        r: &mut Reader<'a>,
+    ) -> retroflux_state::Result<Option<(Mapper, &'a [u8])>> {
+        self.mapper.as_ref().map(|m| m.decode(r)).transpose()
+    }
+
+    pub fn restore_mapper(&mut self, (mapper, changed): (Mapper, &[u8])) {
+        mapper.restore_rom(&mut self.rom, changed);
+        self.direct_end = mapper.direct_end();
+        self.mapper = Some(Box::new(mapper));
     }
 
     /// An empty slot.
@@ -386,6 +519,7 @@ impl Linear {
         Self {
             rom: Box::default(),
             direct_end: 0,
+            first_end: 0,
             save: Box::default(),
             ..Self::new(&[0; 0x200])
         }
@@ -455,13 +589,20 @@ impl Linear {
 
     /// Whether anything on the cartridge drives a read of this address.
     pub fn drives(&self, addr: u32) -> bool {
-        addr < 0x400000 || self.cell(addr).is_some()
+        let rom_end = if self.banks.is_some() {
+            0
+        } else {
+            self.rom.len()
+        };
+        (addr as usize) < rom_end.max(0x400000) || self.cell(addr).is_some()
     }
 
     #[cfg(feature = "diagnostics")]
     pub fn location(&self, addr: u32) -> retroflux_sdk::Location {
         use crate::diagnostics::location;
-        if self.serial_reads(addr) {
+        if let Some(mapper) = &self.mapper {
+            mapper.location(addr)
+        } else if self.serial_reads(addr) {
             location("i2c", 0)
         } else if let Some(dram) = self.svp.as_ref().and_then(|_| Svp::location(addr)) {
             dram
@@ -478,15 +619,31 @@ impl Linear {
     }
     // GX 51348f6 md_cart.c mapper_ssf2_w: seven switchable 512 KiB
     // windows. The reset vectors in window zero are always fixed.
+    // Any other board can have Sega's RAM latch, or start its ROM from another
+    // 64 KiB page, as GX default_time_w lets every cartridge do.
     pub fn write_control(&mut self, addr: u32, value: u8) {
         if let Some(banks) = &mut self.banks {
             let window = (addr as usize >> 1) & 7;
             if window != 0 {
                 banks[window - 1] = value & 15;
             }
-        } else if addr == 0xa130f1 {
-            self.control = value;
+            return;
         }
+        match addr & 0xff {
+            page @ 0..0x60 if self.can_start_elsewhere() => {
+                self.set_control(self.control & LATCH | (page as u8) << 2);
+            }
+            0x60..=0xf1 => self.control = self.control & !LATCH | value & LATCH,
+            _ => (),
+        }
+    }
+
+    fn can_start_elsewhere(&self) -> bool {
+        self.svp.is_none()
+            && matches!(
+                self.layout,
+                Layout::Linear | Layout::DefaultSram | Layout::Catalog
+            )
     }
 
     fn rom_offset(&self, addr: u32) -> Option<usize> {
@@ -512,6 +669,11 @@ impl Linear {
             let page = banks[(addr as usize >> 19) - 1];
             return Some((usize::from(page) << 19) | (addr as usize & 0x7ffff));
         }
+        let first = self.control >> 2;
+        if first != 0 && addr < 0x400000 {
+            let page = (addr >> 16) as usize + usize::from(first);
+            return Some((page & 0x3f) << 16 | (addr as usize & 0xffff));
+        }
         Some(addr as usize & self.mirror)
     }
 
@@ -520,6 +682,9 @@ impl Linear {
     }
 
     pub fn read(&self, addr: u32) -> u8 {
+        if let Some(mapper) = &self.mapper {
+            return mapper.peek(addr, &self.rom, &self.save).unwrap_or(0xff);
+        }
         if let Some(port) = &self.serial
             && port.reads(addr)
         {
@@ -534,9 +699,12 @@ impl Linear {
             None => {}
         }
         self.rom_offset(addr)
-            .and_then(|i| self.rom.get(i))
-            .copied()
-            .unwrap_or(0xff)
+            .map_or(0xff, |i| match self.rom.get(i) {
+                Some(&byte) => byte,
+                // GX pads the ROM only as far as its address lines reach.
+                None if i > self.mirror => 0,
+                None => 0xff,
+            })
     }
 
     /// Return the physical save offset and byte change for diagnostics.

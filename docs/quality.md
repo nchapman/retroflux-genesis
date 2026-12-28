@@ -31,6 +31,8 @@ window and at the first event that must stop it.
   seed, 399 of 400 match. About one in 200 differs with other seeds, after a
   status read or a video write within a few cycles of a line's start.
   Investigate any more than that.
+- `mise run fuzz:boards` does the same with random programs on every special
+  Genesis cartridge board. All of them match.
 
 ## Test the export without a ROM
 

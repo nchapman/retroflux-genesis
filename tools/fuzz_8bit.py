@@ -232,8 +232,8 @@ def local_cores():
     return {side: ROOT / paths[side] for side in ("reference", "candidate")}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def main(program=Program, about=__doc__):
+    parser = argparse.ArgumentParser(description=about.splitlines()[0])
     parser.add_argument("--count", type=int, default=400)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
@@ -248,12 +248,16 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         folder = args.keep or pathlib.Path(scratch)
         folder.mkdir(parents=True, exist_ok=True)
-        programs = [Program(args.seed, n) for n in range(args.count)]
+
+        def run(number):
+            made = program(args.seed, number)
+            return made.name, compare(made, folder, cores)
+
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-            results = pool.map(lambda p: compare(p, folder, cores), programs)
-            differing = [(p, r) for p, r in zip(programs, results) if r is not None]
-    for program, result in differing:
-        print(f"{program.name}: {result}")
+            results = pool.map(run, range(args.count))
+            differing = [(name, result) for name, result in results if result is not None]
+    for name, result in differing:
+        print(f"{name}: {result}")
     print(f"{args.count - len(differing)} of {args.count} programs match")
     return 1 if differing else 0
 

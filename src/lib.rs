@@ -49,6 +49,7 @@ mod gun;
 mod i2c;
 mod m68k;
 mod machine;
+mod mapper;
 mod mcd;
 mod media;
 mod microwire;
@@ -272,6 +273,10 @@ impl Hardware {
             Self::Eight(m) if m.bus.video.model().is_gear() => 2,
             Self::Eight(_) => 1,
             Self::Sixteen(m) if m.bus.pico.is_some() => 22,
+            Self::Sixteen(m) if m.bus.board.mapper.is_some() => {
+                let [first, second] = m.pad_types().map(u8::from);
+                28 + first + 2 * second
+            }
             // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
             Self::Sixteen(m) => {
                 if m.bus.mcd.is_some() {
@@ -683,6 +688,7 @@ impl Emulator for Core {
     fn init_save_ram(&self, bytes: &mut [u8]) {
         match &self.hardware {
             Hardware::Sixteen(m) if m.bus.mcd.is_some() => mcd::format_save(bytes),
+            Hardware::Sixteen(m) => bytes.fill(m.bus.board.erased),
             _ => bytes.fill(0xff),
         }
     }
