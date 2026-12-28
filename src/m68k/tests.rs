@@ -14,7 +14,7 @@ struct Ram {
     bytes: Vec<u8>,
     level: u8,
     irq_on_write: Option<(u32, u8)>,
-    unmasked: bool,
+    unmasked: u8,
     events: Vec<(u64, Access)>,
 }
 
@@ -55,8 +55,7 @@ impl Bus for Ram {
         if let Some((addr, level)) = self.irq_on_write
             && a == addr
         {
-            self.level = level;
-            self.unmasked = true;
+            self.unmasked = level;
         }
         self.events.push((at, Write16(a, v)));
         self.words(a as usize & 0xfff, &[v]);
@@ -66,8 +65,20 @@ impl Bus for Ram {
         self.level
     }
 
-    fn unmasked_irq(&self) -> bool {
+    fn instruction(&mut self, _at: u64, _duration: u64) {
+        self.unmasked = 0;
+    }
+
+    fn unmasked_irq(&self) -> u8 {
         self.unmasked
+    }
+
+    fn request(&mut self, level: u8) {
+        self.level = level;
+    }
+
+    fn slice_end(&self) -> u64 {
+        u64::MAX
     }
 
     fn acknowledge(&mut self, level: u8) {
@@ -246,7 +257,7 @@ fn interrupt_uses_frame_local_e_clock_phase() {
     cpu.ticks = 3420 * 262 + 40 * CLOCK;
     bus.level = 6;
     bus.words(30 * 4, &[0, 0x300]);
-    cpu.step(&mut bus);
+    cpu.poll(&mut bus);
     assert_eq!(cpu.ticks, 3420 * 262 + 90 * CLOCK);
 }
 
@@ -281,7 +292,7 @@ fn stopped_user_waits_for_unmasked_irq_then_returns_on_the_user_stack() {
     assert!(bus.events.is_empty());
     assert_eq!((cpu.ticks, bus.level), (48 * CLOCK, 4));
     bus.level = 6;
-    cpu.step(&mut bus);
+    cpu.poll(&mut bus);
     assert!(!cpu.stopped);
     assert_eq!((cpu.pc, cpu.sr, cpu.ticks), (0x300, 0x2610, 100 * CLOCK));
     let at = 48 * CLOCK;

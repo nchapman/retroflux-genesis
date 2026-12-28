@@ -66,6 +66,64 @@ fn hint_masked_after_sampling_is_still_acknowledged() {
 }
 
 #[test]
+fn a_fill_waiting_for_data_is_busy_only_until_the_next_frame() {
+    let mut v = setup();
+    v.write_control(0x8114);
+    for command in [0x9302, 0x9400, 0x9780] {
+        v.write_control(command);
+    }
+    v.advance(FRAME - LINE);
+    command(&mut v, 0x21, 0);
+    assert_eq!(v.read_status() & 2, 2);
+    v.advance(FRAME);
+    assert_eq!(v.read_status() & 2, 0);
+    v.write_data(0x1234);
+    assert_eq!(v.read_status() & 2, 2);
+}
+
+#[test]
+fn a_width_change_on_the_vblank_line_does_not_move_that_frames_interrupt() {
+    for (mode, at, vint) in [(0x81, 779, 788), (0, 760, 770)] {
+        let mut v = setup();
+        v.write_control(0x8c00 | mode);
+        v.write_control(0x8134);
+        v.advance(FRAME + at);
+        v.write_control(0x8c00 | (mode ^ 0x81));
+        v.advance(FRAME + vint - 1);
+        assert_eq!(v.irq(), 0);
+        v.advance(FRAME + vint);
+        assert_eq!(v.irq(), 6);
+        v.acknowledge();
+        // The next frame uses the new width.
+        v.advance(2 * FRAME + 1558 - vint - 1);
+        assert_eq!(v.irq(), 0);
+        v.advance(2 * FRAME + 1558 - vint);
+        assert_eq!(v.irq(), 6);
+    }
+}
+
+#[test]
+fn a_gun_hit_freezes_the_counter_for_one_line_and_interrupts() {
+    let mut v = setup();
+    v.write_control(0x8b08); // external interrupt enabled
+    v.advance(FRAME + 48 * LINE);
+    let running = v.hv(v.time());
+    v.track_gun(Some((11, 0)), true); // another line
+    v.track_gun(Some((10, 0)), false); // HL input disabled
+    assert_eq!((v.irq(), v.hv(v.time())), (0, running));
+    v.track_gun(Some((10, 0x94)), true);
+    assert_eq!((v.irq(), v.hv(v.time())), (2, 0x0ae9));
+    assert!(checkpoint(&v).valid());
+    v.advance(FRAME + 49 * LINE);
+    let hit = v.hv(v.time());
+    v.track_gun(None, true);
+    assert_eq!(hit, 0x0ae9);
+    assert_ne!(v.hv(v.time()), hit);
+    v.acknowledge();
+    assert_eq!(v.irq(), 0);
+}
+
+#[test]
 fn h40_counter_sync_latch_and_vint_edge() {
     let mut v = setup();
     v.write_control(0x8c81);
@@ -194,6 +252,27 @@ fn planes_window_and_sprite_priority_remap_to_rgb565() {
     assert_eq!(&row[4..12], &[29; 8]);
     assert_eq!(&row[16..24], &[0x760; 8]);
     assert_eq!(&row[24..], &[0xe800; 8]);
+}
+
+#[test]
+fn narrowing_mid_frame_confines_plane_a_but_not_plane_b_to_the_new_width() {
+    let mut v = setup();
+    for command in [0x8230, 0x8407, 0x8578, 0x8c81, 0x8d3f, 0x8154] {
+        v.write_control(command);
+    }
+    put(&mut v, 3, 0, &[0, 14, 224]);
+    put(&mut v, 1, 0, &[0x1111; 16]); // plane A's tile
+    put(&mut v, 1, 32, &[0x2222; 16]); // plane B's
+    put(&mut v, 1, 0xe000, &[1; 128]);
+    put(&mut v, 1, 0xfc00, &[3]); // plane A scrolls three pixels right
+    v.advance(FRAME + 43 * LINE + 1000);
+    v.write_control(0x8c00);
+    v.advance(2 * FRAME);
+    let row = |y: usize| &v.pixels()[y * 320..][..320];
+    let (a, b) = (row(0)[0], 0x760);
+    assert_eq!(row(0), [a; 320]);
+    assert_eq!(row(10)[..259], [a; 259]);
+    assert_eq!(row(10)[259..], [b; 61]);
 }
 
 #[test]

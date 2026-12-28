@@ -13,7 +13,10 @@ impl Vdp {
         self.consumed = 0;
         self.fill_pending = self.dma_bank >> 6 == 2;
         self.dma_left = if self.fill_pending { 0 } else { self.length() };
-        if self.dma_bank >> 6 == 3 {
+        if self.fill_pending {
+            // Busy while waiting for data, but GX forgets it at the next frame.
+            self.dma_end = self.now + FRAME;
+        } else if self.dma_bank >> 6 == 3 {
             self.dma_batch(0);
         }
     }
@@ -131,7 +134,10 @@ impl Vdp {
             self.consumed = 0;
             self.supplied = 0;
             if std::mem::take(&mut self.held) {
-                self.write_control(self.held_control);
+                let level = self.write_control(self.held_control);
+                if level != 0 {
+                    self.request(level);
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ use crate::diagnostics::{
 use crate::{
     FRAME, POWER_ON,
     cartridge::Linear,
+    gun::{Aim, Gun},
     m68k::{self, M68k},
     mode5::{LINE, Vdp},
     pad::Pad,
@@ -45,16 +46,22 @@ pub(crate) struct Bus {
     zphase: u64,
     // Stable for the duration of each Z80 slice; used by banked open-bus reads.
     main_pc: u32,
-    unmasked: bool,
+    unmasked: u8,
+    // End of the 68000's current timeslice.
+    slice_end: u64,
     wait: u64,
     dispatch: u64,
     duration: u64,
     sound: Sound,
     fm: Ym2612,
     io: [u8; 16],
-    pads: [Pad; 2],
-    input: [u16; 2],
-    six: [bool; 2],
+    // The console's two ports, then the two on a J-Cart.
+    pads: [Pad; 4],
+    input: [u16; 4],
+    six: [bool; 4],
+    gun: Option<Gun>,
+    // Set from the host before every frame, like `input`.
+    aims: [Aim; 2],
 }
 
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
@@ -76,16 +83,19 @@ impl Genesis {
             zhold: false,
             zphase: 0,
             main_pc: 0,
-            unmasked: false,
+            unmasked: 0,
+            slice_end: 0,
             wait: 0,
             dispatch: 0,
             duration: 0,
             sound: Sound::genesis(),
             fm: Ym2612::default(),
             io: IO,
-            pads: [Pad::default(); 2],
-            input: [0; 2],
-            six: [six; 2],
+            pads: [Pad::default(); 4],
+            input: [0; 4],
+            six: [six; 4],
+            gun: Gun::installed(rom),
+            aims: [Aim::default(); 2],
         };
         let mut main = M68k::default();
         main.ticks = POWER_ON;
@@ -106,7 +116,11 @@ impl Genesis {
     }
 
     pub fn pad_types(&self) -> [bool; 2] {
-        self.bus.six
+        [self.bus.six[0], self.bus.six[1]]
+    }
+
+    pub fn aim(&mut self, aims: [Aim; 2]) {
+        self.bus.aims = aims;
     }
 
     pub fn select_pad(&mut self, port: usize, six: Option<bool>) {
@@ -114,16 +128,27 @@ impl Genesis {
             return;
         };
         let next = six.unwrap_or(self.default_six);
-        if *current != next {
-            *current = next;
+        let changed = *current != next;
+        *current = next;
+        let mut unplugged = false;
+        if port == 1
+            && let Some(gun) = &mut self.bus.gun
+        {
+            // The game's gun is the default; asking for a pad replaces it.
+            unplugged = gun.attached && six.is_some();
+            gun.attached = six.is_none();
+        }
+        if changed || unplugged {
             // A replacement pad starts a new handshake on the existing TH line.
             let mut pad = Pad::default();
-            pad.drive(
-                self.deadline,
-                self.bus.io[port + 1],
-                self.bus.io[port + 4],
-                next,
-            );
+            if port < 2 {
+                pad.drive(
+                    self.deadline,
+                    self.bus.io[port + 1],
+                    self.bus.io[port + 4],
+                    next,
+                );
+            }
             self.bus.pads[port] = pad;
         }
     }
@@ -136,6 +161,7 @@ impl Genesis {
         self.sub.reset();
         b.request = false;
         b.released = false;
+        b.video.request(0);
         b.fm.reset(self.deadline);
         b.bank = 0;
         if let Some(banks) = &mut b.board.banks {
@@ -144,7 +170,7 @@ impl Genesis {
         self.main.reset(b);
     }
 
-    pub fn frame(&mut self, input: [u16; 2], audio: &mut Vec<[i16; 2]>) {
+    pub fn frame(&mut self, input: [u16; 4], audio: &mut Vec<[i16; 2]>) {
         #[cfg(feature = "profile")]
         crate::profile::select(crate::profile::Family::Genesis);
         self.deadline += FRAME;
@@ -168,6 +194,7 @@ impl Genesis {
                 .probe
                 .irq(start + line * LINE, Owner::Z80, self.bus.zirq.into(), 0);
             self.bus.zirq = false;
+            self.bus.track_gun();
         }
         let b = &mut self.bus;
         for (at, sample) in b.fm.finish_frame(self.deadline) {
@@ -180,9 +207,17 @@ impl Genesis {
     }
 
     fn run_until(&mut self, end: u64) {
-        while self.main.ticks < end {
+        self.bus.slice_end = end;
+        if self.main.ticks < end {
+            self.main.poll(&mut self.bus);
+        }
+        // An interrupt latency slot belongs to the instruction before it:
+        // GX runs it before returning to the raster, even past the end.
+        while self.main.ticks < end || self.main.in_latency_slot() {
             let b = &mut self.bus;
-            b.advance(self.main.ticks);
+            if !self.main.in_latency_slot() {
+                b.advance(self.main.ticks);
+            }
             let was_running = b.running();
             self.main.step(b);
             let done = self.main.ticks + std::mem::take(&mut b.wait);
@@ -256,6 +291,9 @@ impl Genesis {
                 .as_ref()
                 .map_or(0, crate::i2c::Port::state_bytes)
             + self.bus.board.banks.map_or(0, |_| <[u8; 7]>::SIZE)
+            + self.bus.board.bank.len()
+            + usize::from(self.bus.board.j_cart) * (2 * bool::SIZE + 2 * Pad::SIZE)
+            + self.bus.gun.map_or(0, |_| bool::SIZE + u8::SIZE)
     }
 
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
@@ -278,8 +316,20 @@ impl Genesis {
         if let Some(port) = &b.board.serial {
             port.encode(w)?;
         }
+        w.bytes(&b.board.bank)?;
+        if b.board.j_cart {
+            for port in 2..4 {
+                w.write(&b.six[port])?;
+                w.write(&b.pads[port])?;
+            }
+        }
+        if let Some(gun) = &b.gun {
+            w.write(&gun.attached)?;
+            w.write(&gun.lines)?;
+        }
         w.bytes(&b.io)?;
-        w.write(&b.pads)?;
+        w.write(&b.pads[0])?;
+        w.write(&b.pads[1])?;
         w.write(&self.reset_clock)?;
         if let Some(history) = &self.low_pass {
             w.write(history)?;
@@ -314,8 +364,27 @@ impl Genesis {
             .serial
             .map(|port| port.decode(&mut r))
             .transpose()?;
+        let cells = r.bytes(self.bus.board.bank.len())?;
+        let mut pads = self.bus.pads;
+        if self.bus.board.j_cart {
+            for (port, pad) in pads.iter_mut().enumerate().skip(2) {
+                if r.read::<bool>()? != self.bus.six[port] {
+                    return Err("different J-Cart pads".into());
+                }
+                *pad = r.read()?;
+            }
+        }
+        let mut gun = self.bus.gun;
+        if let Some(gun) = &mut gun {
+            if r.read::<bool>()? != gun.attached {
+                return Err("different device on port 2".into());
+            }
+            gun.lines = r.read()?;
+        }
         let io = r.read()?;
-        let pads = r.read()?;
+        for pad in &mut pads[..2] {
+            *pad = r.read()?;
+        }
         let reset_clock = r.read()?;
         let low_pass = self.low_pass.map(|_| r.read()).transpose()?;
         if !deadline.is_multiple_of(FRAME)
@@ -351,6 +420,8 @@ impl Genesis {
         b.board.control = control;
         b.board.banks = banks;
         b.board.serial = serial;
+        b.board.bank.copy_from_slice(cells);
+        b.gun = gun;
         b.io = io;
         b.pads = pads;
         Ok(())
@@ -389,10 +460,10 @@ impl Bus {
             return self.io[i];
         }
         let mask = self.io[i + 3] | 128;
-        let lines = if i == 3 {
-            0x7f
-        } else {
-            self.pads[i - 1].read(at, self.input[i - 1])
+        let lines = match (i, &self.gun) {
+            (3, _) => 0x7f,
+            (2, Some(gun)) if gun.attached => gun.read(&self.aims),
+            _ => self.pads[i - 1].read(at, self.input[i - 1]),
         };
         (self.io[i] & mask) | (lines & !mask)
     }
@@ -405,6 +476,42 @@ impl Bus {
         if matches!(i, 1 | 2 | 4 | 5) {
             let p = (i - 1) % 3;
             self.pads[p].drive(at, self.io[p + 1], self.io[p + 4], self.six[p]);
+            if p == 1
+                && let Some(gun) = &mut self.gun
+            {
+                gun.drive(self.io[2], self.io[5]);
+            }
+        }
+    }
+    fn track_gun(&mut self) {
+        if let Some(gun) = self.gun.filter(|gun| gun.attached) {
+            let (width, height) = self.video.picture();
+            let target = gun.target(&self.aims, width, height);
+            self.video.track_gun(target, self.io[5] & 0x80 != 0);
+        }
+    }
+    // GX gamepad.c jcart_read: the serial data line replaces D7, D6 returns
+    // TH and D14 is fixed low.
+    fn j_cart_read(&self, at: u64) -> u16 {
+        let [low, high] = [2, 3].map(|i| self.pads[i].read(at, self.input[i]));
+        let data = match &self.board.serial {
+            Some(port) => port.read(0x380001, &self.board.save),
+            None => 0x80, // no chip pulls the line down
+        };
+        u16::from_be_bytes([high & 0x3f, (low & 0x7f) | data])
+    }
+    fn j_cart_write(&mut self, at: u64, value: u8) {
+        for i in 2..4 {
+            self.pads[i].drive(at, (value & 1) << 6, 0x40, self.six[i]);
+        }
+    }
+    /// GX m68k_read_bus: nothing drives the data lines, so the 68000 reads
+    /// back its prefetched word. The Z80's bank window floats high.
+    fn undriven(&self, pc: u32) -> u16 {
+        if self.duration == 0 {
+            0xffff
+        } else {
+            self.data_word(pc & 0xff_fffe)
         }
     }
     fn physical(&self, a: u32) -> u8 {
@@ -431,25 +538,27 @@ impl Bus {
             }
             4 => self.video.read_status() | 0xfc00,
             8 | 12 => self.video.hv(at),
-            _ => 0xffff,
+            _ => self.undriven(pc),
         }
     }
     fn vdp_write(&mut self, at: u64, a: u32, value: u16) {
         // FIFO, DMA and display changes see the post-refresh bus time.
         // GX leaves scanline transitions to the outer scheduler.
-        let vint = self.video.vint_pending();
         if at / 3420 == self.video.time() / 3420 {
-            self.advance(at);
+            self.video.advance_access(at);
         }
         match a & 0x1c {
             0 => self.video.write_data(value),
             4 => {
+                #[cfg(feature = "diagnostics")]
                 let irq = self.video.irq();
-                self.video.write_control(value);
-                // GX raises a VINT that refresh pushed this write onto only
-                // after the instruction, so the write cannot unmask it.
-                let level = self.video.irq();
-                self.unmasked = level > irq && (vint || level != 6);
+                let level = self.video.write_control(value);
+                // The Z80 has no latency slot to delay a request by.
+                if level != 0 && self.duration == 0 {
+                    self.video.request(level);
+                } else if level != 0 {
+                    self.unmasked = level;
+                }
                 #[cfg(feature = "diagnostics")]
                 self.probe.irq(at, Owner::M68k, irq, self.video.irq());
                 while let Some(addr) = self.video.dma_address() {
@@ -579,6 +688,12 @@ impl Bus {
             0xc00000..=0xdfffff if a & 0xe0 == 0 => {
                 self.vdp_read(at, a, pc).to_be_bytes()[a as usize & 1]
             }
+            0x380000..=0x3fffff if self.board.j_cart => {
+                self.j_cart_read(at).to_be_bytes()[a as usize & 1]
+            }
+            0x400000..=0xdfffff if !self.board.drives(a) => {
+                self.undriven(pc).to_be_bytes()[a as usize & 1]
+            }
             _ => self.physical(a),
         }
     }
@@ -594,6 +709,7 @@ impl Bus {
     fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
         match a {
+            0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v),
             0..=0x7fffff => {
                 let change = self.board.write(a, v);
                 self.trace_save(at, a, change);
@@ -643,10 +759,16 @@ impl m68k::Bus for Bus {
     fn instruction(&mut self, at: u64, duration: u64) {
         self.dispatch = at;
         self.duration = duration;
-        self.unmasked = false;
+        self.unmasked = 0;
     }
-    fn unmasked_irq(&self) -> bool {
+    fn unmasked_irq(&self) -> u8 {
         self.unmasked
+    }
+    fn request(&mut self, level: u8) {
+        self.video.request(level);
+    }
+    fn slice_end(&self) -> u64 {
+        self.slice_end
     }
     fn irq(&self) -> u8 {
         self.video.irq()
@@ -663,7 +785,7 @@ impl m68k::Bus for Bus {
         count!(short_read);
         // GX mem68k.c m68k_read_bus_8: only a byte access on the undriven
         // upper lane sees the instruction stream. Word reads return D0 alone.
-        let v = if addr & 1 == 0 && self.board.serial_reads(addr & 0xffffff) {
+        let v = if addr & 1 == 0 && !self.board.j_cart && self.board.serial_reads(addr & 0xffffff) {
             self.physical(pc & 0xffffff)
         } else {
             self.read_byte(at, addr, pc)
@@ -676,9 +798,12 @@ impl m68k::Bus for Bus {
         count!(long_read);
         let a = addr & 0xffffff;
         let value = match a {
+            0xa00000..=0xa0ffff if !self.granted() => self.undriven(pc),
             0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
             0xa11100..=0xa111ff => self.bus_ack(pc),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a, pc),
+            0x380000..=0x3fffff if self.board.j_cart => self.j_cart_read(at),
+            0x400000..=0xdfffff if !self.board.drives(a) => self.undriven(pc),
             _ => self.data_word(a),
         };
         #[cfg(feature = "diagnostics")]
@@ -703,6 +828,7 @@ impl m68k::Bus for Bus {
         match a {
             0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
+            0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v as u8),
             // Serial boards can distinguish a word from two byte strobes.
             0..=0x7fffff if self.board.serial.is_some() => {
                 let change = self.board.write_serial_word(a, v);
@@ -768,6 +894,12 @@ impl z80::Bus for Bus {
             self.probe.banked = Some(a);
         }
         let addr = self.main_address(a);
+        if addr >= 0xe00000 {
+            // GX: the Z80 can write work RAM but not read it.
+            #[cfg(feature = "diagnostics")]
+            self.trace_read(at, addr, Byte(0xff));
+            return 0xff;
+        }
         m68k::Bus::read8(self, at, addr, self.main_pc)
     }
     fn write(&mut self, at: u64, a: u16, v: u8) {
@@ -802,17 +934,18 @@ mod tests {
 
     #[test]
     fn cartridge_words_follow_both_lanes_across_an_sram_overlay() {
-        let mut rom = vec![0; 1024];
-        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\0\x02\x01\0\0\x02\x07");
-        rom[0x1fe..0x202].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        let mut rom = vec![0; 0x200400];
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");
+        rom[0x1ffffe..0x200002].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
         let mut md = Genesis::new(&rom, false);
-        assert_eq!(md.bus.read16(0, 0x200, 0), 0x5678);
+        assert_eq!(md.bus.read16(0, 0x200000, 0), 0x5678);
         md.bus.write_byte(0, 0xa130f1, 1);
-        md.bus.write_byte(0, 0x201, 0xab);
-        assert_eq!(md.bus.read16(0, 0x1fe, 0), 0x1234);
-        assert_eq!(md.bus.read16(0, 0x200, 0), 0x56ab);
+        md.bus.write_byte(0, 0x200001, 0xab);
+        assert_eq!(md.bus.read16(0, 0x1ffffe, 0), 0x1234);
+        // RAM backs both lanes of its bank, so the even byte isn't ROM.
+        assert_eq!(md.bus.read16(0, 0x200000, 0), 0xffab);
         md.bus.write_byte(0, 0xa130f1, 0);
-        assert_eq!(md.bus.read16(0, 0x200, 0), 0x5678);
+        assert_eq!(md.bus.read16(0, 0x200000, 0), 0x5678);
     }
 
     #[test]
@@ -841,6 +974,108 @@ mod tests {
     }
 
     #[test]
+    fn latency_slot_status_write_sees_the_interrupt_level_from_before_the_enable() {
+        let mut rom = vec![0; 1024];
+        rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+        rom[28 * 4..28 * 4 + 4].copy_from_slice(&0x300u32.to_be_bytes());
+        rom[30 * 4..30 * 4 + 4].copy_from_slice(&0x380u32.to_be_bytes());
+        rom[0x200..0x20c].copy_from_slice(&[
+            0x33, 0xfc, 0x81, 0x64, 0, 0xc0, 0, 4, // enable VINT
+            0x46, 0xfc, 0x20, 0, // MOVE #$2000,SR
+        ]);
+        let mut md = Genesis::new(&rom, false);
+        for value in [0x8104, 0x8a00, 0x8014] {
+            md.bus.video.write_control(value);
+        }
+        md.bus.video.advance(FRAME + 1000);
+        md.main.ticks = md.bus.video.time();
+        md.main.step(&mut md.bus);
+        md.main.step(&mut md.bus);
+        // The SR write takes HINT, whose acknowledge clears VINT. The level
+        // requested before the slot then arrives and preempts the handler.
+        assert_eq!(md.main.pc(), 0x380);
+        assert_eq!(md.bus.ram[0xffa..0x1000], [0x20, 0, 0, 0, 2, 0x0c]);
+        assert_eq!(md.bus.ram[0xff4..0xffa], [0x24, 0, 0, 0, 3, 0]);
+        assert_eq!(md.bus.video.irq(), 0);
+    }
+
+    /// Enable a pending HINT with VINT due during the next instruction. Each
+    /// handler counts its runs in work RAM.
+    fn hint_enabled_just_before_vint(slot: [u16; 4]) -> Genesis {
+        let mut code = vec![0x46fc, 0x2000, 0x33fc, 0x8014, 0xc0, 4]; // SR; HINT on
+        code.extend(slot);
+        code.push(0x60fe); // BRA.S *
+        let mut rom = vec![0; 1024];
+        rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+        for (level, handler, count) in [(28, 0x300, 0), (30, 0x380, 1)] {
+            rom[level * 4 + 2..level * 4 + 4].copy_from_slice(&(handler as u16).to_be_bytes());
+            let words = [0x5239, 0xff, count, 0x4e73]; // ADDQ.B #1,$ff000n; RTE
+            for (i, word) in words.into_iter().enumerate() {
+                rom[handler + 2 * i..][..2].copy_from_slice(&u16::to_be_bytes(word));
+            }
+        }
+        for (i, word) in code.into_iter().enumerate() {
+            rom[0x200 + 2 * i..][..2].copy_from_slice(&u16::to_be_bytes(word));
+        }
+        let mut md = Genesis::new(&rom, false);
+        for value in [0x8124, 0x8a00] {
+            md.bus.video.write_control(value);
+        }
+        md.bus.video.advance(FRAME);
+        md
+    }
+
+    #[test]
+    fn vint_during_a_hint_latency_slot_is_neither_lost_nor_acknowledged_early() {
+        for slot in [[0x4e71; 4], [0x33fc, 0x8f02, 0xc0, 4]] {
+            for before in (100..500).step_by(20) {
+                let mut md = hint_enabled_just_before_vint(slot);
+                md.main.ticks = FRAME + 770 - before;
+                md.run_until(FRAME + 770);
+                md.run_until(FRAME + LINE);
+                assert_eq!(md.bus.ram[..2], [1, 1], "{slot:x?} {before}");
+            }
+        }
+    }
+
+    #[test]
+    fn stop_in_a_latency_slot_sleeps_to_the_end_of_the_timeslice() {
+        let mut md = hint_enabled_just_before_vint([0x4e72, 0x2000, 0x4e71, 0x4e71]);
+        md.main.ticks = FRAME + 1000;
+        let end = FRAME + LINE;
+        md.bus.video.advance(FRAME + 1000);
+        md.bus.video.acknowledge(); // only HINT is left
+        md.run_until(end);
+        assert_eq!(md.main.pc(), 0x300);
+        // Interrupt entry: 50 cycles and 6 more to the next E-clock edge.
+        assert_eq!(md.main.ticks, end + 56 * 7);
+    }
+
+    #[test]
+    fn soft_reset_drops_the_latched_interrupt_level() {
+        let mut md = Genesis::new(&[0; 512], false);
+        md.bus.video.write_control(0x8124);
+        md.bus.video.advance(FRAME + 1000);
+        assert_eq!(md.bus.video.irq(), 6);
+        md.deadline = FRAME + 1000;
+        md.reset();
+        assert_eq!(md.bus.video.irq(), 0);
+    }
+
+    #[test]
+    fn latency_slot_finishes_before_the_raster_advances() {
+        let mut md = Genesis::new(&[0; 512], false);
+        for value in [0x8104, 0x8a00] {
+            md.bus.video.write_control(value);
+        }
+        let end = FRAME + 100 * LINE;
+        // MOVE.W D0,(A0) ends on the line; the NOP in its slot runs past it.
+        control_write(&mut md, 0x8014, end - 8 * 7, end);
+        assert!(md.main.ticks > end);
+        assert_ne!(md.main.pc(), 0xff000c);
+    }
+
+    #[test]
     fn busack_drives_only_d8_over_the_next_instruction_word() {
         let mut rom = vec![0; 1024];
         rom[4..8].copy_from_slice(&0x200u32.to_be_bytes());
@@ -855,7 +1090,7 @@ mod tests {
             let mut md = Genesis::new(&rom, false);
             md.bus.released = grant;
             md.bus.request = true;
-            md.frame([0; 2], &mut vec![]);
+            md.frame([0; 4], &mut vec![]);
             let busy = u8::from(!grant);
             assert_eq!(&md.bus.ram[..4], &[0xaa | busy, 0xff, 0xcc | busy, 0xc0]);
         }
@@ -872,9 +1107,71 @@ mod tests {
             0x60, 0xfe,
         ]);
         let mut md = Genesis::new(&rom, false);
-        md.frame([0; 2], &mut vec![]);
+        md.frame([0; 4], &mut vec![]);
         assert_eq!(md.bus.ram[4], 0xab); // destination extension word
         assert_eq!(md.bus.read16(0, 0x200000, 0), 1);
+    }
+
+    #[test]
+    fn unmapped_reads_return_the_prefetched_word_and_float_high_for_the_z80() {
+        let mut md = Genesis::new(&[0x11; 512], false);
+        let b = &mut md.bus;
+        b.ram[..2].copy_from_slice(&0xabcd_u16.to_be_bytes());
+        b.instruction(0, 112);
+        for addr in [
+            0x400000, 0x7ffffe, 0x9ffffe, 0xa00000, 0xa10020, 0xa11200, 0xc0001c,
+        ] {
+            assert_eq!(b.read16(0, addr, 0xff0000), 0xabcd, "{addr:#x}");
+            assert_eq!(b.read8(0, addr, 0xff0000), 0xab);
+            assert_eq!(b.read8(0, addr + 1, 0xff0000), 0xcd);
+        }
+        b.duration = 0;
+        // Banks $400000 and $FF0000: the Z80 cannot read work RAM either.
+        for bank in [0x400000, 0xff0000] {
+            b.bank = bank;
+            assert_eq!(z80::Bus::read(b, 0, 0x8000), 0xff);
+        }
+    }
+
+    #[test]
+    fn codemasters_eeprom_is_written_and_read_through_separate_windows() {
+        let cricket: &[u8; 12] = b" T-120106-50";
+        for (product, start, checksum, size) in [
+            (cricket, 0, 0, 1024),
+            (b" T-120146-50", 0, 0, 8192),
+            (b" T-120096-50", 0, 0, 2048),
+            (b" 00000000-00", 0x444e_4c44_u32, 0x168b_u16, 1024),
+            (b" 00000000-00", 0x444e_4c44, 0x165e, 2048),
+        ] {
+            let mut rom = vec![0; 0x100000];
+            rom[..4].copy_from_slice(&start.to_be_bytes());
+            rom[0x182..0x18e].copy_from_slice(product);
+            rom[0x18e..0x190].copy_from_slice(&checksum.to_be_bytes());
+            let mut i2c = Wires {
+                bus: Genesis::new(&rom, false).bus,
+                // Either byte lane reaches the chip.
+                drive: |bus, scl, sda| {
+                    bus.write8(0, 0x300000 + u32::from(sda), (scl << 1) | sda);
+                },
+                sense: |bus| bus.read8(0, 0x380001, 0) >> 7,
+            };
+            assert_eq!(i2c.bus.board.save.len(), size, "{product:?}");
+            let address = |i2c: &mut Wires| {
+                i2c.start();
+                i2c.send(0xa0);
+                if size > 2048 {
+                    i2c.send(0);
+                }
+                i2c.send(0x42);
+            };
+            address(&mut i2c);
+            i2c.send(0x5a);
+            address(&mut i2c);
+            i2c.start();
+            i2c.send(0xa1);
+            assert_eq!(i2c.receive(1), 0x5a);
+            assert_eq!(i2c.bus.board.save[0x42], 0x5a);
+        }
     }
 
     /// Move SCL and SDA through a board's own data lines.
@@ -1094,7 +1391,7 @@ mod tests {
         };
         let mut batched = Genesis::new(&rom, false);
         let mut split = Genesis::new(&rom, false);
-        batched.frame([0; 2], &mut Vec::new());
+        batched.frame([0; 4], &mut Vec::new());
         let checkpoint = snapshot(&batched);
         let mut previous = None;
         for pad in [0, 1, 8] {
@@ -1102,8 +1399,8 @@ mod tests {
                 machine.restore(Reader::new(&checkpoint)).unwrap();
             }
             let mut expected = Vec::new();
-            batched.frame([pad, 0], &mut expected);
-            split.bus.input = [pad, 0];
+            batched.frame([pad, 0, 0, 0], &mut expected);
+            split.bus.input = [pad, 0, 0, 0];
             split.deadline += FRAME;
             for line in 0..FRAME / LINE {
                 let start = FRAME + line * LINE;
@@ -1125,6 +1422,42 @@ mod tests {
             assert!(previous.as_ref() != Some(&state), "guest ignored pad input");
             previous = Some(state);
         }
+    }
+
+    #[test]
+    fn snapshots_keep_bank_ram_j_cart_pads_and_the_guns_port() {
+        let mut rom = vec![0; 0x200000];
+        rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\x3f\xff");
+        rom[0x150..0x160].copy_from_slice(b"LETHAL ENFORCERS");
+        rom[0x182..0x18e].copy_from_slice(b" T-120066-50");
+        let mut md = Genesis::new(&rom, false);
+        md.bus.write8(0, 0x204000, 0x5a);
+        md.bus.write8(0, 0x380001, 1);
+        md.bus.gun.as_mut().unwrap().lines = 0x20;
+        let snapshot = |md: &Genesis| {
+            let mut bytes = vec![0; md.state_bytes()];
+            let mut writer = Writer::new(&mut bytes);
+            md.encode(&mut writer).unwrap();
+            writer.finish().unwrap();
+            bytes
+        };
+        let state = snapshot(&md);
+
+        let mut other = Genesis::new(&rom, false);
+        assert!(snapshot(&other) != state);
+        other.restore(Reader::new(&state)).unwrap();
+        assert!(snapshot(&other) == state);
+        assert_eq!(other.bus.read8(0, 0x204000, 0), 0x5a);
+        assert_eq!(other.bus.read8(0, 0x380001, 0), 0xff);
+
+        // A different device on either kind of port is another machine.
+        other.select_pad(1, Some(false));
+        assert!(other.restore(Reader::new(&state)).is_err());
+        other.select_pad(1, None);
+        other.select_pad(3, Some(true));
+        assert!(other.restore(Reader::new(&state)).is_err());
+        other.select_pad(3, None);
+        other.restore(Reader::new(&state)).unwrap();
     }
 
     #[test]
@@ -1183,7 +1516,7 @@ mod tests {
         let mut md = dma_machine(0); // zero encodes 65536 words
         md.bus.released = true;
         md.bus.zram[..3].copy_from_slice(&[0x3a, 0, 0x80]);
-        md.frame([0; 2], &mut Vec::new());
+        md.frame([0; 4], &mut Vec::new());
         assert!(md.main.ticks > 2 * FRAME);
         assert_eq!(md.sub.ticks, md.main.ticks);
         let mut state = vec![0; Genesis::SIZE];
@@ -1206,7 +1539,7 @@ mod tests {
     #[test]
     fn restore_rejects_a_dma_that_would_hang_the_68000() {
         let mut md = Genesis::new(&[0; 512], false);
-        md.frame([0; 2], &mut Vec::new());
+        md.frame([0; 4], &mut Vec::new());
         let mut state = vec![0; Genesis::SIZE];
         // Bypass the bus, which would supply the word at once.
         for value in [0x8004, 0x8114, 0x9301, 0x4000, 0x0080] {
@@ -1451,7 +1784,7 @@ mod tests {
         md.bus.zram[16] = 1;
         md.main.ticks += 128 * 7;
         md.sub.ticks = md.main.ticks + 3;
-        md.frame([0; 2], &mut Vec::new());
+        md.frame([0; 4], &mut Vec::new());
         assert!(md.bus.granted());
         assert_eq!(md.bus.zram[16], 0);
     }

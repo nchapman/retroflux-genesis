@@ -15,6 +15,7 @@ mod cartridge;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod genesis;
+mod gun;
 mod i2c;
 mod m68k;
 mod machine;
@@ -34,6 +35,7 @@ mod z80;
 
 use cartridge::System;
 use genesis::Genesis;
+use gun::Aim;
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
     AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator,
@@ -94,6 +96,40 @@ const BUTTONS: [(Button, &str); 12] = {
         (Select, "Mode"),
     ]
 };
+
+// libretro light gun controls: aux A, trigger, aux B and Start in the order
+// `Aim::buttons` packs them, then the axes and the off-screen flag.
+const GUN_BUTTONS: [(u32, &str); 4] = [
+    (3, "Gun B"),
+    (2, "Gun trigger"),
+    (4, "Gun C"),
+    (6, "Gun start"),
+];
+const GUN_X: u32 = 13;
+const GUN_Y: u32 = 14;
+const GUN_OFF_SCREEN: u32 = 15;
+const PORTS: usize = 4;
+
+const fn gun(id: u32) -> Control {
+    Control {
+        device: Device::LightGun,
+        index: 0,
+        id,
+    }
+}
+
+fn aim(frame: &FrameContext<'_>, port: u32) -> Aim {
+    let read = |id| frame.input(port, gun(id));
+    Aim {
+        at: (read(GUN_OFF_SCREEN) == 0).then(|| [read(GUN_X), read(GUN_Y)]),
+        buttons: GUN_BUTTONS
+            .into_iter()
+            .enumerate()
+            .fold(0, |bits, (i, (id, _))| {
+                bits | (u8::from(read(id) != 0) << i)
+            }),
+    }
+}
 
 fn buttons(pad: Joypad) -> u16 {
     BUTTONS
@@ -181,13 +217,34 @@ impl Emulator for Core {
         supports_no_content: true,
     };
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &{
+        const AIM: [(u32, &str); 3] = [
+            (GUN_X, "Gun X"),
+            (GUN_Y, "Gun Y"),
+            (GUN_OFF_SCREEN, "Gun off screen"),
+        ];
+        const GUN: usize = GUN_BUTTONS.len() + AIM.len();
         let mut labels = [InputDescriptor {
             port: 0,
             control: REVERSE,
             description: "",
-        }; 2 * BUTTONS.len()];
+        }; PORTS * BUTTONS.len() + 2 * GUN];
         let mut i = 0;
-        while i < labels.len() {
+        while i < 2 * GUN {
+            let n = i % GUN;
+            let (id, description) = if n < AIM.len() {
+                AIM[n]
+            } else {
+                GUN_BUTTONS[n - AIM.len()]
+            };
+            labels[PORTS * BUTTONS.len() + i] = InputDescriptor {
+                port: (1 + i / GUN) as u32,
+                control: gun(id),
+                description,
+            };
+            i += 1;
+        }
+        i = 0;
+        while i < PORTS * BUTTONS.len() {
             let (button, description) = BUTTONS[i % BUTTONS.len()];
             labels[i] = InputDescriptor {
                 port: (i / BUTTONS.len()) as u32,
@@ -381,14 +438,15 @@ impl Emulator for Core {
             frame.write_audio(&samples)?;
             return Ok(Step::Continue);
         }
-        let pads = [0, 1].map(|port| buttons(frame.joypad(port)));
+        let pads = [0, 1, 2, 3].map(|port| buttons(frame.joypad(port)));
         match &mut self.hardware {
             Hardware::Eight(m) => {
                 frame.copy_save_ram_into(&mut m.bus.board.save)?;
-                m.frame(pads, &mut self.audio);
+                m.frame([pads[0], pads[1]], &mut self.audio);
                 frame.copy_save_ram_from(&m.bus.board.save)?;
             }
             Hardware::Sixteen(m) => {
+                m.aim([1, 2].map(|port| aim(frame, port)));
                 frame.copy_save_ram_into(&mut m.bus.board.save)?;
                 m.frame(pads, &mut self.audio);
                 frame.copy_save_ram_from(&m.bus.board.save)?;

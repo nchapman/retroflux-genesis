@@ -1,6 +1,6 @@
 //! Synthetic guests report port reads and interrupt delivery through work RAM.
 use native_retroflux_genesis::Core;
-use retroflux_sdk::{Button, Content};
+use retroflux_sdk::{Button, Content, Control, Device};
 use retroflux_test_host::TestHost;
 
 fn frame<'a>(host: &'a mut TestHost<Core>, held: &[Button]) -> &'a [u8] {
@@ -163,7 +163,7 @@ fn only_loaded_genesis_offers_extra_pad_types() {
         host.session().joypad_subclasses(),
         ["MD Joypad 3 Button", "MD Joypad 6 Button"]
     );
-    assert!(host.session().set_joypad_subclass(2, Some(0)).is_err());
+    assert!(host.session().set_joypad_subclass(4, Some(0)).is_err());
     assert!(host.session().set_joypad_subclass(0, Some(2)).is_err());
 }
 
@@ -185,4 +185,90 @@ fn returning_to_retropad_uses_the_loaded_default() {
             );
         }
     }
+}
+
+/// Boot `code` as a Genesis cartridge with one header field filled in.
+fn genesis_guest(field: usize, value: &[u8], code: &[u16]) -> TestHost<Core> {
+    let mut rom = vec![0; 0x200];
+    rom[..4].copy_from_slice(&0x00ff_ff00_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    rom[field..field + value.len()].copy_from_slice(value);
+    rom.extend(code.iter().flat_map(|word| word.to_be_bytes()));
+    TestHost::load(Content::Bytes(&rom)).unwrap()
+}
+
+#[test]
+fn j_cart_reads_players_three_and_four() {
+    let mut host = genesis_guest(
+        0x180,
+        b"GM T-120066-50",
+        &[
+            0x13fc, 1, 0x38, 0, // MOVE.B #1,$380000 (TH high)
+            0x33f9, 0x38, 0, 0xff, 0, // MOVE.W $380000,$ff0000
+            0x13fc, 0, 0x38, 0, // TH low
+            0x33f9, 0x38, 0, 0xff, 2,      // MOVE.W $380000,$ff0002
+            0x60da, // BRA.S to the start
+        ],
+    );
+    let mut held = |held: &[(u32, Button)]| {
+        host.input.push(
+            held.iter()
+                .map(|(port, b)| ((*port, b.control()), 1))
+                .collect(),
+        );
+        host.run_frames(1).unwrap();
+        host.session().system_ram()[..4].to_vec()
+    };
+    // Player 4 is the high byte, without TH; D7 idles high without an EEPROM.
+    assert_eq!(held(&[]), [0x3f, 0xff, 0x33, 0xb3]);
+    assert_eq!(
+        held(&[(2, Button::B), (3, Button::Up), (0, Button::Down)]),
+        [0x3e, 0xef, 0x32, 0xb3]
+    );
+}
+
+#[test]
+fn light_gun_reports_its_buttons_and_latches_the_beam_position() {
+    let mut host = genesis_guest(
+        0x150,
+        b"LETHAL  ENFORCERS",
+        &[
+            0x13fc, 0, 0xa1, 5, // MOVE.B #0,$a10005
+            0x13fc, 0xe0, 0xa1, 0xb, // TH and TR driven low, HL latch enabled
+            0x33fc, 0x8144, 0xc0, 4, // display on, mode 5
+            0x33fc, 0x8006, 0xc0, 4, // HV latch enabled
+            0x13f9, 0xa1, 5, 0xff, 0, // MOVE.B $a10005,$ff0000
+            0x33f9, 0xc0, 8, 0xff, 2,      // MOVE.W $c00008,$ff0002
+            0x60ea, // BRA.S to the reads
+        ],
+    );
+    let gun = |id| Control {
+        device: Device::LightGun,
+        index: 0,
+        id,
+    };
+    let (x, y, off_screen, trigger, start) = (13, 14, 15, 2, 6);
+    let mut aim = |input: &[(u32, i16)]| {
+        for _ in 0..2 {
+            host.input
+                .push(input.iter().map(|&(id, v)| ((1, gun(id)), v)).collect());
+        }
+        host.run_frames(2).unwrap();
+        host.session().system_ram()[..4].to_vec()
+    };
+    assert_eq!(aim(&[]), [0x13, 0, 112, 64]); // centre of 256x224
+    assert_eq!(aim(&[(trigger, 1), (y, -0x7fff)]), [0x12, 0, 0, 64]);
+    assert_eq!(aim(&[(start, 1), (x, -0x7fff)]), [0x11, 0, 112, 0]);
+    // Off screen, the counter keeps the last position.
+    assert_eq!(aim(&[(off_screen, 1), (y, 0x4000)]), [0x13, 0, 112, 0]);
+
+    // A pad on the port unplugs the gun until the default device returns.
+    let session = host.session();
+    session.set_joypad_subclass(1, Some(0)).unwrap();
+    host.run_frames(2).unwrap();
+    assert_eq!(host.session().system_ram()[2..4], [112, 0]);
+    host.session().set_joypad_subclass(1, None).unwrap();
+    host.run_frames(2).unwrap();
+    assert_eq!(host.session().system_ram()[2..4], [112, 64]);
 }

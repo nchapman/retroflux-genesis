@@ -54,6 +54,7 @@ impl Model {
     pub const X24C02: Self = Self::new(Addressing::Block, 256, 4);
     pub const C24C02: Self = Self::new(Addressing::Block, 256, 8);
     pub const C24C04: Self = Self::new(Addressing::Block, 512, 16);
+    pub const C24C08: Self = Self::new(Addressing::Block, 1024, 16);
     pub const C24C16: Self = Self::new(Addressing::Block, 2048, 16);
     pub const C24C65: Self = Self::new(Addressing::Wide, 8192, 64);
 }
@@ -243,6 +244,9 @@ pub enum Wiring {
     /// 670125 and 670127: each byte lane latches its own line from D0. A
     /// word write instead selects ROM or the serial port for reads.
     Acclaim32,
+    /// Codemasters SRJCV2: SCL on D1 and SDA on D0 of either byte lane at
+    /// $300000, data out on D7 at $380000.
+    Codemasters,
 }
 
 #[derive(Clone, Copy)]
@@ -267,17 +271,19 @@ impl Port {
     }
 
     fn decodes(&self, addr: u32) -> bool {
-        let end = if self.wiring == Wiring::Acclaim32 {
-            0x300000
-        } else {
-            0x400000
-        };
-        (0x200000..end).contains(&addr)
+        match self.wiring {
+            Wiring::Acclaim32 => (0x200000..0x300000).contains(&addr),
+            Wiring::Codemasters => (0x300000..0x380000).contains(&addr),
+            _ => (0x200000..0x400000).contains(&addr),
+        }
     }
 
     /// Whether reads at this address reach the port instead of ROM.
     pub fn reads(&self, addr: u32) -> bool {
-        self.selected && self.decodes(addr)
+        match self.wiring {
+            Wiring::Codemasters => (0x380000..0x400000).contains(&addr),
+            _ => self.selected && self.decodes(addr),
+        }
     }
 
     pub fn read(&self, addr: u32, save: &[u8]) -> u8 {
@@ -287,7 +293,7 @@ impl Port {
         let out = match self.wiring {
             Wiring::Sega | Wiring::Acclaim32 => 0,
             Wiring::Acclaim16 => 1,
-            Wiring::Ea => 7,
+            Wiring::Ea | Wiring::Codemasters => 7,
         };
         self.chip.read(save) << out
     }
@@ -302,7 +308,7 @@ impl Port {
             Wiring::Acclaim32 => (self.chip.pins & 1) | ((value & 1) << 1),
             Wiring::Sega | Wiring::Ea if !odd => return None,
             Wiring::Ea => ((value >> 5) & 2) | (value >> 7),
-            Wiring::Sega | Wiring::Acclaim16 => value,
+            Wiring::Sega | Wiring::Acclaim16 | Wiring::Codemasters => value,
         };
         self.chip.drive(pins)
     }

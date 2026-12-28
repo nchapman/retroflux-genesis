@@ -35,6 +35,12 @@ On Genesis, switch either port during play to MD Joypad 3 Button (257) or
 6 Button (513). RetroPad (1) returns that port to the startup choice.
 Soft reset keeps the selection.
 
+On `main`, Codemasters J-Cart games read players 3 and 4 from ports 3 and 4.
+Games made for the Menacer or Konami Justifier find that gun on port 2 (and
+the second Justifier on port 3). Guns use the libretro light gun coordinates,
+trigger, Aux A, Aux B and Start. Selecting a pad on port 2 unplugs the gun;
+RetroPad (1) restores it.
+
 **v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
 Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis
 Plus GX default strength (60%) without changing sample timing. Master System,
@@ -51,15 +57,16 @@ a rejected restore leaves the core playable.
 Save RAM belongs to the host. Restore both state and save RAM for a full
 replay. Parallel SRAM is supported. On `main`, the core also supports
 EA mirrored SRAM between two ROM chips, Game Gear 93C46 and the serial
-EEPROMs on Genesis Sega, EA and Acclaim boards. The Genesis core checks
-board IDs as well as the backup header. J-Cart boards (extra pad ports and
-their EEPROM) and SPI storage are not supported.
+EEPROMs on Genesis Sega, EA, Acclaim and Codemasters boards. The Genesis core
+checks board IDs as well as the backup header. SPI storage is not supported.
 
 For Genesis images up to 2 MiB without a backup declaration or recognized
 board, `main` maps 64 KiB of SRAM at `$200000`. This exposes save RAM even
 on games that never write it. Older states made with the wrong mapper won't
 load on these boards, EA mirrored SRAM, serial EEPROM or Codemasters
-boards. See the
+boards. The same applies to J-Cart and light gun games, and to parallel SRAM
+that fills only part of its 64 KiB bank: states now keep the rest of that bank.
+Save files for boards that already saved correctly are unchanged. See the
 [ROM-free evidence and limits](VERIFICATION.md#rom-free-follow-up-sdk-5f0edbb).
 
 ## Build and test

@@ -145,10 +145,11 @@ fn banked_access_keeps_z80_identity_and_resolved_main_address() {
     );
     assert_eq!(events[index + 1].action, Action::Stall(45));
     assert_eq!(store.ticks, events[index].ticks + 45);
+    // The Z80 can write work RAM, but its reads there float high.
     assert!(
         events
             .iter()
-            .any(|e| e.pc == Some(16) && e.action == Action::Read(address, Value::Byte(0x55)))
+            .any(|e| e.pc == Some(16) && e.action == Action::Read(address, Value::Byte(0xff)))
     );
     let mirror = Address {
         logical: 0xa02000,

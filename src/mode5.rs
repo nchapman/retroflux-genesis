@@ -53,6 +53,17 @@ use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
 pub(crate) const LINE: u64 = 3420;
 const FRAME: u64 = 262 * LINE;
+// Sprite collision and overflow, returned and cleared by a status read.
+const STATUS: u16 = 0x60;
+// How the level the 68000 sees differs from the live one (see `irq`).
+const LAG: u16 = 0x600;
+// A light gun froze the HV counter for this line without the latch enabled.
+const SPOT: u16 = 0x80;
+// The width changed on this line, after GX fixed the time of its VINT.
+const RESIZED: u16 = 0x100;
+// An instruction's own access passed the VINT time; `advance` delivers it.
+// Always clear between timeslices, so never in a snapshot.
+const DUE: u16 = 0x800;
 const H32: &[u64] = &[
     230, 510, 810, 970, 1130, 1450, 1610, 1770, 2090, 2250, 2410, 2730, 2890, 3050, 3350, 3370,
 ];
@@ -162,7 +173,7 @@ impl Vdp {
             && self.code < 64
             && self.latch & 0x3fff == 0
             && matches!(self.interlace, 0 | 2 | 4 | 6)
-            && self.flags & !0x60 == 0
+            && self.flags & !(STATUS | LAG | SPOT | RESIZED) == 0
             && self.stalls <= FRAME * 32
             && self.dma_end <= self.now.saturating_add(FRAME * 32)
             && self.sprite_count.iter().all(|&n| n <= 20)
@@ -241,10 +252,18 @@ impl Vdp {
     }
 
     pub(crate) fn vint_delay(&self) -> u64 {
-        if self.wide() { 788 } else { 770 }
+        if self.wide() != (self.flags & RESIZED != 0) {
+            788
+        } else {
+            770
+        }
     }
     fn wide(&self) -> bool {
         self.reg[12] & 1 != 0
+    }
+    /// The width register 12 asks for. `cols` only follows between frames.
+    fn mode_width(&self) -> u16 {
+        if self.wide() { 320 } else { 256 }
     }
     fn enabled(&self) -> bool {
         self.reg[1] & 0x40 != 0
@@ -271,12 +290,16 @@ impl Vdp {
 
     pub(crate) fn advance(&mut self, at: u64) {
         count!(video_sync);
+        if self.flags & DUE != 0 {
+            self.flags &= !DUE;
+            self.raise_vint();
+        }
         while self.now < at {
             let phase = self.now % FRAME;
             let vint = self.vint_delay();
             // On reset GX already has v_counter == viewport.h; no first VINT.
             if self.now >= FRAME && phase < vint && at - self.now >= vint - phase {
-                self.vint = true;
+                self.raise_vint();
             }
             let left = LINE - self.now % LINE;
             if at - self.now < left {
@@ -284,8 +307,28 @@ impl Vdp {
                 break;
             }
             self.now += left;
+            self.flags &= !RESIZED;
             self.start_line();
         }
+    }
+
+    /// Move to a bus access later on this line. GX delivers a VINT only
+    /// between instructions, so one crossed here waits for `advance`.
+    pub(crate) fn advance_access(&mut self, at: u64) {
+        if at <= self.now {
+            return;
+        }
+        let vint = self.vint_delay();
+        if self.now >= FRAME && self.now % FRAME < vint && at % FRAME >= vint {
+            self.flags |= DUE;
+        }
+        self.now = at;
+    }
+
+    fn raise_vint(&mut self) {
+        let level = self.irq();
+        self.vint = true;
+        self.request(if self.reg[1] & 32 != 0 { 6 } else { level });
     }
 
     fn start_line(&mut self) {
@@ -293,7 +336,7 @@ impl Vdp {
             // Expose the completed frame, not next frame's pending geometry.
             self.output_cols = self.cols;
             self.output_rows = self.rows;
-            self.cols = if self.wide() { 320 } else { 256 };
+            self.cols = self.mode_width();
             self.rows = self.next_height();
             let mode = self.reg[12] & 6;
             self.odd = mode & 2 != 0 && self.interlace & 2 != 0 && !self.odd;
@@ -304,7 +347,9 @@ impl Vdp {
             if self.dma_bank & 128 != 0 || self.dma_left == 0 {
                 self.dma_end = 0;
             }
-            self.hint |= self.h_counter == 0;
+            if self.h_counter == 0 {
+                self.raise_hint();
+            }
         }
         let y = self.line();
         if y > self.rows && y < 261 {
@@ -314,13 +359,13 @@ impl Vdp {
         if y == 261 {
             self.h_counter = self.reg[10];
             if self.enabled() {
-                self.parse_sprites(0, self.cols);
+                self.parse_sprites(0, self.mode_width());
             }
         } else if y < self.rows {
-            self.render(y, self.cols);
+            self.render(y, self.mode_width());
             if self.h_counter == 0 {
                 self.h_counter = self.reg[10];
-                self.hint = true;
+                self.raise_hint();
             } else {
                 self.h_counter -= 1;
             }
@@ -331,10 +376,22 @@ impl Vdp {
     pub(crate) fn frame_start(&self) -> u64 {
         self.now - self.now % FRAME
     }
-    pub(crate) fn vint_pending(&self) -> bool {
-        self.vint
-    }
+    /// The level latched at the 68000. GX updates it at interrupt events,
+    /// acknowledges and register writes, so it can lag the pending flags.
+    /// Storing only the difference keeps older snapshots readable.
     pub(crate) fn irq(&self) -> u8 {
+        self.live_irq() ^ ((self.flags & LAG) >> 8) as u8
+    }
+    pub(crate) fn request(&mut self, level: u8) {
+        let lag = u16::from(self.live_irq() ^ level) << 8;
+        self.flags = (self.flags & !LAG) | lag;
+    }
+    fn raise_hint(&mut self) {
+        let level = self.irq();
+        self.hint = true;
+        self.request(level | ((self.reg[0] & 16) >> 2));
+    }
+    fn live_irq(&self) -> u8 {
         if self.vint && self.reg[1] & 32 != 0 {
             6
         } else if self.hint && self.reg[0] & 16 != 0 {
@@ -347,10 +404,12 @@ impl Vdp {
     // vector, but a control write in the latency slot can enable VINT.
     // Enabled VINT wins IACK; otherwise clear HINT even if now masked.
     pub(crate) fn acknowledge(&mut self) {
-        if self.irq() == 6 {
+        if self.live_irq() == 6 {
             self.vint = false;
+            self.request(self.live_irq());
         } else {
             self.hint = false;
+            self.request(0);
         }
     }
     pub(crate) fn read_status(&mut self) -> u16 {
@@ -362,10 +421,9 @@ impl Vdp {
         let sample = self.now + cycles;
         let phase = self.now % LINE + cycles;
         self.pending = false;
-        let mut result = std::mem::take(&mut self.flags);
-        if self.fill_pending
-            || (self.dma_bank & 128 != 0 && (self.dma_left != 0 || self.dma_end > sample))
-        {
+        let mut result = self.flags & STATUS;
+        self.flags &= !STATUS;
+        if self.dma_bank & 128 != 0 && (self.dma_left != 0 || self.dma_end > sample) {
             result |= 2;
         }
         let hblank = if self.wide() { 228..872 } else { 280..860 };
@@ -379,7 +437,10 @@ impl Vdp {
             result |= 16;
         }
         let vint = self.vint_delay();
-        if self.vint || (self.now % FRAME < vint && self.now % FRAME + cycles >= vint) {
+        if self.vint
+            || self.flags & DUE != 0
+            || (self.now % FRAME < vint && self.now % FRAME + cycles >= vint)
+        {
             result |= 128;
         }
         if self.drained[(self.slot as usize + 3) & 3] <= sample {
@@ -391,10 +452,47 @@ impl Vdp {
     }
 
     pub(crate) fn hv(&self, at: u64) -> u16 {
-        if self.mode5() && self.reg[0] & 2 != 0 {
+        if self.mode5() && (self.reg[0] & 2 != 0 || self.flags & SPOT != 0) {
             return self.frozen;
         }
         self.live_hv(at)
+    }
+    /// The picture a light gun aims at.
+    pub(crate) fn picture(&self) -> (u16, u16) {
+        (self.cols, self.rows)
+    }
+
+    /// Start of a line with a light gun on the port: `target` is the line it
+    /// points at and its horizontal index; `latch` is the port's TH enable.
+    pub(crate) fn track_gun(&mut self, target: Option<(i32, u32)>, latch: bool) {
+        // GX still counts the last visible line when vertical blank starts.
+        let line = match self.line() {
+            line if line == self.rows => line - 1,
+            line => line,
+        };
+        let Some((_, x)) = target.filter(|t| t.0 == i32::from(line) && line < self.rows) else {
+            // GX keeps the counter frozen for one line even with the latch
+            // disabled: some games compensate with larger offsets instead.
+            self.flags &= !SPOT;
+            return;
+        };
+        if !latch {
+            return;
+        }
+        if self.reg[11] & 8 != 0 {
+            self.request(self.irq() | 2);
+        }
+        let h = if self.wide() {
+            let x = x % 210;
+            x + if x > 0xb6 { 0xe5 - 0xb7 } else { 0 }
+        } else {
+            let x = x % 171;
+            x + if x > 0x93 { 0xe9 - 0x94 } else { 0 }
+        };
+        self.frozen = (line << 8) | h as u16;
+        if self.reg[0] & 2 == 0 {
+            self.flags |= SPOT;
+        }
     }
     fn live_hv(&self, at: u64) -> u16 {
         // GX vdp_hvc_r samples the bus clock, which can cross a line during
@@ -437,12 +535,14 @@ impl Vdp {
         (v << 8) | h
     }
 
-    pub(crate) fn write_control(&mut self, value: u16) {
+    /// Returns the level of a pending interrupt this write enables, which
+    /// the 68000 should `request` after one more instruction; otherwise 0.
+    pub(crate) fn write_control(&mut self, value: u16) -> u8 {
         count!(control);
         if !self.pending && self.dma_left != 0 && self.dma_bank & 128 == 0 {
             self.held_control = value;
             self.held = true;
-            return;
+            return 0;
         }
         if self.pending {
             self.pending = false;
@@ -456,44 +556,74 @@ impl Vdp {
             self.addr = self.latch | (value & 0x3fff);
             self.code = (self.code & 0x3c) | (value >> 14) as u8;
             if value >> 14 == 2 {
-                self.register((value >> 8) as usize & 31, value as u8);
-            } else {
-                self.pending = self.mode5();
+                return self.register((value >> 8) as usize & 31, value as u8);
             }
+            self.pending = self.mode5();
         }
+        0
     }
 
-    fn register(&mut self, r: usize, value: u8) {
+    fn register(&mut self, r: usize, value: u8) -> u8 {
         if r > 10 && !self.mode5() {
-            return;
+            return 0;
         }
         let changed = self.reg[r] ^ value;
+        let level = self.irq();
         self.reg[r] = value;
+        if r == 12 && changed & 1 != 0 {
+            self.flags ^= RESIZED;
+        }
+        let enabled = if r < 2 {
+            self.switch_irq(r, changed, level)
+        } else {
+            0
+        };
         let y = self.line();
         match r {
-            0 if changed & 2 != 0 && self.mode5() => self.frozen = self.live_hv(self.now),
+            0 if changed & 2 != 0 && self.mode5() => {
+                if self.flags & SPOT == 0 {
+                    self.frozen = self.live_hv(self.now);
+                }
+                self.flags &= !SPOT;
+            }
             1 => {
                 if changed & 4 != 0 {
                     self.vram.remap(self.mode5());
+                    self.flags &= !SPOT;
                     self.frozen = self.live_hv(self.now);
                 }
                 if changed & 64 != 0 && y < self.rows {
                     self.display_change(y);
                 }
             }
-            2..=4 if self.early() && self.enabled() => self.render(y, self.cols),
-            5 if self.early() && self.enabled() => self.parse_sprites(y + 1, self.cols),
+            2..=4 if self.early() && self.enabled() => self.render(y, self.mode_width()),
+            5 if self.early() && self.enabled() => self.parse_sprites(y + 1, self.mode_width()),
             7 if self.early() => self.remap(y),
             12 if changed & 1 != 0 && (y >= self.rows || y <= 2) => {
-                self.cols = if self.wide() { 320 } else { 256 };
+                self.cols = self.mode_width();
                 if y <= 2 {
                     for row in 0..=y {
-                        self.render(row, self.cols);
+                        self.render(row, self.mode_width());
                     }
                 }
             }
             _ => {}
         }
+        enabled
+    }
+
+    // GX vdp_reg_w: only a write that changes the enable of a pending
+    // interrupt updates the latch, and enabling the winner is delayed.
+    fn switch_irq(&mut self, r: usize, changed: u8, level: u8) -> u8 {
+        let live = self.live_irq();
+        let (switched, own) = if r == 0 {
+            (self.hint && changed & 16 != 0, 4)
+        } else {
+            (self.vint && changed & 32 != 0, 6)
+        };
+        let enabled = switched && live == own;
+        self.request(if switched && !enabled { live } else { level });
+        if enabled { own } else { 0 }
     }
 
     pub(crate) fn read_data(&mut self) -> u16 {
@@ -604,7 +734,7 @@ impl Vdp {
             5 => {
                 self.vsram[i & 63] = value;
                 if self.reg[11] & 4 != 0 && redraw && self.enabled() {
-                    self.render(self.line(), self.cols);
+                    self.render(self.line(), self.mode_width());
                 }
             }
             _ => {}

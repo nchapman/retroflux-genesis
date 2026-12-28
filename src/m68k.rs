@@ -29,8 +29,11 @@ pub(crate) trait Bus {
     fn write8(&mut self, at: u64, addr: u32, value: u8);
     fn write16(&mut self, at: u64, addr: u32, value: u16);
     fn irq(&self) -> u8;
-    /// Whether the current instruction's VDP write enabled a pending IRQ.
-    fn unmasked_irq(&self) -> bool;
+    /// The level of a pending IRQ enabled by this instruction, or zero. It
+    /// reaches `irq` only through `request`.
+    fn unmasked_irq(&self) -> u8;
+    fn request(&mut self, level: u8);
+    fn slice_end(&self) -> u64;
     fn acknowledge(&mut self, level: u8);
 }
 
@@ -186,14 +189,30 @@ impl M68k {
         }
     }
 
-    pub(crate) fn step(&mut self, bus: &mut impl Bus) {
+    /// Whether the next step is the instruction after one that enabled an IRQ.
+    pub(crate) fn in_latency_slot(&self) -> bool {
+        self.delayed_irq != 0
+    }
+
+    /// GX samples its interrupt level at the start of each timeslice; within
+    /// one, only SR writes and newly enabled interrupts check it again.
+    pub(crate) fn poll(&mut self, bus: &mut impl Bus) {
         let level = bus.irq() & 7;
+        if !self.halted && !self.in_latency_slot() && self.accepts(level) {
+            self.service_irq(bus, level);
+        }
+    }
+
+    fn request_irq(&mut self, bus: &mut impl Bus, level: u8) {
+        bus.request(level);
+        if !self.halted && self.accepts(level) {
+            self.service_irq(bus, level);
+        }
+    }
+
+    pub(crate) fn step(&mut self, bus: &mut impl Bus) {
         let dispatch = self.dispatch_time();
         let delayed = std::mem::take(&mut self.delayed_irq);
-        if !self.halted && level != delayed && self.accepts(level) {
-            self.service_irq(bus, level);
-            return;
-        }
         if self.stopped || self.halted {
             count!(stopped);
             #[cfg(feature = "diagnostics")]
@@ -213,24 +232,39 @@ impl M68k {
         }
         let Some(base) = timing::cycles(op) else {
             self.handle_fault(bus, op, Fault::Illegal, 0);
+            if delayed != 0 {
+                self.request_irq(bus, delayed);
+            }
             return;
         };
         let duration = u64::from(base) * CLOCK;
         bus.instruction(self.ticks, duration);
         if let Err(fault) = self.execute(bus, op) {
             self.handle_fault(bus, op, fault, base);
+            if delayed != 0 {
+                self.request_irq(bus, delayed);
+            }
             return;
         }
 
         // GX checks the delayed IRQ inside m68k_set_irq_delay, before
-        // the outer dispatcher charges the latency slot's base cycles.
-        if delayed == level && self.accepts(level) {
-            self.service_irq(bus, level);
-        }
-        // GX delays an IRQ newly enabled by a VDP MOVE for one
-        // instruction, except for a long transfer (two writes).
-        if matches!(op >> 12, 1 | 3) && op & 0x1c0 >= 0x80 && bus.unmasked_irq() {
-            self.delayed_irq = bus.irq() & 7;
+        // the outer dispatcher charges the latency slot's base cycles. It
+        // drops a request made by the slot itself.
+        let unmasked = bus.unmasked_irq();
+        if delayed != 0 {
+            if self.stopped {
+                // STOP sleeps to the end of the timeslice, less its base cost.
+                self.ticks = bus.slice_end() - duration;
+            }
+            self.request_irq(bus, delayed);
+        } else if unmasked != 0 {
+            // GX delays a newly enabled IRQ by one instruction, except
+            // after MOVE.L, which could still have a write to make.
+            if op >> 12 == 2 {
+                self.request_irq(bus, unmasked);
+            } else {
+                self.delayed_irq = unmasked;
+            }
         }
         // Branch handlers can subtract two cycles before charging the base.
         self.ticks = self.ticks.wrapping_add(duration);

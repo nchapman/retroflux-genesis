@@ -31,13 +31,15 @@ impl Vdp {
             pixels.to_le_bytes()
         }
     }
+    /// Plane A and the window share the width set in register 12, which can
+    /// differ from the picture's until the next frame.
     fn window(&self, y: u16) -> (usize, usize) {
         let v = self.reg[18];
-        let w = self.cols as usize;
         if (y >= u16::from(v & 31) * 8) == (v & 128 != 0) {
-            return (0, w);
+            return (0, self.cols as usize);
         }
         let h = self.reg[17];
+        let w = self.mode_width() as usize;
         let edge = (usize::from(h & 31) * 16).min(w);
         if h & 128 == 0 { (0, edge) } else { (edge, w) }
     }
@@ -46,10 +48,12 @@ impl Vdp {
         let width = self.cols as usize;
         let mut start = 0;
         let mut end = width;
+        let mut narrow = false;
         let tile_height = self.tile_height();
         let line = self.field_y(y);
         let base = if plane == 0 {
             let (left, right) = self.window(y);
+            let (left, right) = (left.min(width), right.min(width));
             let stride = if self.wide() { 64 } else { 32 };
             let table = ((self.reg[3] as usize) << 9) & if self.wide() { 0x7800 } else { 0x7c00 };
             let names = table | ((line / tile_height) * stride);
@@ -57,10 +61,16 @@ impl Vdp {
                 let attr = self.vram.words()[(names + x / 8) & 32767];
                 pixels[x..x + 8].copy_from_slice(&self.tile(attr, line));
             }
+            let edge = self.mode_width() as usize;
             if left == 0 {
                 start = right;
             } else {
                 end = left;
+                narrow = left == edge && edge < width;
+            }
+            if left == 0 && edge < end && start < end {
+                end = start.max(edge);
+                narrow = start < edge;
             }
             ((self.reg[2] as usize) << 9) & 0x7000
         } else {
@@ -74,6 +84,10 @@ impl Vdp {
         let col_mask = [31, 63, 31, 127][size & 3];
         let row_mask = (((size >> 4) & 3) + 1) * 32 * tile_height - 1;
         let fine = scroll & 15;
+        if narrow {
+            // The last column is drawn whole past the narrower edge.
+            end += fine;
+        }
         // Mode 5 scrolls a pair of tiles per column. Share the vertical
         // lookup and use fixed-width copies except at the two clipped edges.
         let by_column = self.reg[11] & 4 != 0;
@@ -241,12 +255,12 @@ impl Vdp {
     pub(super) fn display_change(&mut self, y: u16) {
         let phase = self.now % LINE;
         if phase <= 860 {
-            self.render(y, if phase > 360 { 128 } else { self.cols });
+            self.render(y, if phase > 360 { 128 } else { self.mode_width() });
         } else {
             let x = 16 + ((phase - 860) / if self.wide() { 8 } else { 10 }) as usize;
             if x < self.cols as usize {
                 if self.enabled() {
-                    self.render(y, self.cols);
+                    self.render(y, self.mode_width());
                     self.indices[..x].fill(64);
                 } else {
                     self.indices[x..].fill(64);

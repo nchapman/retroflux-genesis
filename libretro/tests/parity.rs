@@ -96,6 +96,7 @@ enum Wires {
     Ea,
     Acclaim16,
     Acclaim32,
+    Codemasters,
 }
 
 // A guest that writes cell zero and reads cell three. `device` is the number
@@ -103,10 +104,15 @@ enum Wires {
 fn genesis_serial(wires: Wires, device: Option<usize>) -> Vec<u8> {
     let drive = |code: &mut Vec<u8>, pins: u8| {
         let mut store = |addr: u8, value: u8| {
-            code.extend([0x13, 0xfc, 0, value, 0, 0x20, 0, addr]); // MOVE.B #value,$2000xx
+            let bank = if wires == Wires::Codemasters {
+                0x30
+            } else {
+                0x20
+            };
+            code.extend([0x13, 0xfc, 0, value, 0, bank, 0, addr]); // MOVE.B #value,$bb00xx
         };
         match wires {
-            Wires::Sega | Wires::Acclaim16 => store(1, pins),
+            Wires::Sega | Wires::Acclaim16 | Wires::Codemasters => store(1, pins),
             Wires::Ea => store(1, (pins & 1) << 7 | (pins & 2) << 5),
             Wires::Acclaim32 => {
                 store(0, pins >> 1); // clock before data, so SDA is stable
@@ -154,11 +160,16 @@ fn genesis_serial(wires: Wires, device: Option<usize>) -> Vec<u8> {
     for _ in 0..8 {
         drive(&mut code, 1);
         drive(&mut code, 3);
-        code.extend([0xd0, 0, 0x12, 0x39, 0, 0x20, 0, 1]); // ADD.B D0,D0; MOVE.B $200001,D1
+        let bank = if wires == Wires::Codemasters {
+            0x38
+        } else {
+            0x20
+        };
+        code.extend([0xd0, 0, 0x12, 0x39, 0, bank, 0, 1]); // ADD.B D0,D0; MOVE.B $bb0001,D1
         match wires {
             Wires::Sega | Wires::Acclaim32 => {}
             Wires::Acclaim16 => code.extend([0xe2, 0x09]), // LSR.B #1,D1
-            Wires::Ea => code.extend([0xee, 0x09]),        // LSR.B #7,D1
+            Wires::Ea | Wires::Codemasters => code.extend([0xee, 0x09]), // LSR.B #7,D1
         }
         code.extend([0x02, 0x01, 0, 1, 0x80, 0x01]); // ANDI.B #1,D1; OR.B D1,D0
     }
@@ -320,6 +331,10 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     let acclaim_16m = catalog(genesis_serial(Wires::Acclaim16, Some(1)), b" T-081326-00");
     let acclaim_32m = catalog(genesis_serial(Wires::Acclaim32, Some(1)), b" T-081276-00");
     let acclaim_wide = catalog(genesis_serial(Wires::Acclaim32, Some(2)), b" T-81476-00 ");
+    let j_cart = catalog(genesis_serial(Wires::Codemasters, Some(1)), b" T-120096-50");
+    let cricket = catalog(genesis_serial(Wires::Codemasters, Some(2)), b" T-120146-50");
+    let mut gun = md.clone();
+    gun[0x150..0x157].copy_from_slice(b"MENACER");
     let catalog_sram = catalog(md.clone(), b" T-50086-00 ");
     let ea = genesis_ea();
     let split = genesis_split();
@@ -336,6 +351,9 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         (Content::Bytes(&acclaim_16m), 256),
         (Content::Bytes(&acclaim_32m), 256),
         (Content::Bytes(&acclaim_wide), 8192),
+        (Content::Bytes(&j_cart), 2048),
+        (Content::Bytes(&cricket), 8192),
+        (Content::Bytes(&gun), 4),
         (Content::Bytes(&catalog_sram), 8192),
         (Content::Bytes(&ea), 32768),
         (Content::Bytes(&split), 4),
