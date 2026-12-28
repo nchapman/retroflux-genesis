@@ -103,10 +103,15 @@ macro_rules! device {
         pub(crate) struct Vdp {
             /// Not in snapshots. See `Timing`.
             pub(crate) timing: Timing,
+            palette: render::Palette,
             $($field: $ty,)+
         }
         impl Default for Vdp {
-            fn default() -> Self { Self { timing: Timing::default(), $($field: $init,)+ } }
+            fn default() -> Self { Self {
+                timing: Timing::default(),
+                palette: Default::default(),
+                $($field: $init,)+
+            } }
         }
         impl State for Vdp {
             const SIZE: usize = 0 $(+ <$ty>::SIZE)+;
@@ -115,7 +120,11 @@ macro_rules! device {
                 Ok(())
             }
             fn decode(r: &mut Reader<'_>) -> Result<Self> {
-                let vdp = Self { timing: Timing::default(), $($field: r.read()?,)+ };
+                let vdp = Self {
+                    timing: Timing::default(),
+                    palette: Default::default(),
+                    $($field: r.read()?,)+
+                };
                 if !vdp.valid() {
                     return Err(Error::new(r.position(), Kind::Invariant("invalid Mode 5 state")));
                 }
@@ -226,9 +235,15 @@ impl Vdp {
     }
     // Preserve the end of the actual bus transfer, not the 68000's next
     // dispatch (which can include the tail of the triggering instruction).
+    #[inline]
     pub(crate) fn external_word(&mut self, at: u64, value: u16) {
+        if self.queue_word(value) {
+            self.end_supply(at);
+        }
+    }
+    fn end_supply(&mut self, at: u64) {
         let before = self.stalls;
-        self.supply_word(value, at.saturating_sub(self.now));
+        self.supplied_all(at.saturating_sub(self.now));
         if self.stalls != before {
             self.dma_end = at.max(self.now) + (self.stalls - before);
         }
@@ -730,15 +745,19 @@ impl Vdp {
             self.addr = self.addr.wrapping_add(self.reg[15] as u16 + 1);
             return;
         }
-        self.bus_write(value, self.stalls);
+        self.bus_write(value, self.can_redraw(self.stalls));
         if self.fill_pending {
             self.start_fill();
         }
     }
-    fn bus_write(&mut self, value: u16, delay: u64) {
-        // The 68K clock already includes FIFO waits or the full DMA batch
-        // when GX decides whether to redraw the line during HBlank.
-        let redraw = self.line() < self.rows && self.now % LINE + delay <= 860;
+    /// Whether a write still shows on this line. The 68K clock already includes
+    /// FIFO waits or the full DMA batch when GX decides whether to redraw the
+    /// line during HBlank.
+    fn can_redraw(&self, delay: u64) -> bool {
+        self.line() < self.rows && self.now % LINE + delay <= 860
+    }
+    #[inline]
+    fn bus_write(&mut self, value: u16, redraw: bool) {
         self.fifo[self.slot as usize] = value;
         self.slot = (self.slot + 1) & 3;
         let i = self.addr as usize >> 1;

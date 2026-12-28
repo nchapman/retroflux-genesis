@@ -43,8 +43,8 @@ impl Vdp {
         let edge = (usize::from(h & 31) * 16).min(w);
         if h & 128 == 0 { (0, edge) } else { (edge, w) }
     }
-    fn plane(&self, y: u16, plane: usize) -> [u8; 320] {
-        let mut pixels = [0; 320];
+    /// Draw a plane on a cleared line.
+    fn plane(&self, y: u16, plane: usize, pixels: &mut [u8; 320]) {
         let width = self.cols as usize;
         let mut start = 0;
         let mut end = width;
@@ -102,7 +102,7 @@ impl Vdp {
             pair
         };
         if start == end {
-            return pixels;
+            return;
         }
         if fine != 0 {
             let dy = if !by_column {
@@ -136,7 +136,6 @@ impl Vdp {
         if !tail.is_empty() {
             tail.copy_from_slice(&draw(whole.len())[..tail.len()]);
         }
-        pixels
     }
     /// `limit` is the sprite pixel budget: GX pre-processes a quarter as many
     /// table entries, so a late display enable also shortens the next line.
@@ -190,8 +189,7 @@ impl Vdp {
         collision
     }
 
-    fn objects(&mut self, y: u16, limit: u16) -> [u8; 320] {
-        let mut pixels = [0; 320];
+    fn objects(&mut self, y: u16, limit: u16, pixels: &mut [u8; 320]) {
         let bank = y as usize & 1;
         let mut used = 0;
         let mut nonzero = self.pixel_limit;
@@ -229,18 +227,18 @@ impl Vdp {
                 used += 8;
                 if used >= limit {
                     self.pixel_limit = used >= self.cols;
-                    return pixels;
+                    return;
                 }
             }
         }
-        pixels
     }
     pub(super) fn render(&mut self, y: u16, limit: u16) {
         if self.enabled() && self.mode5() {
-            let a = self.plane(y, 0);
+            let [mut a, mut b, mut sprites] = [[0; 320]; 3];
+            self.plane(y, 0, &mut a);
             count!(active);
-            let b = self.plane(y, 1);
-            let sprites = self.objects(y, limit);
+            self.plane(y, 1, &mut b);
+            self.objects(y, limit, &mut sprites);
             let shadow = self.reg[12] & 8 != 0;
             let layers = a.iter().zip(&b).zip(&sprites);
             let out = self.indices[..self.cols as usize].iter_mut().zip(layers);
@@ -283,7 +281,11 @@ impl Vdp {
         count!(mapped, u64::from(self.cols));
         let width = self.cols as usize;
         let start = y as usize * width;
-        let palette = self.palette();
+        self.palette.update(
+            &self.cram,
+            [self.reg[0] & 4, self.reg[7] & 63, self.reg[12] & 8],
+        );
+        let palette = &self.palette.colors;
         for (out, &p) in self.image.0[start..start + width]
             .iter_mut()
             .zip(&self.indices)
@@ -291,21 +293,48 @@ impl Vdp {
             *out = palette[p as usize];
         }
     }
-    /// The output color of every pixel index, with its brightness on top.
-    fn palette(&self) -> [u16; 256] {
-        let mask = if self.reg[0] & 4 == 0 { 0x222 } else { 0xeee };
-        let mut colors = self.cram.map(|color| color & mask);
-        colors[0] = colors[self.reg[7] as usize & 63];
-        let mut palette = [0; 256];
-        let banks = palette.as_chunks_mut::<64>().0;
-        if self.reg[12] & 8 == 0 {
+}
+
+/// The output color of every pixel index, with its brightness on top. Derived
+/// from color RAM and three registers, so snapshots leave it out.
+pub(super) struct Palette {
+    cram: [u16; 64],
+    /// Full color depth, the backdrop and shadow mode, as in the registers.
+    mode: [u8; 3],
+    colors: [u16; 256],
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        // No register reads like this, so the first line converts the colors.
+        Self {
+            cram: [0; 64],
+            mode: [0xff; 3],
+            colors: [0; 256],
+        }
+    }
+}
+
+impl Palette {
+    /// Convert the colors again if anything they depend on has changed.
+    fn update(&mut self, cram: &[u16; 64], mode: [u8; 3]) {
+        if self.mode == mode && self.cram == *cram {
+            return;
+        }
+        self.mode = mode;
+        self.cram = *cram;
+        let [full, backdrop, shadow] = mode;
+        let mask = if full == 0 { 0x222 } else { 0xeee };
+        let mut colors = cram.map(|color| color & mask);
+        colors[0] = colors[usize::from(backdrop)];
+        let banks = self.colors.as_chunks_mut::<64>().0;
+        if shadow == 0 {
             banks.fill(colors.map(|color| rgb565(color, 1)));
         } else {
             banks[0] = colors.map(|color| rgb565(color, 0));
             banks[1] = colors.map(|color| rgb565(color, 1));
             banks[2..].fill(colors.map(|color| rgb565(color, 2)));
         }
-        palette
     }
 }
 

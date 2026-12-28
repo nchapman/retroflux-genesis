@@ -190,6 +190,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.store(bus, ea, result)
     }
 
+    #[inline(always)]
     fn move_data(&mut self, bus: &mut impl Bus, op: u16, size: Size, mode: u8, dst: usize) -> Exec {
         let src = self.source(bus, op, size)?;
         if mode == 1 {
@@ -205,6 +206,7 @@ impl<const SUB: bool> Cpu<SUB> {
         }
     }
 
+    #[inline(always)]
     fn quick(&mut self, bus: &mut impl Bus, op: u16, size: Size, n: u32, sub: bool) -> Exec {
         if !sub && (op >> 3) & 7 == 0 {
             bus.counted();
@@ -262,6 +264,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.jump(bus, target, link)
     }
 
+    #[inline(always)]
     fn binary(
         &mut self,
         bus: &mut impl Bus,
@@ -280,6 +283,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.apply_binary(bus, dest, src, kind)
     }
 
+    #[inline(always)]
     fn apply_binary(&mut self, bus: &mut impl Bus, dest: Ea, src: u32, kind: Binary) -> Exec {
         let size = dest.size();
         let dst = self.load(bus, dest)?;

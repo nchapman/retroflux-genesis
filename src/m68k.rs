@@ -159,7 +159,7 @@ impl<const SUB: bool> State for Cpu<SUB> {
             spin: spin::Spin::default(),
         };
         if cpu.sr & !0xa71f != 0
-            || cpu.delayed_irq > 7
+            || cpu.delayed_irq > if SUB { 0 } else { 7 }
             || cpu.refresh > cpu.ticks.saturating_add(Self::REFRESH)
         {
             return Err(retroflux_state::Error::new(
@@ -269,7 +269,12 @@ impl<const SUB: bool> Cpu<SUB> {
 
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
         let dispatch = self.dispatch_time();
-        let delayed = std::mem::take(&mut self.delayed_irq);
+        // The sub CPU's bus can't enable a pending IRQ.
+        let delayed = if SUB {
+            0
+        } else {
+            std::mem::take(&mut self.delayed_irq)
+        };
         if self.stopped || self.halted {
             count!(stopped);
             #[cfg(feature = "diagnostics")]
@@ -282,7 +287,7 @@ impl<const SUB: bool> Cpu<SUB> {
         let before = (SUB && bus.withheld()).then_some((self.r, self.other_sp, self.pc, self.sr));
         let op = self.fetch(bus);
         count!(main);
-        if dispatch != self.ticks {
+        if !SUB && dispatch != self.ticks {
             #[cfg(feature = "diagnostics")]
             bus.trace_refresh(self.ticks, dispatch - self.ticks);
             self.refresh = self.ticks + Self::REFRESH;
@@ -314,7 +319,7 @@ impl<const SUB: bool> Cpu<SUB> {
         // GX checks the delayed IRQ inside m68k_set_irq_delay, before
         // the outer dispatcher charges the latency slot's base cycles. It
         // drops a request made by the slot itself.
-        let unmasked = bus.unmasked_irq();
+        let unmasked = if SUB { 0 } else { bus.unmasked_irq() };
         if delayed != 0 {
             if self.stopped {
                 // STOP sleeps to the end of the timeslice, less its base cost.

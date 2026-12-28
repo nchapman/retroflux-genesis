@@ -10,6 +10,10 @@ use super::{Bus, Cpu};
 const LONGEST: usize = 6;
 /// The furthest that a watched loop jumps back, in bytes.
 pub(super) const REACH: u32 = 128;
+/// The most loops to let by, as a power of two, before trying again.
+const PATIENCE: u32 = 5;
+/// The length of a pass that has yet to start.
+const UNSTARTED: usize = LONGEST + 1;
 
 /// Derived from execution alone, so snapshots leave it out.
 pub(super) struct Spin {
@@ -24,6 +28,10 @@ pub(super) struct Spin {
     costs: [u32; LONGEST],
     /// How much of the pass is timed. A pass that can't be is always full.
     len: usize,
+    /// How many passes in a row were not worth it, and how many more to let
+    /// by. Most loops do work, and watching those is a waste.
+    failures: u32,
+    ignored: u32,
 }
 
 impl Default for Spin {
@@ -36,21 +44,41 @@ impl Default for Spin {
             r: [0; 16],
             other_sp: 0,
             costs: [0; LONGEST],
-            len: LONGEST,
+            len: UNSTARTED,
+            failures: 0,
+            ignored: 0,
         }
+    }
+}
+
+impl Spin {
+    /// The last pass was not a wait, so expect the same of the next few. The
+    /// first failure is forgiven: a wait can take a pass to settle.
+    fn fail(&mut self) {
+        self.failures = (self.failures + 1).min(PATIENCE);
+        self.ignored = (1 << self.failures) - 2;
+        self.len = UNSTARTED;
+        self.watching = false;
     }
 }
 
 impl<const SUB: bool> Cpu<SUB> {
     /// Note a jump back that could close a loop.
+    #[inline]
     pub(super) fn loop_back(&mut self) {
+        if self.spin.ignored > 0 {
+            self.spin.ignored -= 1;
+            return;
+        }
         self.spin.looped = true;
         self.spin.watching = !cfg!(feature = "diagnostics");
     }
 
     /// Give up on a loop whose instructions vary in time.
     pub(super) fn unwatch(&mut self) {
-        self.spin.len = LONGEST;
+        if self.spin.watching {
+            self.spin.len = LONGEST;
+        }
     }
 
     /// Follow an instruction that began at `start`.
@@ -66,8 +94,10 @@ impl<const SUB: bool> Cpu<SUB> {
         let spin = &mut self.spin;
         let looped = std::mem::take(&mut spin.looped);
         let Some(cost) = spin.costs.get_mut(spin.len) else {
-            spin.watching = looped;
-            if looped {
+            if spin.len != UNSTARTED {
+                spin.fail();
+            }
+            if looped && spin.ignored == 0 {
                 self.start_pass(bus);
             }
             return;
@@ -75,18 +105,24 @@ impl<const SUB: bool> Cpu<SUB> {
         *cost = self.ticks.wrapping_sub(start) as u32;
         spin.len += 1;
         if looped {
-            let end = bus.steady_until(self.ticks);
-            if self.ticks < end
-                && spin.pc == self.pc
+            let unchanged = spin.pc == self.pc
                 && spin.sr == self.sr
                 && spin.r == self.r
-                && spin.other_sp == self.other_sp
-            {
-                let before = self.ticks;
-                self.skip_passes(end);
-                bus.skipped(self.ticks - before);
+                && spin.other_sp == self.other_sp;
+            if unchanged {
+                spin.failures = 0;
+                let end = bus.steady_until(self.ticks);
+                if self.ticks < end {
+                    let before = self.ticks;
+                    self.skip_passes(end);
+                    bus.skipped(self.ticks - before);
+                }
+            } else {
+                spin.fail();
             }
-            self.start_pass(bus);
+            if self.spin.ignored == 0 {
+                self.start_pass(bus);
+            }
         }
     }
 
@@ -96,6 +132,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.spin.r = self.r;
         self.spin.other_sp = self.other_sp;
         self.spin.len = 0;
+        self.spin.watching = true;
         bus.watch(self.ticks);
     }
 
@@ -228,6 +265,13 @@ mod tests {
         check(&[0x4a38, 0x0400, 0x67fa, COUNT[0], COUNT[1]], true);
         // moveq #0,d0; move.b $400.w,d0; btst #0,d0; beq
         let code = [0x7000, 0x1038, 0x0400, 0x0800, 0, 0x67f4];
+        check(&[&code[..], &COUNT].concat(), true);
+    }
+
+    #[test]
+    fn a_wait_after_a_long_working_loop_is_still_skipped() {
+        // moveq #0,d1; addq.w #1,d1; cmpi.w #200,d1; bne, then tst.b $400.w; beq
+        let code = [0x7200, 0x5241, 0x0c41, 200, 0x66f8, 0x4a38, 0x0400, 0x67fa];
         check(&[&code[..], &COUNT].concat(), true);
     }
 

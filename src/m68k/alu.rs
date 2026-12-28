@@ -16,6 +16,7 @@ impl Arithmetic {
         matches!(self, Self::AddX | Self::SubX)
     }
 
+    #[inline(always)]
     pub(super) fn calculate<W>(self, dst: W, src: W, x: W::Flag) -> (W, W::Flag, W::Flag)
     where
         W: CpuWord + Clone,
@@ -34,6 +35,7 @@ impl Arithmetic {
 }
 
 impl<const SUB: bool> Cpu<SUB> {
+    #[inline(always)]
     pub(super) fn logic(&mut self, size: Size, value: u32) -> u32 {
         let value = value & size.mask();
         self.sr &= !(C | V | N | Z);
@@ -42,6 +44,7 @@ impl<const SUB: bool> Cpu<SUB> {
         value
     }
 
+    #[inline(always)]
     pub(super) fn arithmetic(&mut self, op: Arithmetic, size: Size, dst: u32, src: u32) -> u32 {
         // Signed overflow and carry are both relative to the operand width.
         match size {
@@ -51,6 +54,7 @@ impl<const SUB: bool> Cpu<SUB> {
         }
     }
 
+    #[inline(always)]
     fn arithmetic_at_width<W>(&mut self, op: Arithmetic, dst: W, src: W) -> u32
     where
         W: CpuWord<Bits = W, Flag = bool> + Copy + From<u8> + Into<u32>,

@@ -201,6 +201,7 @@ impl<const SUB: bool> Cpu<SUB> {
         }
     }
 
+    #[inline(always)]
     #[retroflux_cpu::decoder(16)]
     pub(super) fn ea(&mut self, bus: &mut impl Bus, code: u16, size: Size) -> Ea {
         match code {

@@ -96,7 +96,8 @@ fn fine_scroll_matches_scalar_pixels_across_window_and_column_boundaries() {
                 for window in [0, 1, 15, 20, 0x80, 0x83, 0x8f] {
                     v.reg[17] = window;
                     let y = u16::from(fine) * 13 + 16;
-                    let actual = v.plane(y, plane);
+                    let mut actual = [0; 320];
+                    v.plane(y, plane, &mut actual);
                     for (x, &p) in actual[..usize::from(v.cols)].iter().enumerate() {
                         assert_eq!(
                             p,
@@ -192,4 +193,22 @@ fn late_display_enable_preprocesses_half_the_sprites_of_the_next_line() {
         let row = |y: usize| v.pixels()[y * 320] != 0;
         assert_eq!((row(71), row(72)), (visible, true), "phase {phase}");
     }
+}
+
+#[test]
+fn a_kept_palette_follows_everything_that_colors_depend_on() {
+    let mut cram = std::array::from_fn(|i| (i as u16 * 0x222) & 0xeee);
+    let mut kept = super::Palette::default();
+    let mut check = |cram: &[u16; 64], mode| {
+        let mut fresh = super::Palette::default();
+        fresh.update(cram, mode);
+        kept.update(cram, mode);
+        assert_eq!(kept.colors, fresh.colors);
+        fresh.colors
+    };
+    let modes = [[4, 0, 0], [0, 0, 0], [4, 5, 0], [4, 5, 8]];
+    let seen = modes.map(|mode| check(&cram, mode));
+    assert!(seen.windows(2).all(|pair| pair[0] != pair[1]));
+    cram[9] ^= 0x0e0;
+    assert_ne!(check(&cram, modes[3]), seen[3]);
 }

@@ -280,7 +280,7 @@ impl m68k::Bus for Io {
 
     #[inline]
     fn fetch16(&mut self, at: u64, a: u32, pc: u32) -> u16 {
-        // Nearly every program runs from its own RAM.
+        // Nearly every program runs from its own RAM, and mostly uses that.
         if a < PRG_BYTES as u32 {
             word(&self.prg[..], a as usize)
         } else {
@@ -289,6 +289,9 @@ impl m68k::Bus for Io {
     }
 
     fn read8(&mut self, at: u64, a: u32, pc: u32) -> u8 {
+        if a < PRG_BYTES as u32 {
+            return self.prg[a as usize];
+        }
         if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
             return 0xff;
@@ -307,6 +310,9 @@ impl m68k::Bus for Io {
     }
 
     fn read16(&mut self, at: u64, a: u32, pc: u32) -> u16 {
+        if a < PRG_BYTES as u32 {
+            return word(&self.prg[..], a as usize);
+        }
         if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
             return 0xffff;
@@ -337,7 +343,9 @@ impl m68k::Bus for Io {
 
     fn write16(&mut self, at: u64, a: u32, value: u16) {
         self.steady = 0;
-        if self.sub_waits(a) {
+        if a < PRG_BYTES as u32 {
+            self.sub_poke(a, value);
+        } else if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
         } else if (a >> 16) & 15 != 15 {
             self.sub_poke(a, value);

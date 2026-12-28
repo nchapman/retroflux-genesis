@@ -29,6 +29,7 @@ impl Vdp {
     }
     // The machine supplies the bus words synchronously, but the VDP can
     // consume them over several scanlines. A17..A23 do not carry from A16.
+    #[inline]
     pub(crate) fn dma_address(&self) -> Option<u32> {
         if self.dma_bank & 128 != 0 || self.supplied >= self.dma_left + self.consumed {
             return None;
@@ -62,17 +63,20 @@ impl Vdp {
     pub(super) fn dma_word(&mut self, value: u16) {
         self.external_word(self.now, value);
     }
-    pub(super) fn supply_word(&mut self, value: u16, delay: u64) {
+    /// Hold the word at `dma_address`. Returns whether it is the last.
+    #[inline]
+    pub(super) fn queue_word(&mut self, value: u16) -> bool {
         count!(external);
         if self.dma_address().is_none() {
-            return;
+            return false;
         }
         self.dma_input.0[self.supplied as usize] = value;
         self.supplied += 1;
-        if self.supplied == self.dma_left {
-            self.stalls += self.bus_time(delay);
-            self.dma_batch(delay);
-        }
+        self.supplied == self.dma_left
+    }
+    pub(super) fn supplied_all(&mut self, delay: u64) {
+        self.stalls += self.bus_time(delay);
+        self.dma_batch(delay);
     }
     fn rate(&self, blank: bool) -> u64 {
         let external = self.dma_bank & 128 == 0;
@@ -135,10 +139,11 @@ impl Vdp {
         }
         let (count, ticks) = self.budget(self.now, self.rows, self.dma_left, delay);
         if external {
+            let redraw = self.can_redraw(ticks);
             for _ in 0..count {
-                let i = self.consumed as usize;
-                self.bus_write(self.dma_input.0[i], ticks);
-                self.dma_input.0[i] = 0;
+                let word = &mut self.dma_input.0[self.consumed as usize];
+                let word = std::mem::take(word);
+                self.bus_write(word, redraw);
                 self.consumed += 1;
             }
         } else {
