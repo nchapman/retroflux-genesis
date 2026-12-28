@@ -1,6 +1,10 @@
 //! The SG-1000's modes, which later chips keep. See the GX VDP notices in mode4.rs.
 
-use super::{Vdp, render::BACKDROP, rgb565};
+use super::{
+    Vdp,
+    render::{BACKDROP, SPREAD},
+    rgb565,
+};
 use crate::model::Model;
 
 const SPRITE: u8 = 0x80;
@@ -129,13 +133,11 @@ impl Vdp {
             } else {
                 self.vram[table + name / 8]
             };
-            for (i, pixel) in pixels.iter_mut().enumerate() {
-                *pixel = if bits & (0x80 >> i) == 0 {
-                    pair & 15
-                } else {
-                    pair >> 4
-                };
-            }
+            // Eight pixels of the background color, changed where a bit is set.
+            let (ground, change) = (pair & 15, (pair >> 4) ^ (pair & 15));
+            let ground = u64::from(ground) * 0x0101_0101_0101_0101;
+            let marks = SPREAD[usize::from(bits)] * u64::from(change);
+            *pixels = (ground ^ marks).to_le_bytes();
         }
     }
 

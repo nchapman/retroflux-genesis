@@ -4,17 +4,29 @@
 
 const I: u8 = 255;
 
+#[inline]
 pub(super) fn cycles(op: u16) -> Option<u8> {
-    let ea = usize::from(op & 63);
-    // Only the system group distinguishes registers outside mode 7.
-    let value = if op & 0xfff8 == 0x4e70 {
-        [0, 4, 4, 20, I, 16, 0, 20][ea & 7]
-    } else {
-        let column = if ea < 56 { ea >> 3 } else { ea - 49 };
-        ROWS[usize::from(GROUP[usize::from(op >> 6)])][column]
-    };
+    let value = CYCLES[usize::from(op)];
     (value != I).then_some(value)
 }
+
+/// Unfolded for one load an instruction, on the busiest path of all.
+static CYCLES: [u8; 0x10000] = {
+    let mut all = [0; 0x10000];
+    let mut op = 0;
+    while op < all.len() {
+        let ea = op & 63;
+        // Only the system group distinguishes registers outside mode 7.
+        all[op] = if op & 0xfff8 == 0x4e70 {
+            [0, 4, 4, 20, I, 16, 0, 20][ea & 7]
+        } else {
+            let column = if ea < 56 { ea >> 3 } else { ea - 49 };
+            ROWS[GROUP[op >> 6] as usize][column]
+        };
+        op += 1;
+    }
+    all
+};
 
 // Indexed by the high ten bits (each line covers 0x400 opcodes).
 #[rustfmt::skip]

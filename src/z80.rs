@@ -400,6 +400,27 @@ impl Z80 {
     }
 
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
+        let special = self.pending_nmi | self.halted | self.after_ei || self.iff1 && bus.irq();
+        if special && !self.step_out_of_line(bus) {
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        bus.trace_pc(Some(self.pc));
+        let start = self.pc;
+        self.refresh();
+        let op = self.fetch(bus);
+        count!(z80);
+        if matches!(op, 0xcb | 0xdd | 0xed | 0xfd) {
+            self.prefixed(bus, op, start);
+        } else {
+            self.base(bus, op, Index::Hl);
+        }
+    }
+
+    /// Take an interrupt or repeat a HALT, unless the step is an instruction
+    /// after all.
+    #[inline(never)]
+    fn step_out_of_line(&mut self, bus: &mut impl Bus) -> bool {
         // Only this boundary samples IRQ. EI protects the entire next prefix
         // chain, but neither a subsequent block iteration nor an NMI.
         if self.pending_nmi || (self.iff1 && !self.after_ei && bus.irq()) {
@@ -407,24 +428,27 @@ impl Z80 {
             bus.trace_pc(None);
             self.interrupt(bus);
             count!(interrupt);
-            return;
+            return false;
         }
         self.after_ei = false;
-
-        // Keep PC at the return address while HALT refetches its own byte.
-        let start = self.pc.wrapping_sub(u16::from(self.halted));
-        #[cfg(feature = "diagnostics")]
-        bus.trace_pc(Some(start));
-        self.refresh();
         if self.halted {
+            // Keep PC at the return address while HALT refetches its own byte.
+            let start = self.pc.wrapping_sub(1);
+            #[cfg(feature = "diagnostics")]
+            bus.trace_pc(Some(start));
+            self.refresh();
             self.wait(4);
             count!(halt);
             bus.fetch(self.ticks, start);
-            return;
+            return false;
         }
+        true
+    }
+
+    /// Kept apart from the rest, which can then take HL for granted.
+    #[inline(never)]
+    fn prefixed(&mut self, bus: &mut impl Bus, mut op: u8, start: u16) {
         let mut index = Index::Hl;
-        let mut op = self.fetch(bus);
-        count!(z80);
         loop {
             // Every prefix is a timed fetch. GX refreshes only once more for
             // a chain of DD/FD bytes, and the last one selects the index.

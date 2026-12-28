@@ -262,7 +262,7 @@ impl Vdp {
 }
 
 /// Each bit of a byte in its own byte, starting from the leftmost pixel.
-const SPREAD: [u64; 256] = {
+pub(super) const SPREAD: [u64; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
     while i < 256 {

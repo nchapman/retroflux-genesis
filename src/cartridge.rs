@@ -411,7 +411,7 @@ impl Linear {
         if i + 1 >= self.direct_end {
             return None;
         }
-        Some(u16::from_be_bytes([self.rom[i], self.rom[i + 1]]))
+        self.rom[i..].first_chunk().copied().map(u16::from_be_bytes)
     }
 
     pub fn default_sram(&self) -> bool {
