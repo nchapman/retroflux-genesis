@@ -4,10 +4,12 @@
 //! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
 //!
 //! The speech chip isn't emulated here or in GX, so games run without their
-//! recorded voices. GX always reports its queue empty, which hangs games that
-//! fill it with silence and wait for the free space to run out. Here the queue
-//! counts what is written and empties every frame, about as fast as the chip
-//! would play 4-bit samples.
+//! recorded voices. GX always reports its queue empty and never asks for more,
+//! which hangs games that wait for either. Here the queue counts what is
+//! written, empties about as fast as the chip would play it, and interrupts
+//! the 68000 when it runs low. The registers follow the hardware descriptions
+//! in MAME's src/mame/sega/segapico.cpp (David Haywood) and PicoDrive's
+//! pico/pico (notaz, irixxxx). No code is taken from either.
 use crate::region::Region;
 use retroflux_state::{Reader, Writer};
 
@@ -32,11 +34,24 @@ pub struct Pico {
     held: [bool; 2],
     /// Bytes of speech waiting to be played.
     queued: u8,
+    /// The speech control register, as written.
+    control: u16,
+    /// The chip asks for more speech.
+    low: bool,
     version: u8,
 }
 
 /// Size of the speech queue in bytes.
 const QUEUE: u8 = 0x3f;
+/// The chip asks for more when it plays a byte and has fewer than this left.
+const LOW: u8 = 16;
+/// Scanlines that a byte lasts: two 4-bit samples at 8 kHz.
+const LINES_PER_BYTE: u64 = 4;
+/// The 68000 interrupt level for that.
+pub const INTERRUPT: u8 = 3;
+// Bits of the control register.
+const RESET: u16 = 0x8000;
+const ASKS: u16 = 0x4000;
 const RED: u8 = 0x10;
 const PEN: u8 = 0x80;
 
@@ -100,7 +115,7 @@ const fn version(region: Region) -> u8 {
 }
 
 impl Pico {
-    pub const SIZE: usize = 4;
+    pub const SIZE: usize = 7;
 
     pub fn new(region: Region) -> Self {
         Self {
@@ -108,6 +123,8 @@ impl Pico {
             page: 0,
             held: [false; 2],
             queued: 0,
+            control: 0,
+            low: false,
             version: version(region),
         }
     }
@@ -119,8 +136,29 @@ impl Pico {
             }
         }
         self.held = tablet.hold;
-        self.queued = 0;
         self.tablet = tablet;
+    }
+
+    /// The console's reset button, which leaves the pages as they are.
+    pub fn reset(&mut self) {
+        (self.queued, self.control, self.low) = (0, 0, false);
+    }
+
+    /// Play speech until the end of a scanline.
+    pub fn play(&mut self, line: u64) {
+        if self.queued > 0 && line.is_multiple_of(LINES_PER_BYTE) {
+            self.queued -= 1;
+            self.low |= self.queued < LOW && self.control & ASKS != 0;
+        }
+    }
+
+    /// The level of the interrupt that waits to be served, or 0.
+    pub fn irq(&self) -> u8 {
+        if self.low { INTERRUPT } else { 0 }
+    }
+
+    pub fn acknowledge(&mut self) {
+        self.low = false;
     }
 
     /// The byte behind an address, or `None` where nothing drives the bus.
@@ -137,29 +175,44 @@ impl Pico {
             0x09 => place(1, 0x1fc, 0x2f7)[2],
             0x0b => place(1, 0x1fc, 0x2f7)[3],
             0x0d => ((1u16 << self.page) - 1) as u8,
-            0x10 => 0xff,
-            0x11 => 0xff - self.queued,
-            0x12 => 0x80,
+            0x10 => 0,
+            0x11 => QUEUE - self.queued,
+            // Whether the chip has nothing left to play.
+            0x12 => u8::from(self.queued == 0) << 7 | (self.control >> 8) as u8 & 0x7f,
+            0x13 => self.control as u8,
             _ => return None,
         })
     }
 
-    pub fn write(&mut self, address: u32) {
-        if matches!(address as u8, 0x10 | 0x11) {
-            self.queued = QUEUE.min(self.queued + 1);
+    pub fn write(&mut self, address: u32, value: u8) {
+        match address as u8 {
+            0x10 | 0x11 => self.queued = QUEUE.min(self.queued + 1),
+            0x12 => {
+                self.control = u16::from(value) << 8 | self.control & 0xff;
+                if self.control & RESET != 0 {
+                    self.queued = 0;
+                }
+                self.low &= self.control & (RESET | ASKS) == ASKS;
+            }
+            0x13 => self.control = self.control & 0xff00 | u16::from(value),
+            _ => (),
         }
     }
 
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         w.write(&self.page)?;
         w.write(&self.held)?;
-        w.write(&self.queued)
+        w.write(&self.queued)?;
+        w.write(&self.control)?;
+        w.write(&self.low)
     }
 
     pub fn decode(&self, r: &mut Reader<'_>) -> Result<Self, retroflux_sdk::CoreError> {
         let page = r.read()?;
         let held = r.read()?;
         let queued = r.read()?;
+        let control = r.read()?;
+        let low = r.read()?;
         if page > 7 || queued > QUEUE {
             return Err("invalid Pico state".into());
         }
@@ -168,6 +221,8 @@ impl Pico {
             page,
             held,
             queued,
+            control,
+            low,
             version: self.version,
         })
     }
@@ -227,18 +282,56 @@ mod tests {
         assert_eq!(pico.read(0), None);
     }
 
+    fn play(pico: &mut Pico, bytes: u64) {
+        (1..=bytes * LINES_PER_BYTE).for_each(|line| pico.play(line));
+    }
+
     #[test]
     fn queued_speech_takes_up_space_until_it_is_played() {
         let mut pico = Pico::new(Region::America);
-        let free = |pico: &Pico| pico.read(0x11).unwrap() & 0x3f;
-        assert_eq!(free(&pico), 63);
-        pico.write(0x10);
-        pico.write(0x11);
-        assert_eq!(free(&pico), 61);
-        (0..100).for_each(|_| pico.write(0x10));
-        assert_eq!(free(&pico), 0);
-        pico.update(Tablet::default());
-        assert_eq!(free(&pico), 63);
+        let state = |pico: &Pico| [0x10, 0x11, 0x12].map(|a| pico.read(a).unwrap());
+        assert_eq!(state(&pico), [0, 63, 0x80]);
+        pico.write(0x10, 0);
+        pico.write(0x11, 0);
+        assert_eq!(state(&pico), [0, 61, 0]);
+        (0..100).for_each(|_| pico.write(0x10, 0));
+        assert_eq!(state(&pico), [0, 0, 0]);
+        play(&mut pico, 62);
+        assert_eq!(state(&pico), [0, 62, 0]);
+        play(&mut pico, 1);
+        assert_eq!(state(&pico), [0, 63, 0x80]);
+    }
+
+    #[test]
+    fn a_queue_that_runs_low_interrupts_if_it_may() {
+        for (control, level) in [(0x49, INTERRUPT), (0x09, 0)] {
+            let mut pico = Pico::new(Region::America);
+            pico.write(0x12, control);
+            play(&mut pico, 1);
+            assert_eq!(pico.irq(), 0, "nothing was playing");
+            (0..18).for_each(|_| pico.write(0x10, 0));
+            play(&mut pico, 2);
+            assert_eq!(pico.irq(), 0);
+            play(&mut pico, 1);
+            assert_eq!(pico.irq(), level);
+            pico.acknowledge();
+            assert_eq!(pico.irq(), 0);
+            play(&mut pico, 1);
+            assert_eq!(pico.irq(), level);
+        }
+    }
+
+    #[test]
+    fn a_reset_forgets_the_queue_and_its_interrupt() {
+        let mut pico = Pico::new(Region::America);
+        pico.write(0x12, 0x49);
+        pico.write(0x13, 0xc6);
+        assert_eq!([pico.read(0x12), pico.read(0x13)], [Some(0xc9), Some(0xc6)]);
+        (0..10).for_each(|_| pico.write(0x10, 0));
+        play(&mut pico, 1);
+        assert_eq!(pico.irq(), INTERRUPT);
+        pico.write(0x12, 0xc9);
+        assert_eq!([pico.irq(), pico.read(0x11).unwrap()], [0, 63]);
     }
 
     #[test]

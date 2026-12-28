@@ -89,7 +89,8 @@ Sega Pico cartridges are recognized by their header. The pen follows the
 libretro pointer; touch or left-click to press it. Right-click for the red
 button and use the wheel to turn pages. On a pad, A presses the pen, B the red
 button, and L and R turn pages. Recorded speech is silent, as it is in Genesis
-Plus GX, and a few games wait for it forever.
+Plus GX. Unlike there, games are still told that it plays, so the ones that wait
+for it carry on.
 
 **v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
 Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis

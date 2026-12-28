@@ -15,7 +15,7 @@ use crate::{
     mcd::{self, Mcd},
     mode5::{LINE, Vdp},
     pad::Pad,
-    pico::{Pico, Tablet},
+    pico::{self, Pico, Tablet},
     reset::ResetClock,
     sound::Sound,
     svp::Svp,
@@ -238,6 +238,9 @@ impl Genesis {
         if let Some(svp) = &mut b.board.svp {
             svp.reset();
         }
+        if let Some(pico) = &mut b.pico {
+            pico.reset();
+        }
         // The button resets the console alone.
         if let Some(mcd) = &mut b.mcd {
             mcd.wake_main();
@@ -297,6 +300,9 @@ impl Genesis {
                 .irq(start + line * LINE, Owner::Z80, self.bus.zirq.into(), 0);
             self.bus.zirq = false;
             self.bus.track_gun();
+            if let Some(pico) = &mut self.bus.pico {
+                pico.play(line);
+            }
         }
         let b = &mut self.bus;
         for (at, sample) in b.fm.finish_frame(self.deadline) {
@@ -1127,7 +1133,7 @@ impl Bus {
                 self.wait += 7;
                 self.local_write(at + self.wait, a, v)
             }
-            0x800000..=0x80ffff if let Some(pico) = &mut self.pico => pico.write(a),
+            0x800000..=0x80ffff if let Some(pico) = &mut self.pico => pico.write(a, v),
             0xa10000..=0xa1ffff if self.pico.is_some() => (),
             0xa10000..=0xa1001f if a & 1 != 0 => self.io_write(at, (a as usize >> 1) & 15, v),
             0xa11100..=0xa111ff if a & 1 == 0 => self.request = v & 1 != 0,
@@ -1219,9 +1225,16 @@ impl m68k::Bus for Bus {
         self.slice_end
     }
     fn irq(&self) -> u8 {
-        self.video.irq()
+        let speech = self.pico.as_ref().map_or(0, Pico::irq);
+        self.video.irq().max(speech)
     }
-    fn acknowledge(&mut self, _level: u8) {
+    fn acknowledge(&mut self, level: u8) {
+        if let Some(pico) = &mut self.pico
+            && level == pico::INTERRUPT
+        {
+            pico.acknowledge();
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         let irq = self.video.irq();
         self.video.acknowledge();
@@ -2148,6 +2161,59 @@ mod tests {
         restored.restore(Reader::new(&state)).unwrap();
         assert_eq!(snapshot(&restored), state);
         assert_eq!(restored.bus.pico.unwrap().read(0x0d), Some(1));
+    }
+
+    #[test]
+    fn a_reset_silences_the_speech_of_a_pico() {
+        let mut m = Genesis::pico(&[0; 1024], Region::Japan);
+        let pico = m.bus.pico.as_mut().unwrap();
+        pico.write(0x12, 0x40);
+        pico.write(0x10, 0);
+        (0..8).for_each(|line| pico.play(line));
+        pico.write(0x10, 0);
+        assert_eq!((pico.irq(), pico.read(0x11)), (3, Some(62)));
+        m.reset();
+        let pico = m.bus.pico.as_ref().unwrap();
+        assert_eq!((pico.irq(), pico.read(0x11)), (0, Some(63)));
+        assert_eq!(pico.read(0x12).unwrap() & 0x40, 0);
+    }
+
+    #[test]
+    fn a_pico_game_feeds_its_speech_from_interrupts() {
+        let mut rom = vec![0; 0x400];
+        rom[..8].copy_from_slice(&[0, 0xff, 0, 0, 0, 0, 2, 0]);
+        rom[0x6c..0x70].copy_from_slice(&[0, 0, 3, 0]); // level 3
+        let mut put = |at: usize, words: &[u16]| {
+            for (bytes, word) in rom[at..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
+                *bytes = word.to_be_bytes();
+            }
+        };
+        put(
+            0x200,
+            &[
+                0x33fc, 0x49c6, 0x0080, 0x0012, // MOVE.W #$49c6,$800012
+                0x33fc, 0, 0x0080, 0x0010, // MOVE.W #0,$800010
+                0x46fc, 0x2000, // MOVE #$2000,SR
+                0x60fe, // BRA to self
+            ],
+        );
+        put(
+            0x300,
+            &[
+                0x5279, 0x00ff, 0x0000, // ADDQ.W #1,$ff0000
+                0x33fc, 0, 0x0080, 0x0010, // MOVE.W #0,$800010
+                0x4e73, // RTE
+            ],
+        );
+        let mut pico = Genesis::pico(&rom, Region::Japan);
+        for _ in 0..10 {
+            pico.frame([0; 4], &mut Vec::new());
+        }
+        let served = u16::from_be_bytes([pico.bus.ram[0], pico.bus.ram[1]]);
+        // Each brings two bytes, so they keep up with the chip at half its pace.
+        assert!((280..340).contains(&served), "{served} interrupts");
+        let free = pico.bus.pico.as_ref().unwrap().read(0x11).unwrap();
+        assert!((45..50).contains(&free), "{free} bytes free");
     }
 
     #[test]
