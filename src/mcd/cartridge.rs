@@ -35,6 +35,16 @@ pub(crate) fn format_save(save: &mut [u8]) {
 }
 
 impl Io {
+    pub(super) fn store_save(&mut self, at: usize, value: u8) {
+        self.save[at] = value;
+        self.unsaved = true;
+    }
+
+    /// The backup RAM, if it may have changed since the last call.
+    pub fn take_unsaved(&mut self) -> Option<&[u8]> {
+        std::mem::take(&mut self.unsaved).then_some(&self.save[..])
+    }
+
     /// Only the low byte lane is connected.
     pub(super) fn cartridge_read(&self, a: u32) -> u8 {
         if a & 1 == 0 {
@@ -53,7 +63,7 @@ impl Io {
         }
         match a & 0x700000 {
             0x600000 if self.gate.unprotected => {
-                self.save[INTERNAL + (a as usize >> 1) % EXTERNAL] = value;
+                self.store_save(INTERNAL + (a as usize >> 1) % EXTERNAL, value);
             }
             0x700000 => self.gate.unprotected = value & 1 != 0,
             _ => (),

@@ -254,6 +254,9 @@ impl<const SUB: bool> Cpu<SUB> {
         let target = if word {
             self.displaced(bus, self.pc)
         } else {
+            if !link && disp.wrapping_neg() <= spin::REACH {
+                self.loop_back();
+            }
             self.pc.wrapping_add(disp)
         };
         self.jump(bus, target, link)

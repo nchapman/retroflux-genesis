@@ -355,6 +355,29 @@ impl Z80 {
     }
 
     /// One instruction, one block iteration, one HALT fetch, or interrupt entry.
+    pub(crate) fn pc(&self) -> u16 {
+        self.pc
+    }
+
+    /// Run up to `end` if all that has happened since `before`, one instruction
+    /// ago, is a wait: HALT, or a jump to itself. The caller must know that
+    /// no interrupt can arrive until then.
+    pub(crate) fn wait_in_place(&mut self, before: &Self, end: u64) {
+        let same = Self {
+            ticks: self.ticks,
+            r: self.r,
+            ..*before
+        };
+        let time = self.ticks - before.ticks;
+        if *self != same || time == 0 || self.ticks >= end {
+            return;
+        }
+        let passes = (end - self.ticks).div_ceil(time);
+        self.ticks += passes * time;
+        let refreshes = self.r.wrapping_sub(before.r).wrapping_mul(passes as u8);
+        self.r = (self.r & 0x80) | (self.r.wrapping_add(refreshes) & 0x7f);
+    }
+
     pub(crate) fn step(&mut self, bus: &mut impl Bus) {
         // Only this boundary samples IRQ. EI protects the entire next prefix
         // chain, but neither a subsequent block iteration nor an NMI.

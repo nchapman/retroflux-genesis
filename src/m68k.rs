@@ -8,6 +8,7 @@ mod alu;
 mod control;
 mod decode;
 mod ea;
+mod spin;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -24,6 +25,10 @@ pub(crate) trait Bus {
     #[cfg(feature = "diagnostics")]
     fn trace_refresh(&mut self, _at: u64, _wait: u64) {}
     fn instruction(&mut self, _at: u64, _duration: u64) {}
+    /// Read a word of the program.
+    fn fetch16(&mut self, at: u64, addr: u32, pc: u32) -> u16 {
+        self.read16(at, addr, pc)
+    }
     fn read8(&mut self, at: u64, addr: u32, pc: u32) -> u8;
     fn read16(&mut self, at: u64, addr: u32, pc: u32) -> u16;
     fn write8(&mut self, at: u64, addr: u32, value: u8);
@@ -35,9 +40,22 @@ pub(crate) trait Bus {
     fn request(&mut self, level: u8);
     fn slice_end(&self) -> u64;
     fn acknowledge(&mut self, level: u8);
+    /// Begin to notice accesses with side effects or changing results.
+    fn watch(&mut self, _at: u64) {}
+    /// Until when doing the same again as since `watch` can change nothing.
+    /// Zero for the rest of a pass that a new timeslice interrupts.
+    fn steady_until(&self, _at: u64) -> u64 {
+        0
+    }
+    /// That much time has passed in doing the same again.
+    fn skipped(&mut self, _time: u64) {}
     /// The CPU has counted in a data register, so that a loop it is in ends
     /// by itself. Skipping such a loop would lose time.
     fn counted(&mut self) {}
+    /// Whether some memory won't answer the next instruction.
+    fn withheld(&self) -> bool {
+        false
+    }
     /// Whether the instruction met memory that never answered. The CPU then
     /// starts it again later, as if it had not run.
     fn unanswered(&self) -> bool {
@@ -75,6 +93,7 @@ pub(crate) struct Cpu<const SUB: bool> {
     address_frame: bool,
     non_instruction: bool,
     delayed_irq: u8,
+    spin: spin::Spin,
 }
 
 pub(crate) type M68k = Cpu<false>;
@@ -97,6 +116,7 @@ impl<const SUB: bool> Default for Cpu<SUB> {
             address_frame: false,
             non_instruction: false,
             delayed_irq: 0,
+            spin: spin::Spin::default(),
         }
     }
 }
@@ -134,6 +154,7 @@ impl<const SUB: bool> State for Cpu<SUB> {
             address_frame: r.read()?,
             non_instruction: r.read()?,
             delayed_irq: r.read()?,
+            spin: spin::Spin::default(),
         };
         if cpu.sr & !0xa71f != 0
             || cpu.delayed_irq > 7
@@ -258,7 +279,7 @@ impl<const SUB: bool> Cpu<SUB> {
         }
         #[cfg(feature = "diagnostics")]
         bus.trace_pc(Some(self.pc & ADDRESS));
-        let before = SUB.then_some((self.r, self.other_sp, self.pc, self.sr));
+        let before = (SUB && bus.withheld()).then_some((self.r, self.other_sp, self.pc, self.sr));
         let op = self.fetch(bus);
         count!(main);
         if dispatch != self.ticks {
@@ -311,10 +332,12 @@ impl<const SUB: bool> Cpu<SUB> {
         }
         // Branch handlers can subtract two cycles before charging the base.
         self.ticks = self.ticks.wrapping_add(duration);
+        self.watch(bus, dispatch);
     }
 
     // Long-running instructions can span a bus refresh without stalling.
     fn variable_cycles(&mut self, cycles: u32) {
+        self.unwatch();
         self.ticks += u64::from(cycles) * Self::CLOCK;
         if !SUB && self.ticks >= self.refresh {
             self.refresh += Self::REFRESH;

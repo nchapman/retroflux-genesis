@@ -679,7 +679,10 @@ impl Emulator for Core {
                 m.draw(tablet(frame, pads[0]));
                 frame.copy_save_ram_into(m.save_ram_mut())?;
                 m.frame(pads, &mut self.audio);
-                frame.copy_save_ram_from(m.save_ram())?;
+                // Copying half a megabyte takes a while.
+                if let Some(save) = m.take_unsaved() {
+                    frame.copy_save_ram_from(save)?;
+                }
             }
             Hardware::Fixture(_) => unreachable!(),
         }

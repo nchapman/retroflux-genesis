@@ -107,11 +107,19 @@ pub(crate) struct Io {
     bios: Box<[u8]>,
     /// Internal backup RAM, then the backup cartridge.
     pub save: Box<[u8]>,
+    /// The host's copy of `save` is out of date.
+    unsaved: bool,
     pub disc: Disc,
     /// Duration of the sub CPU's current instruction, and the end of its
     /// timeslice.
     duration: u64,
     until: u64,
+    /// Until when the main CPU leaves the unit's memory alone.
+    horizon: u64,
+    /// Until when the sub CPU's reads since `watched` give the same results.
+    /// Anything but a read makes it zero.
+    steady: u64,
+    watched: (u64, gate::Poll),
     /// When the sub CPU released the main CPU from polling.
     woken: Option<u64>,
     /// When a finished transfer or drawing released the sub CPU from polling.
@@ -152,9 +160,13 @@ impl Mcd {
                 word: crate::boxed(),
                 bios,
                 save,
+                unsaved: true,
                 disc,
                 duration: 0,
                 until: 0,
+                horizon: 0,
+                steady: 0,
+                watched: Default::default(),
                 woken: None,
                 resume: None,
             },
@@ -268,6 +280,7 @@ impl Mcd {
     pub fn run(&mut self, target: u64) -> Option<u64> {
         if self.cpu.ticks < target {
             self.wake(target);
+            self.io.begin_slice(target);
             while self.cpu.ticks < target && self.io.woken.is_none() {
                 self.step(target);
             }
@@ -277,6 +290,7 @@ impl Mcd {
 
     /// Continue a timeslice by one instruction, as `run` does.
     pub fn run_one(&mut self, target: u64) -> Option<u64> {
+        self.io.begin_slice(0);
         if self.cpu.ticks < target {
             if self.idle() {
                 self.cpu.ticks = target;

@@ -116,7 +116,7 @@ impl Io {
     }
 
     /// Whether the main CPU has all of word RAM.
-    fn locked(&self) -> bool {
+    pub(super) fn locked(&self) -> bool {
         !self.gate.split() && self.gate.returned()
     }
 
@@ -174,7 +174,7 @@ impl Io {
                 let i = self.sub_word(a);
                 self.word[i] = value;
             }
-            14 if a & 1 != 0 => self.save[(a as usize >> 1) & 0x1fff] = value,
+            14 if a & 1 != 0 => self.store_save((a as usize >> 1) & 0x1fff, value),
             _ => (),
         }
     }
@@ -198,7 +198,7 @@ impl Io {
                 let i = self.sub_word(a);
                 set_word(&mut self.word[..], i, value);
             }
-            14 => self.save[(a as usize >> 1) & 0x1fff] = value as u8,
+            14 => self.store_save((a as usize >> 1) & 0x1fff, value as u8),
             _ => (),
         }
     }

@@ -53,6 +53,10 @@ pub(crate) struct Bus {
     unmasked: u8,
     // End of the 68000's current timeslice.
     slice_end: u64,
+    // Until when only the 68000 can change memory or raise an interrupt.
+    horizon: u64,
+    // The 68000 has used something other than memory, or written to it.
+    disturbed: bool,
     wait: u64,
     dispatch: u64,
     duration: u64,
@@ -106,6 +110,8 @@ impl Genesis {
             main_pc: 0,
             unmasked: 0,
             slice_end: 0,
+            horizon: 0,
+            disturbed: false,
             wait: 0,
             dispatch: 0,
             duration: 0,
@@ -218,6 +224,14 @@ impl Genesis {
         match &self.bus.mcd {
             Some(mcd) => &mcd.io.save,
             None => &self.bus.board.save,
+        }
+    }
+
+    /// The save RAM, unless it is sure to be as it was at the last call.
+    pub fn take_unsaved(&mut self) -> Option<&[u8]> {
+        match &mut self.bus.mcd {
+            Some(mcd) => mcd.io.take_unsaved(),
+            None => Some(&self.bus.board.save),
         }
     }
 
@@ -362,6 +376,9 @@ impl Genesis {
         // also cross it and leave it due. On any other line, the video has no
         // event until the slice ends.
         let quiet = end % FRAME > LINE || end.is_multiple_of(FRAME);
+        self.bus.horizon = if quiet { end } else { 0 };
+        // Memory may have changed since the last timeslice.
+        self.bus.disturbed = true;
         if self.main.ticks < end {
             self.main.poll(&mut self.bus);
         }
@@ -410,7 +427,9 @@ impl Genesis {
     fn run_sub(&mut self, end: u64) {
         let b = &mut self.bus;
         b.main_pc = self.main.pc();
+        let mut parked = None;
         while self.sub.ticks < end {
+            let pc = self.sub.pc();
             self.sub.step(b);
             b.zphase = 0;
             self.sub.ticks += std::mem::take(&mut b.wait);
@@ -418,6 +437,16 @@ impl Genesis {
                 // Both CPUs resume together at the precomputed release of
                 // an external DMA spanning multiple VDP batches.
                 self.sub.ticks = self.main.ticks;
+            }
+            // Drivers wait for interrupts in a jump to itself. Fetches from
+            // the Z80's own RAM have no wait states or side effects.
+            if self.sub.pc() == pc && pc < 0x4000 && !cfg!(feature = "diagnostics") {
+                if let Some(before) = &parked {
+                    self.sub.wait_in_place(before, end);
+                }
+                parked = Some(self.sub.clone());
+            } else {
+                parked = None;
             }
         }
     }
@@ -729,7 +758,6 @@ impl Bus {
         }
     }
     /// The Sega CD's memory and registers.
-    #[cold]
     fn cd_read(&mut self, at: u64, a: u32, pc: u32) -> u16 {
         let access = self.cd_access(at, pc);
         let value = self.mcd.as_mut().and_then(|mcd| match a {
@@ -740,7 +768,6 @@ impl Bus {
         });
         value.unwrap_or_else(|| self.undriven(pc))
     }
-    #[cold]
     fn cd_read8(&mut self, at: u64, a: u32, pc: u32) -> u8 {
         let access = self.cd_access(at, pc);
         if a > 0x7fffff
@@ -978,6 +1005,25 @@ impl Bus {
             .event(ticks, Action::Read(self.main_mapping(a), value));
     }
 
+    /// Word reads of anything but plain memory.
+    fn read_device(&mut self, at: u64, a: u32, pc: u32) -> u16 {
+        self.disturbed = true;
+        match a {
+            0x400000..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => {
+                self.cd_read(at, a, pc)
+            }
+            0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
+                u16::from_be_bytes([a, a | 1].map(|a| self.pico_read(a, pc)))
+            }
+            0xa00000..=0xa0ffff if !self.granted() => self.undriven(pc),
+            0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
+            0xa11100..=0xa111ff => self.bus_ack(pc),
+            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a, pc),
+            0x380000..=0x3fffff if self.board.j_cart => self.j_cart_read(at),
+            0x400000..=0xdfffff if !self.board.drives(a) => self.unmapped(a, pc),
+            _ => self.data_word(a),
+        }
+    }
     // Word operations can use byte handlers without issuing extra attempts.
     fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
@@ -1079,6 +1125,12 @@ impl m68k::Bus for Bus {
     fn request(&mut self, level: u8) {
         self.video.request(level);
     }
+    fn watch(&mut self, _at: u64) {
+        self.disturbed = false;
+    }
+    fn steady_until(&self, _at: u64) -> u64 {
+        if self.disturbed { 0 } else { self.horizon }
+    }
     fn counted(&mut self) {
         if let Some(mcd) = &mut self.mcd {
             mcd.main_counted();
@@ -1100,6 +1152,21 @@ impl m68k::Bus for Bus {
     }
     fn read8(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         count!(short_read);
+        let a = addr & 0xffffff;
+        #[cfg(not(feature = "diagnostics"))]
+        if a >= 0xe00000 {
+            return self.ram[a as u16 as usize];
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        if a < 0x400000
+            && let Some(mcd) = &self.mcd
+        {
+            let word = mcd.io.main_peek(a & !1);
+            return word.unwrap_or_else(|| self.undriven(pc)).to_be_bytes()[a as usize & 1];
+        }
+        if a >= 0x380000 || self.board.direct_word(a & !1).is_none() {
+            self.disturbed = true;
+        }
         // GX mem68k.c m68k_read_bus_8: only a byte access on the undriven
         // upper lane sees the instruction stream. Word reads return D0 alone.
         let v = if addr & 1 == 0 && !self.board.j_cart && self.board.serial_reads(addr & 0xffffff) {
@@ -1118,17 +1185,11 @@ impl m68k::Bus for Bus {
             // Most reads are program fetches or work RAM.
             0..0x380000 if let Some(word) = self.board.direct_word(a) => word,
             0xe00000.. => self.ram_word(a),
-            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_read(at, a, pc),
-            0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
-                u16::from_be_bytes([a, a | 1].map(|a| self.pico_read(a, pc)))
-            }
-            0xa00000..=0xa0ffff if !self.granted() => self.undriven(pc),
-            0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
-            0xa11100..=0xa111ff => self.bus_ack(pc),
-            0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a, pc),
-            0x380000..=0x3fffff if self.board.j_cart => self.j_cart_read(at),
-            0x400000..=0xdfffff if !self.board.drives(a) => self.unmapped(a, pc),
-            _ => self.data_word(a),
+            0..0x400000 if let Some(mcd) = &self.mcd => mcd
+                .io
+                .main_peek(a & !1)
+                .unwrap_or_else(|| self.undriven(pc)),
+            _ => self.read_device(at, a, pc),
         };
         #[cfg(feature = "diagnostics")]
         self.trace_read(at, a, Word(value));
@@ -1136,6 +1197,7 @@ impl m68k::Bus for Bus {
     }
     fn write8(&mut self, at: u64, addr: u32, v: u8) {
         count!(short_write);
+        self.disturbed = true;
         #[cfg(feature = "diagnostics")]
         self.probe.event(
             at,
@@ -1145,6 +1207,7 @@ impl m68k::Bus for Bus {
     }
     fn write16(&mut self, at: u64, addr: u32, v: u16) {
         count!(long_write);
+        self.disturbed = true;
         let a = addr & 0xffffff;
         #[cfg(feature = "diagnostics")]
         self.probe

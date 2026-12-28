@@ -304,3 +304,38 @@ fn prefix_only_memory_yields_to_machine() {
     cpu.step(&mut bus);
     assert_eq!((cpu.pc, cpu.r, cpu.ticks), (0x4567, 0x80, 65536 * 4 * 15));
 }
+
+#[test]
+fn waiting_in_place_matches_running_every_instruction() {
+    // JR to itself, JP (HL) to itself, DD-prefixed JP (IX), HALT, and a block
+    // copy, which returns to itself but isn't a wait.
+    let programs: [&[u8]; 5] = [
+        &[0x18, 0xfe],
+        &[0xe9],
+        &[0xdd, 0xe9],
+        &[0x76],
+        &[0xed, 0xb0],
+    ];
+    for code in programs {
+        let start = Z80 {
+            r: 0xfd,
+            bc: 300,
+            de: 0x8000,
+            hl: if code == [0xed, 0xb0] { 0x9000 } else { 0 },
+            ..Z80::default()
+        };
+        let (mut slow, mut fast) = (start.clone(), start);
+        let (mut slow_bus, mut fast_bus) = (TestBus::new(code), TestBus::new(code));
+        for end in [3420, 6840, 7000, 40000] {
+            while slow.ticks < end {
+                slow.step(&mut slow_bus);
+            }
+            while fast.ticks < end {
+                let before = fast.clone();
+                fast.step(&mut fast_bus);
+                fast.wait_in_place(&before, end);
+            }
+            assert_eq!(fast, slow, "{code:x?} until {end}");
+        }
+    }
+}

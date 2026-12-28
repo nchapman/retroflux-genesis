@@ -1,8 +1,9 @@
 //! The unit as its own CPU sees it, from GX scd.c. See the parent module for
 //! its license.
 use super::{
-    Io,
+    Io, PRG_BYTES,
     gate::{self, TICK},
+    memory::word,
 };
 use crate::m68k;
 
@@ -55,6 +56,26 @@ impl Io {
             let colour = (colours >> (((bits >> i) & 1) * 4)) & 15;
             pixels | (colour << (4 * i))
         })
+    }
+
+    /// The main CPU may have changed memory, and leaves it alone until `end`.
+    pub(super) fn begin_slice(&mut self, end: u64) {
+        self.horizon = end;
+        self.steady = 0;
+    }
+
+    /// Note a read of a register that may not give the same result again.
+    fn steady_read(&mut self, a: u32) {
+        // Only the CPUs change the memory mode and what they tell each other.
+        if a & 0x8000 != 0 && !matches!(a & 0x1ff, 0..4 | 0x0e..0x30) {
+            self.steady = 0;
+        }
+    }
+
+    fn pcm_read(&mut self, a: u32, at: u64) -> u8 {
+        let value = self.pcm.read((a >> 1) & 0x1fff, at);
+        self.steady = self.steady.min(self.pcm.steady_until());
+        value
     }
 
     fn register8(&mut self, a: u32, at: u64, pc: u32) -> u8 {
@@ -254,6 +275,16 @@ impl m68k::Bus for Io {
         self.duration = duration;
     }
 
+    #[inline]
+    fn fetch16(&mut self, at: u64, a: u32, pc: u32) -> u16 {
+        // Nearly every program runs from its own RAM.
+        if a < PRG_BYTES as u32 {
+            word(&self.prg[..], a as usize)
+        } else {
+            self.read16(at, a, pc)
+        }
+    }
+
     fn read8(&mut self, at: u64, a: u32, pc: u32) -> u8 {
         if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
@@ -261,10 +292,11 @@ impl m68k::Bus for Io {
         }
         let side = a as usize & 1;
         if (a >> 16) & 15 == 15 {
+            self.steady_read(a);
             if a & 0x8000 != 0 {
                 return self.register8(a & 0x1ff, at, pc);
             } else if a & 1 != 0 {
-                return self.pcm.read((a >> 1) & 0x1fff, at);
+                return self.pcm_read(a, at);
             }
         }
         let word = self.sub_peek(a).unwrap_or_else(|| self.undriven(pc));
@@ -277,16 +309,18 @@ impl m68k::Bus for Io {
             return 0xffff;
         }
         if (a >> 16) & 15 == 15 {
+            self.steady_read(a);
             return if a & 0x8000 != 0 {
                 self.register(a & 0x1fe, at, pc)
             } else {
-                self.pcm.read((a >> 1) & 0x1fff, at).into()
+                self.pcm_read(a, at).into()
             };
         }
         self.sub_peek(a).unwrap_or_else(|| self.undriven(pc))
     }
 
     fn write8(&mut self, at: u64, a: u32, value: u8) {
+        self.steady = 0;
         if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
         } else if (a >> 16) & 15 != 15 {
@@ -299,6 +333,7 @@ impl m68k::Bus for Io {
     }
 
     fn write16(&mut self, at: u64, a: u32, value: u16) {
+        self.steady = 0;
         if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
         } else if (a >> 16) & 15 != 15 {
@@ -331,8 +366,33 @@ impl m68k::Bus for Io {
         }
     }
 
+    fn watch(&mut self, at: u64) {
+        self.steady = self.horizon;
+        self.watched = (at, self.gate.sub_poll);
+    }
+
+    fn steady_until(&self, at: u64) -> u64 {
+        // A repeat must not bring the CPU any closer to sleeping.
+        let (start, poll) = self.watched;
+        if self.gate.sub_poll == poll || self.gate.sub_poll == poll.later(at - start) {
+            self.steady
+        } else {
+            0
+        }
+    }
+
+    fn skipped(&mut self, time: u64) {
+        if self.gate.sub_poll != self.watched.1 {
+            self.gate.sub_poll = self.gate.sub_poll.later(time);
+        }
+    }
+
     fn counted(&mut self) {
         self.gate.sub_poll.forget(!0);
+    }
+
+    fn withheld(&self) -> bool {
+        self.locked()
     }
 
     fn unanswered(&self) -> bool {

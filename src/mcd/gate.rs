@@ -12,7 +12,7 @@ pub(super) const TICK: u64 = 1536;
 
 /// Watches for a loop that reads the same register at the same address, so
 /// that a CPU can sleep until the other one changes the register.
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Poll {
     registers: u32,
     pub until: u64,
@@ -39,6 +39,14 @@ impl Poll {
         self.until = at + window;
         self.pc = pc;
         false
+    }
+
+    /// The same state after everything has happened again `time` later.
+    pub fn later(self, time: u64) -> Self {
+        Self {
+            until: self.until + time,
+            ..self
+        }
     }
 
     pub fn forget(&mut self, registers: u32) {

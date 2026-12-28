@@ -184,6 +184,11 @@ impl Pcm {
         }
     }
 
+    /// When the next sample can change what the chip reads as.
+    pub fn steady_until(&self) -> u64 {
+        self.at + 1
+    }
+
     pub fn read(&mut self, a: u32, now: u64) -> u8 {
         self.sync(now);
         match a {

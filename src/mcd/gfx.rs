@@ -8,6 +8,8 @@ use retroflux_state::{Reader, State, Writer};
 
 /// Fraction bits in a position on the stamp map.
 const FRACTION: u32 = 11;
+/// The priority mode's bits in the memory mode register.
+const PRIORITY: u8 = 0x18;
 /// The register's busy flag, in its high byte.
 const BUSY: u8 = 0x80;
 
@@ -68,7 +70,7 @@ const LAYOUTS: [Layout; 4] = {
 };
 
 /// Undo a stamp's flip and rotation for coordinates from 0 to `mask`.
-fn turn(flags: u32, mask: u32, x: u32, y: u32) -> (u32, u32) {
+const fn turn(flags: u32, mask: u32, x: u32, y: u32) -> (u32, u32) {
     let (mut x, mut y) = (x & mask, y & mask);
     if flags & 4 != 0 {
         x ^= mask;
@@ -81,6 +83,98 @@ fn turn(flags: u32, mask: u32, x: u32, y: u32) -> (u32, u32) {
         (x, y) = (y ^ mask, x);
     }
     (x, y)
+}
+
+/// Where a pixel of a turned stamp is in its data, by the stamp's flags, row
+/// and column. Tiles go down each column of the stamp, and pixels along each
+/// row of a tile.
+const fn places<const N: usize>(side: u32) -> [[u16; N]; 8] {
+    let mut table = [[0; N]; 8];
+    let mut i = 0;
+    while i < 8 * N as u32 {
+        let (flags, x, y) = (i / N as u32, i % side, i % N as u32 / side);
+        let (px, py) = turn(flags, 7, x, y);
+        let (column, row) = turn(flags, side / 8 - 1, x / 8, y / 8);
+        let tile = row + column * (side / 8);
+        table[flags as usize][(y * side + x) as usize] = ((tile << 6) | (py << 3) | px) as u16;
+        i += 1;
+    }
+    table
+}
+static SMALL_PLACES: [[u16; 256]; 8] = places(16);
+static LARGE_PLACES: [[u16; 1024]; 8] = places(32);
+
+/// The stamps, as one line of the picture sees them.
+#[derive(Clone, Copy)]
+struct Stamps {
+    layout: Layout,
+    map: u32,
+}
+
+/// What stays the same along a line.
+struct Line {
+    stamps: Stamps,
+    range: u32,
+    priority: u8,
+    width: u32,
+    to: u32,
+    column: u32,
+}
+
+impl Line {
+    fn draw<const LARGE: bool, const BLEND: bool>(
+        self,
+        memory: &mut [u8; WORD_BYTES],
+        [mut x, mut y]: [u32; 2],
+        [dx, dy]: [u32; 2],
+    ) {
+        let mut to = self.to;
+        for _ in 0..self.width {
+            x &= self.range;
+            y &= self.range;
+            let pixel = self.stamps.pixel::<LARGE>(memory, x, y);
+            let cell = &mut memory[(to >> 1) as usize & (WORD_BYTES - 1)];
+            let new = if to & 1 != 0 {
+                (*cell & 0xf0) | pixel
+            } else {
+                (pixel << 4) | (*cell & 15)
+            };
+            *cell = if BLEND {
+                blend(self.priority, *cell, new)
+            } else {
+                new
+            };
+            to += if to & 7 == 7 { self.column } else { 1 };
+            x = x.wrapping_add(dx);
+            y = y.wrapping_add(dy);
+        }
+    }
+}
+
+impl Stamps {
+    #[inline(always)]
+    fn pixel<const LARGE: bool>(self, memory: &[u8; WORD_BYTES], x: u32, y: u32) -> u8 {
+        let layout = self.layout;
+        if (x | y) & !layout.range != 0 {
+            return 0;
+        }
+        let entry = (x >> layout.stamp_shift) | ((y >> layout.stamp_shift) << layout.map_shift);
+        let at = (self.map + 2 * entry) as usize & (WORD_BYTES - 1);
+        let stamp = usize::from(word(memory, at));
+        let number = stamp & if LARGE { 0x7fc } else { 0x7ff };
+        if number == 0 {
+            return 0;
+        }
+        let (x, y) = ((x >> FRACTION) as usize, (y >> FRACTION) as usize);
+        let place = if LARGE {
+            LARGE_PLACES[stamp >> 13][(y & 31) << 5 | (x & 31)]
+        } else {
+            SMALL_PLACES[stamp >> 13][(y & 15) << 4 | (x & 15)]
+        };
+        let index = (number << 8) | usize::from(place);
+        let pair = memory[(index >> 1) & (WORD_BYTES - 1)];
+        if index & 1 != 0 { pair & 15 } else { pair >> 4 }
+    }
 }
 
 impl Io {
@@ -147,7 +241,7 @@ impl Io {
         }
         self.gfx.trace = (self.gfx.trace + 8) & (WORD_BYTES as u32 - 1);
         let [x, y, dx, dy] = vector;
-        let [mut x, mut y] = [x, y].map(|v| u32::from(v) << 8);
+        let [x, y] = [x, y].map(|v| u32::from(v) << 8);
         let [dx, dy] = [dx, dy].map(|v| i32::from(v as i16) as u32);
 
         let layout = self.layout();
@@ -158,47 +252,26 @@ impl Io {
             0xff_ffff
         };
         let priority = self.gate.get8(3);
-        let mut to = self.gfx.start;
-        for _ in 0..self.width() {
-            x &= range;
-            y &= range;
-            let pixel = self.stamp_pixel(layout, control & 2 != 0, x, y);
-            let cell = &mut self.word[(to >> 1) as usize & (WORD_BYTES - 1)];
-            let new = if to & 1 != 0 {
-                (*cell & 0xf0) | pixel
-            } else {
-                (pixel << 4) | (*cell & 15)
-            };
-            *cell = blend(priority, *cell, new);
-            to += if to & 7 == 7 { self.gfx.column } else { 1 };
-            x = x.wrapping_add(dx);
-            y = y.wrapping_add(dy);
+        let line = Line {
+            stamps: Stamps {
+                layout,
+                map: self.gfx.map,
+            },
+            range,
+            priority,
+            width: self.width(),
+            to: self.gfx.start,
+            column: self.gfx.column,
+        };
+        // Choosing here rather than for each pixel is faster.
+        let large = control & 2 != 0;
+        match (large, priority & PRIORITY != 0) {
+            (false, false) => line.draw::<false, false>(&mut self.word, [x, y], [dx, dy]),
+            (false, true) => line.draw::<false, true>(&mut self.word, [x, y], [dx, dy]),
+            (true, false) => line.draw::<true, false>(&mut self.word, [x, y], [dx, dy]),
+            (true, true) => line.draw::<true, true>(&mut self.word, [x, y], [dx, dy]),
         }
         self.gfx.start += 8;
-    }
-
-    #[inline]
-    fn stamp_pixel(&self, layout: Layout, large: bool, x: u32, y: u32) -> u8 {
-        if (x | y) & !layout.range != 0 {
-            return 0;
-        }
-        let entry = (x >> layout.stamp_shift) | ((y >> layout.stamp_shift) << layout.map_shift);
-        let at = (self.gfx.map + 2 * entry) as usize & (WORD_BYTES - 1);
-        let stamp = u32::from(word(&self.word[..], at));
-        let number = stamp & if large { 0x7fc } else { 0x7ff };
-        if number == 0 {
-            return 0;
-        }
-        let flags = stamp >> 13;
-        // Tiles go down each column of the stamp, and pixels along each row
-        // of a tile.
-        let tiles = if large { 3 } else { 1 };
-        let (column, row) = turn(flags, tiles, x >> (FRACTION + 3), y >> (FRACTION + 3));
-        let (px, py) = turn(flags, 7, x >> FRACTION, y >> FRACTION);
-        let tile = row + column * (tiles + 1);
-        let index = (number << 8) | (tile << 6) | (py << 3) | px;
-        let pair = self.word[(index >> 1) as usize & (WORD_BYTES - 1)];
-        if index & 1 != 0 { pair & 15 } else { pair >> 4 }
     }
 }
 
@@ -227,7 +300,31 @@ impl State for Gfx {
 
 #[cfg(test)]
 mod tests {
-    use super::turn;
+    use super::{LARGE_PLACES, SMALL_PLACES, turn};
+
+    #[test]
+    fn tables_place_every_pixel_of_a_turned_stamp() {
+        // Unturned, the second tile is below the first.
+        assert_eq!(
+            (
+                SMALL_PLACES[0][1],
+                SMALL_PLACES[0][16],
+                SMALL_PLACES[0][8 * 16]
+            ),
+            (1, 8, 64)
+        );
+        assert_eq!(
+            (LARGE_PLACES[0][8], LARGE_PLACES[0][31 * 32 + 31]),
+            (4 * 64, 1023)
+        );
+        // Flipped both ways, the last pixel comes first.
+        assert_eq!((SMALL_PLACES[2][0], LARGE_PLACES[2][0]), (255, 1023));
+        for places in &LARGE_PLACES {
+            let mut seen = [false; 1024];
+            places.iter().for_each(|&at| seen[usize::from(at)] = true);
+            assert!(seen.iter().all(|&s| s));
+        }
+    }
 
     #[test]
     fn stamps_turn_after_flipping() {

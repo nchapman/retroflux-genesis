@@ -80,7 +80,7 @@ impl<const SUB: bool> Cpu<SUB> {
         if SUB {
             let pc = self.pc;
             self.pc = pc.wrapping_add(2);
-            return bus.read16(self.ticks, pc & 0xff_fffe, pc);
+            return bus.fetch16(self.ticks, pc & 0xff_fffe, pc);
         }
         // GX enables prefetch but disables address traps for program fetches.
         let value = if self.pc == self.pref_addr {
