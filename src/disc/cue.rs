@@ -33,6 +33,9 @@ fn open_sibling(path: &Path) -> Result<File, CoreError> {
     })
 }
 
+/// How many chunks of a WAVE file to look through for its samples.
+const WAVE_CHUNKS: usize = 1000;
+
 /// Where the samples start in a WAVE file.
 fn wave_data(file: &File) -> Option<i64> {
     let mut head = [0; 12];
@@ -41,7 +44,7 @@ fn wave_data(file: &File) -> Option<i64> {
         return None;
     }
     let mut at = 12;
-    loop {
+    for _ in 0..WAVE_CHUNKS {
         let mut chunk = [0; 8];
         read_at(file, at, &mut chunk).ok()?;
         at += 8;
@@ -51,6 +54,7 @@ fn wave_data(file: &File) -> Option<i64> {
         let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
         at += i64::from(size) + i64::from(size % 2);
     }
+    None
 }
 
 /// A name, which may be quoted, and what follows it.
@@ -311,6 +315,15 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         let bytes = b"RIFF\0\0\0\0WAVELIST\xff\xff\xff\xff";
         std::io::Write::write_all(&mut file, bytes).unwrap();
+        assert_eq!(wave_data(&file), None);
+    }
+
+    #[test]
+    fn a_wave_file_of_nothing_but_empty_chunks_ends_the_search() {
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, b"RIFF\0\0\0\0WAVE").unwrap();
+        // It takes no space on disk, but would take hours to look through.
+        file.set_len(1 << 40).unwrap();
         assert_eq!(wave_data(&file), None);
     }
 

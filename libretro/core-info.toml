@@ -1,7 +1,22 @@
 id = "retroflux_genesis"
 expected_name = "retroflux-genesis"
-display_name = "Sega - Master System / Game Gear / Genesis / Sega CD (retroflux-genesis)"
-systemname = "Master System / Game Gear / Genesis (Mega Drive) / Sega CD"
+display_name = "Sega - SG-1000 / Master System / Game Gear / Genesis / Pico / Sega CD (retroflux-genesis)"
+systemname = "SG-1000 / Master System / Game Gear / Genesis (Mega Drive) / Pico / Sega CD"
 license = "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)"
 supports_no_game = true
 savestate = true
+
+[[firmware]]
+name = "bios_CD_U.bin"
+description = "Sega CD BIOS for American discs"
+required = false
+
+[[firmware]]
+name = "bios_CD_J.bin"
+description = "Sega CD BIOS for Japanese discs"
+required = false
+
+[[firmware]]
+name = "bios_CD_E.bin"
+description = "Sega CD BIOS for European discs"
+required = false

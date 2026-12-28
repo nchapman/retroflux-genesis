@@ -54,7 +54,7 @@ depends = ["lock"]
 description = "Test with every feature, then as shipped: diagnostics turn some shortcuts off"
 run = [
     "cargo test --locked --workspace --all-features",
-    "cargo test --locked --lib",
+    "cargo test --locked --workspace",
 ]
 
 [tasks."fuzz:8bit"]

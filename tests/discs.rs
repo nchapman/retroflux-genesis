@@ -1,0 +1,139 @@
+//! Load CD images from real files, with the BIOS files that a frontend finds.
+use native_retroflux_genesis::Core;
+use retroflux_sdk::{Content, CoreError, NativeSession};
+use retroflux_test_host::TestHost;
+use std::path::{Path, PathBuf};
+
+const REGIONS: [(u8, &str); 3] = [
+    (0, "bios_CD_U.bin"),
+    (0xa1, "bios_CD_J.bin"),
+    (0x64, "bios_CD_E.bin"),
+];
+/// Where the backup cartridge starts in save memory, after the unit's own.
+const CARTRIDGE: usize = 0x2000;
+
+/// A BIOS that writes `name` to work RAM, then the first byte of the backup
+/// cartridge, which it replaces with $5A.
+fn bios(name: u8) -> Vec<u8> {
+    let mut rom = vec![0; 0x20000];
+    rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+    let code = [
+        0x13fc,
+        u16::from(name),
+        0xff,
+        0, // MOVE.B #name,$FF0000
+        0x13f9,
+        0x60,
+        1,
+        0xff,
+        1, // MOVE.B $600001,$FF0001
+        0x13fc,
+        1,
+        0x70,
+        1, // MOVE.B #1,$700001 allows writes
+        0x13fc,
+        0x5a,
+        0x60,
+        1,      // MOVE.B #$5A,$600001
+        0x60fe, // BRA to self
+    ];
+    for (to, word) in rom[0x200..].chunks_mut(2).zip(code) {
+        to.copy_from_slice(&u16::to_be_bytes(word));
+    }
+    rom
+}
+
+/// Write a disc with one data track and return its cue sheet.
+fn disc(folder: &Path, name: &str, region: u8) -> PathBuf {
+    let mut data = vec![0; 300 * 2048];
+    data[..14].copy_from_slice(b"SEGADISCSYSTEM");
+    data[0x20b] = region;
+    std::fs::write(folder.join(format!("{name}.bin")), data).unwrap();
+    let sheet = folder.join(format!("{name}.cue"));
+    let text =
+        format!("FILE \"{name}.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
+    std::fs::write(&sheet, text).unwrap();
+    sheet
+}
+
+fn load(path: &Path, firmware: &[(&str, &[u8])]) -> Result<TestHost<Core>, CoreError> {
+    let session = NativeSession::load_path(path, &[], firmware)?;
+    let empty = TestHost::<Core>::load(Content::None)?;
+    Ok(TestHost::from_session(
+        session,
+        empty.video,
+        empty.audio,
+        empty.av,
+    ))
+}
+
+/// Run every region's BIOS that a frontend could have.
+fn run(path: &Path) -> TestHost<Core> {
+    let files = REGIONS.map(|(_, name)| (name, bios(name.as_bytes()[8])));
+    let files = files.each_ref().map(|(name, bytes)| (*name, &bytes[..]));
+    let mut host = load(path, &files).unwrap();
+    host.run_frames(3).unwrap();
+    host
+}
+
+fn work_ram(host: &mut TestHost<Core>) -> [u8; 2] {
+    host.session().system_ram()[..2].try_into().unwrap()
+}
+
+#[test]
+fn a_disc_starts_the_bios_of_its_region() {
+    let folder = tempfile::tempdir().unwrap();
+    for (region, name) in REGIONS {
+        let mut host = run(&disc(folder.path(), "game", region));
+        assert_eq!(work_ram(&mut host)[0], name.as_bytes()[8], "{name}");
+    }
+}
+
+#[test]
+fn a_missing_bios_is_named() {
+    let folder = tempfile::tempdir().unwrap();
+    for (region, name) in REGIONS {
+        let error = load(&disc(folder.path(), "game", region), &[])
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}
+
+#[test]
+fn a_playlist_starts_its_first_disc() {
+    let folder = tempfile::tempdir().unwrap();
+    disc(folder.path(), "one", 0xa1);
+    disc(folder.path(), "two", 0x64);
+    let list = folder.path().join("game.m3u");
+    std::fs::write(&list, "#EXTM3U\n\none.cue\ntwo.cue\n").unwrap();
+    assert_eq!(work_ram(&mut run(&list))[0], b'J');
+}
+
+#[test]
+fn a_file_that_is_not_a_disc_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("game.iso");
+    std::fs::write(&path, [0x55; 4096]).unwrap();
+    let error = load(&path, &[]).err().unwrap();
+    assert!(error.to_string().contains("not a Sega CD image"), "{error}");
+}
+
+#[test]
+fn backup_memory_is_formatted_and_survives_a_reload() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = disc(folder.path(), "game", 0);
+    let mut host = run(&path);
+    assert_eq!(work_ram(&mut host)[1], 0, "a new cartridge is empty");
+    let save = host.save_ram().unwrap();
+    for end in [CARTRIDGE, save.len()] {
+        assert_eq!(&save[end - 32..end - 21], b"SEGA_CD_ROM");
+    }
+    assert_eq!(save[CARTRIDGE], 0x5a);
+
+    let mut host = run(&path);
+    host.restore_save_ram(&save).unwrap();
+    host.reset().unwrap();
+    host.run_frames(3).unwrap();
+    assert_eq!(work_ram(&mut host)[1], 0x5a);
+}
