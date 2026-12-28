@@ -102,10 +102,15 @@ impl Cdd {
         };
     }
 
-    /// Whether the drive has reached another block.
+    /// Whether the drive reaches another block within `cycles`.
+    pub fn due(&self, cycles: u64) -> bool {
+        self.clock + cycles as i64 * 3 >= BLOCK_CYCLES
+    }
+
+    /// Turn for `cycles`. Returns whether the drive has reached another block.
     pub fn tick(&mut self, cycles: u64) -> bool {
+        let due = self.due(cycles);
         self.clock += cycles as i64 * 3;
-        let due = self.clock >= BLOCK_CYCLES;
         if due {
             self.clock -= BLOCK_CYCLES;
         }

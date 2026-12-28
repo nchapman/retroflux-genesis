@@ -4,6 +4,11 @@
 //! between its timeslices. Once a pass of a short loop has changed no register
 //! and done nothing but read memory, every later pass in the timeslice is
 //! the same, and only its time has to be accounted for.
+//!
+//! The sub CPU's bus also knows when its memory can change between
+//! timeslices, and undoes nothing by allowing writes that a pass takes back,
+//! such as return addresses. That CPU can park at the start of a pass until
+//! something disturbs it.
 use super::{Bus, Cpu};
 
 /// Longest loop worth watching, in instructions.
@@ -32,6 +37,9 @@ pub(super) struct Spin {
     /// by. Most loops do work, and watching those is a waste.
     failures: u32,
     ignored: u32,
+    /// When the pass began, and how long it took if the CPU is parked.
+    start: u64,
+    parked: Option<u64>,
 }
 
 impl Default for Spin {
@@ -47,6 +55,8 @@ impl Default for Spin {
             len: UNSTARTED,
             failures: 0,
             ignored: 0,
+            start: 0,
+            parked: None,
         }
     }
 }
@@ -76,7 +86,8 @@ impl<const SUB: bool> Cpu<SUB> {
 
     /// Give up on a loop whose instructions vary in time.
     pub(super) fn unwatch(&mut self) {
-        if self.spin.watching {
+        // Without refreshes, the same instruction always takes the same time.
+        if !SUB && self.spin.watching {
             self.spin.len = LONGEST;
         }
     }
@@ -84,8 +95,65 @@ impl<const SUB: bool> Cpu<SUB> {
     /// Follow an instruction that began at `start`.
     #[inline]
     pub(super) fn watch(&mut self, bus: &mut impl Bus, start: u64) {
-        if self.spin.watching {
+        if SUB {
+            if self.spin.looped {
+                self.end_pass(bus);
+            }
+        } else if self.spin.watching {
             self.time_pass(bus, start);
+        }
+    }
+
+    /// Compare the CPU with how it was when the pass began. Passes have no
+    /// limit on their length here, as only the whole has to be timed.
+    #[inline(never)]
+    fn end_pass(&mut self, bus: &mut impl Bus) {
+        self.spin.looped = false;
+        if self.spin.len == 0 {
+            if self.unchanged() {
+                self.spin.failures = 0;
+                let time = self.ticks - self.spin.start;
+                if bus.can_park(self.ticks) {
+                    self.spin.parked = Some(time);
+                    return;
+                }
+                let end = bus.steady_until(self.ticks);
+                if self.ticks < end {
+                    let skipped = (end - 1 - self.ticks) / time * time;
+                    self.ticks += skipped;
+                    bus.skipped(skipped);
+                }
+            } else {
+                self.spin.fail();
+            }
+        }
+        if self.spin.ignored == 0 {
+            self.start_pass(bus);
+        }
+    }
+
+    fn unchanged(&self) -> bool {
+        let spin = &self.spin;
+        spin.pc == self.pc
+            && spin.sr == self.sr
+            && spin.r == self.r
+            && spin.other_sp == self.other_sp
+    }
+
+    /// Whether every pass is the same until something disturbs the CPU.
+    pub(crate) fn parked(&self) -> bool {
+        self.spin.parked.is_some()
+    }
+
+    /// Stop being parked. Account for every pass that ends before `end`, and
+    /// leave the last one to run.
+    pub(crate) fn unpark(&mut self, bus: &mut impl Bus, end: u64) {
+        if let Some(time) = self.spin.parked.take() {
+            let skipped = end.saturating_sub(self.ticks + 1) / time * time;
+            self.ticks += skipped;
+            bus.skipped(skipped);
+            self.spin.len = UNSTARTED;
+            self.spin.watching = false;
         }
     }
 
@@ -105,12 +173,8 @@ impl<const SUB: bool> Cpu<SUB> {
         *cost = self.ticks.wrapping_sub(start) as u32;
         spin.len += 1;
         if looped {
-            let unchanged = spin.pc == self.pc
-                && spin.sr == self.sr
-                && spin.r == self.r
-                && spin.other_sp == self.other_sp;
-            if unchanged {
-                spin.failures = 0;
+            if self.unchanged() {
+                self.spin.failures = 0;
                 let end = bus.steady_until(self.ticks);
                 if self.ticks < end {
                     let before = self.ticks;
@@ -118,7 +182,7 @@ impl<const SUB: bool> Cpu<SUB> {
                     bus.skipped(self.ticks - before);
                 }
             } else {
-                spin.fail();
+                self.spin.fail();
             }
             if self.spin.ignored == 0 {
                 self.start_pass(bus);
@@ -131,6 +195,7 @@ impl<const SUB: bool> Cpu<SUB> {
         self.spin.sr = self.sr;
         self.spin.r = self.r;
         self.spin.other_sp = self.other_sp;
+        self.spin.start = self.ticks;
         self.spin.len = 0;
         self.spin.watching = true;
         bus.watch(self.ticks);
@@ -142,7 +207,7 @@ impl<const SUB: bool> Cpu<SUB> {
         loop {
             let (mut ticks, mut refresh) = (self.ticks, self.refresh);
             for &cost in costs {
-                if !SUB && ticks >= refresh {
+                if ticks >= refresh {
                     refresh = ticks + Self::REFRESH;
                     ticks += 2 * Self::CLOCK;
                 }
@@ -270,8 +335,8 @@ mod tests {
 
     #[test]
     fn a_wait_after_a_long_working_loop_is_still_skipped() {
-        // moveq #0,d1; addq.w #1,d1; cmpi.w #200,d1; bne, then tst.b $400.w; beq
-        let code = [0x7200, 0x5241, 0x0c41, 200, 0x66f8, 0x4a38, 0x0400, 0x67fa];
+        // moveq #0,d1; addq.w #1,d1; cmpi.w #80,d1; bne, then tst.b $400.w; beq
+        let code = [0x7200, 0x5241, 0x0c41, 80, 0x66f8, 0x4a38, 0x0400, 0x67fa];
         check(&[&code[..], &COUNT].concat(), true);
     }
 

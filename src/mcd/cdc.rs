@@ -123,6 +123,16 @@ impl Cdc {
         }
     }
 
+    /// Whether a CPU's next read ends its transfer, which can interrupt.
+    pub fn ending(&self) -> bool {
+        self.count.wrapping_sub(2) >= 0x8000
+    }
+
+    /// Whether a transfer to memory is under way.
+    pub fn transferring(&self) -> bool {
+        self.target != Target::None && !self.halted
+    }
+
     pub fn resume_prg(&mut self, at: u64) {
         self.resume(Target::Prg, at);
     }
@@ -169,12 +179,22 @@ impl Io {
         }
     }
 
+    /// Start a transfer to the main CPU that ends with an interrupt.
+    #[cfg(test)]
+    pub fn send_to_main(&mut self, count: u16) {
+        self.cdc.count = count;
+        self.cdc.control |= TRANSFER_END;
+        self.cdc.irq = 0;
+        self.gate.set8(4, READY | 2);
+    }
+
     /// Put the next word in the gate array for a CPU to read.
     fn host_fetch(&mut self) {
+        let ending = self.cdc.ending();
         let word = self.cdc.next_word();
         self.gate.set(8, u16::from_be_bytes(word));
         self.cdc.count = self.cdc.count.wrapping_sub(2);
-        if self.cdc.count >= 0x8000 {
+        if ending {
             self.transfer_end();
             self.gate.merge8(4, ENDED, ENDED);
         }

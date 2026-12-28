@@ -40,6 +40,7 @@ impl Mcd {
     /// then release it if it was polling them.
     fn publish(&mut self, registers: u32, access: Access) {
         self.sync(access.at);
+        self.disturb();
         let gate = &mut self.io.gate;
         if gate.idle & registers & !(gate::HALT | gate::WAIT) != 0 {
             gate.idle &= gate::HALT | gate::WAIT;
@@ -84,6 +85,9 @@ impl Mcd {
                 if self.io.gate.get8(4) & 0x40 == 0 {
                     self.sync(access.at);
                 }
+                if self.io.cdc.ending() {
+                    self.disturb();
+                }
                 return Some(self.io.host_read(HOST));
             }
             0x0c => return Some(self.io.gate.stopwatch(self.io.timing.to_cd(access.at))),
@@ -103,6 +107,7 @@ impl Mcd {
     }
 
     pub fn write_register8(&mut self, a: u32, value: u8, access: Access) {
+        self.disturb();
         let a = a & 0x3f;
         match a {
             0x00 if value & 1 != 0 && self.io.gate.enabled(2) => {
@@ -125,6 +130,7 @@ impl Mcd {
     }
 
     pub fn write_register(&mut self, a: u32, value: u16, access: Access) {
+        self.disturb();
         let a = a & 0x3e;
         let [high, low] = value.to_be_bytes();
         match a {

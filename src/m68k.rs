@@ -49,6 +49,11 @@ pub(crate) trait Bus {
     fn steady_until(&self, _at: u64) -> u64 {
         0
     }
+    /// Whether they give the same results until something disturbs the CPU,
+    /// so that it needn't run at all.
+    fn can_park(&self, _at: u64) -> bool {
+        false
+    }
     /// That much time has passed in doing the same again.
     fn skipped(&mut self, _time: u64) {}
     /// The CPU has counted in a data register, so that a loop it is in ends

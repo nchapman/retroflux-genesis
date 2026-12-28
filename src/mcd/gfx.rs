@@ -199,9 +199,13 @@ impl Io {
         self.gate.set8(0x58, BUSY);
     }
 
+    pub(super) fn drawing(&self) -> bool {
+        self.gate.get8(0x58) & BUSY != 0
+    }
+
     /// Draw the lines that would have started by now.
     pub(super) fn gfx_update(&mut self, now: u64) {
-        if self.gate.get8(0x58) & BUSY == 0 {
+        if !self.drawing() {
             return;
         }
         if !self.gate.split() && self.gate.returned() {

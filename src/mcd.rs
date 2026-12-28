@@ -53,6 +53,8 @@ pub(crate) struct Mcd {
     /// The sub CPU has started an instruction, so the main CPU's accesses
     /// can't run it.
     pub busy: bool,
+    /// How far a parked CPU's timeslices have reached.
+    owed: u64,
 }
 
 /// Everything on the sub CPU's bus.
@@ -76,12 +78,18 @@ pub(crate) struct Io {
     /// timeslice.
     duration: u64,
     until: u64,
-    /// Until when the main CPU leaves the unit's memory alone.
+    /// Until when passes of a waiting loop can be skipped.
     horizon: u64,
-    /// Until when the sub CPU's reads since `watched` give the same results.
-    /// Anything but a read makes it zero.
+    /// Until when the sub CPU's reads since `watched` give the same results,
+    /// if nothing disturbs them.
     steady: u64,
     watched: (u64, gate::Poll),
+    /// Whether it has read a register that a CPU can sleep on since then.
+    polled: bool,
+    /// The program RAM it has written since then, and what that held.
+    written: sub::Written,
+    #[cfg(test)]
+    parking: tests::Parking,
     /// When the sub CPU released the main CPU from polling.
     woken: Option<u64>,
     /// When a finished transfer or drawing released the sub CPU from polling.
@@ -130,10 +138,15 @@ impl Mcd {
                 horizon: 0,
                 steady: 0,
                 watched: Default::default(),
+                polled: false,
+                written: Default::default(),
+                #[cfg(test)]
+                parking: Default::default(),
                 woken: None,
                 resume: None,
             },
             busy: false,
+            owed: 0,
         };
         mcd.cpu.reset(&mut mcd.io);
         // The devices start once the reset exception is over.
@@ -165,12 +178,21 @@ impl Mcd {
 
     /// Advance the drive and the timer once both CPUs have run.
     pub fn advance(&mut self, until: u64) {
+        let ran = until - self.io.gate.clock;
+        let timer = self.io.gate.timer;
+        // A loop that unmasks interrupts notices when the timer raises one.
+        if self.io.cdd.due(ran) || (1..=ran).contains(&timer) {
+            self.disturb();
+        }
         let now = self.cpu.ticks;
         self.io.advance(until, now);
     }
 
     /// Transfers and drawing progress a scanline at a time.
     pub fn end_line(&mut self) {
+        if self.io.cdc.transferring() || self.io.drawing() {
+            self.disturb();
+        }
         let now = self.io.gate.clock;
         self.io.dma_update(now);
         self.io.gfx_update(now);
@@ -181,6 +203,7 @@ impl Mcd {
     /// clock stopped just short for a timer. Its next frame starts from that
     /// clock, so the time is lost.
     pub fn end_frame(&mut self) {
+        self.disturb();
         let frame = self.io.timing.cd_frame();
         let clock = &mut self.io.gate.clock;
         let lost = clock.next_multiple_of(frame) - *clock;
@@ -194,8 +217,32 @@ impl Mcd {
     }
 
     /// Whether the sub CPU has reached one of `next_stop`'s times.
-    pub fn caught_up_to(&self, sub_end: u64) -> bool {
+    pub fn caught_up_to(&mut self, sub_end: u64) -> bool {
+        if self.cpu.parked() {
+            if self.owed >= sub_end {
+                return true;
+            }
+            // Its last instruction can still have gone that far.
+            self.settle();
+        }
         self.cpu.ticks >= sub_end
+    }
+
+    /// Run a parked CPU up to where its timeslices have reached.
+    fn settle(&mut self) {
+        if self.cpu.parked() {
+            self.cpu.unpark(&mut self.io, self.owed);
+            self.io.steady = 0;
+            while self.cpu.ticks < self.owed {
+                self.step(self.owed);
+            }
+        }
+    }
+
+    /// Something that the sub CPU can notice is about to change.
+    fn disturb(&mut self) {
+        self.settle();
+        self.io.steady = 0;
     }
 
     fn resume(&mut self) {
@@ -222,6 +269,7 @@ impl Mcd {
             }
         }
         if self.idle() {
+            self.io.steady = 0;
             self.cpu.ticks = target;
         }
     }
@@ -229,6 +277,9 @@ impl Mcd {
     fn step(&mut self, target: u64) {
         self.io.until = target;
         self.cpu.step(&mut self.io);
+        if self.idle() {
+            self.io.steady = 0;
+        }
         let idle = self.io.gate.idle;
         if idle & gate::WAIT != 0 {
             self.cpu.ticks = target;
@@ -242,11 +293,24 @@ impl Mcd {
     /// Run the sub CPU up to `target`, or until it releases the main CPU.
     /// Returns when it did so, in main ticks.
     pub fn run(&mut self, target: u64) -> Option<u64> {
-        if self.cpu.ticks < target {
+        if self.io.irq() != 0 {
+            self.disturb();
+        }
+        if self.cpu.parked() {
+            self.owed = self.owed.max(target);
+        } else if self.cpu.ticks < target {
             self.wake(target);
-            self.io.begin_slice(target);
+            self.io.horizon = target;
             while self.cpu.ticks < target && self.io.woken.is_none() {
                 self.step(target);
+                if self.cpu.parked() {
+                    #[cfg(test)]
+                    {
+                        self.io.parking.times += 1;
+                    }
+                    self.owed = target;
+                    break;
+                }
             }
         }
         self.released()
@@ -254,7 +318,8 @@ impl Mcd {
 
     /// Continue a timeslice by one instruction, as `run` does.
     pub fn run_one(&mut self, target: u64) -> Option<u64> {
-        self.io.begin_slice(0);
+        self.disturb();
+        self.io.horizon = 0;
         if self.cpu.ticks < target {
             if self.idle() {
                 self.cpu.ticks = target;
@@ -351,6 +416,7 @@ impl Mcd {
     pub fn commit(&mut self, snapshot: Snapshot<'_>) {
         self.cpu = snapshot.cpu;
         let io = &mut self.io;
+        io.steady = 0;
         io.gate = snapshot.gate;
         io.cdc = snapshot.cdc;
         io.cdd = snapshot.cdd;

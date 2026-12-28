@@ -1071,7 +1071,10 @@ impl Bus {
             _ => self.physical(a),
         }
     }
-    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+    #[cfg_attr(
+        not(feature = "diagnostics"),
+        allow(unused_variables, reason = "only diagnostics record saves")
+    )]
     fn trace_save(&mut self, at: u64, a: u32, change: Option<(usize, u8, u8)>) {
         #[cfg(feature = "diagnostics")]
         if let Some((i, before, after)) = change {

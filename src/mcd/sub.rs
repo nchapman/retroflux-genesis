@@ -12,6 +12,29 @@ const POLL: u64 = 392;
 /// The transfer destination that lets this CPU read data from the disc.
 const HOST: u8 = 3;
 
+/// The words of program RAM that a loop has written, and what they held. Only
+/// a few, as this is for return addresses and saved registers.
+#[derive(Default)]
+pub(super) struct Written {
+    words: [(u32, u16); 16],
+    len: usize,
+}
+
+impl Written {
+    /// Note a write, unless there is no room to.
+    fn note(&mut self, a: u32, old: u16) -> bool {
+        if self.words[..self.len].iter().any(|word| word.0 == a) {
+            return true;
+        }
+        let Some(word) = self.words.get_mut(self.len) else {
+            return false;
+        };
+        *word = (a, old);
+        self.len += 1;
+        true
+    }
+}
+
 impl Io {
     /// The highest pending interrupt that is enabled.
     fn level(&self) -> u8 {
@@ -27,7 +50,35 @@ impl Io {
         }
     }
 
+    /// Before a write, which disturbs the CPU unless it is taken back.
+    fn note_write(&mut self, a: u32) {
+        if self.steady != 0 {
+            let a = a & !1;
+            let noted =
+                a < PRG_BYTES as u32 && self.written.note(a, word(&self.prg[..], a as usize));
+            if !noted {
+                self.steady = 0;
+            }
+        }
+    }
+
+    /// Whether everything since `watched` would happen again just the same.
+    fn repeats(&self, at: u64) -> bool {
+        // A repeat must not bring the CPU any closer to sleeping.
+        let (start, poll) = self.watched;
+        let poll = if self.polled {
+            poll.later(at - start)
+        } else {
+            poll
+        };
+        self.gate.sub_poll == poll
+            && self.written.words[..self.written.len]
+                .iter()
+                .all(|&(a, old)| word(&self.prg[..], a as usize) == old)
+    }
+
     fn poll(&mut self, registers: u32, at: u64, pc: u32) {
+        self.polled = true;
         if self.gate.sub_poll.detect(registers, at, pc, POLL) {
             self.gate.idle |= registers;
         }
@@ -56,12 +107,6 @@ impl Io {
             let colour = (colours >> (((bits >> i) & 1) * 4)) & 15;
             pixels | (colour << (4 * i))
         })
-    }
-
-    /// The main CPU may have changed memory, and leaves it alone until `end`.
-    pub(super) fn begin_slice(&mut self, end: u64) {
-        self.horizon = end;
-        self.steady = 0;
     }
 
     /// Note a read of a register that may not give the same result again.
@@ -329,7 +374,7 @@ impl m68k::Bus for Io {
     }
 
     fn write8(&mut self, at: u64, a: u32, value: u8) {
-        self.steady = 0;
+        self.note_write(a);
         if self.sub_waits(a) {
             self.gate.idle |= gate::WAIT;
         } else if (a >> 16) & 15 != 15 {
@@ -342,7 +387,7 @@ impl m68k::Bus for Io {
     }
 
     fn write16(&mut self, at: u64, a: u32, value: u16) {
-        self.steady = 0;
+        self.note_write(a);
         if a < PRG_BYTES as u32 {
             self.sub_poke(a, value);
         } else if self.sub_waits(a) {
@@ -371,6 +416,7 @@ impl m68k::Bus for Io {
     }
 
     fn acknowledge(&mut self, level: u8) {
+        self.steady = 0;
         self.gate.pending &= !(1 << level);
         if level == 2 {
             self.gate.merge8(0, 1, 0);
@@ -378,22 +424,34 @@ impl m68k::Bus for Io {
     }
 
     fn watch(&mut self, at: u64) {
-        self.steady = self.horizon;
+        self.steady = u64::MAX;
         self.watched = (at, self.gate.sub_poll);
+        self.polled = false;
+        self.written.len = 0;
     }
 
     fn steady_until(&self, at: u64) -> u64 {
-        // A repeat must not bring the CPU any closer to sleeping.
-        let (start, poll) = self.watched;
-        if self.gate.sub_poll == poll || self.gate.sub_poll == poll.later(at - start) {
-            self.steady
+        #[cfg(test)]
+        if self.parking.forbidden {
+            return 0;
+        }
+        if self.steady != 0 && self.repeats(at) {
+            self.steady.min(self.horizon)
         } else {
             0
         }
     }
 
+    fn can_park(&self, at: u64) -> bool {
+        #[cfg(test)]
+        if self.parking.forbidden {
+            return false;
+        }
+        self.steady == u64::MAX && self.horizon != 0 && self.repeats(at)
+    }
+
     fn skipped(&mut self, time: u64) {
-        if self.gate.sub_poll != self.watched.1 {
+        if self.polled {
             self.gate.sub_poll = self.gate.sub_poll.later(time);
         }
     }
