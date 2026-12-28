@@ -51,7 +51,7 @@ pub(crate) fn read(content: PathContent) -> Result<(Vec<u8>, String), retroflux_
 pub(crate) fn decode<'a>(image: &'a [u8], requested: &str, extension: &str) -> Cow<'a, [u8]> {
     let eight_bit = match requested {
         "auto" => matches!(extension, "sms" | "bms" | "gg" | "sg"),
-        name => name != "genesis",
+        name => !matches!(name, "genesis" | "pico"),
     };
     if eight_bit {
         return strip_header(image).unwrap_or(image).into();
@@ -121,6 +121,19 @@ mod tests {
         mdx.extend(rom.iter().map(|b| b ^ 0x40));
         mdx.push(0);
         assert_eq!(decode(&mdx, "auto", "mdx"), rom);
+    }
+
+    #[test]
+    fn choosing_a_sixteen_bit_system_still_restores_byte_order() {
+        let mut rom = vec![0; 0x8000];
+        rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        let mut swapped = rom.clone();
+        for word in swapped.as_chunks_mut::<2>().0 {
+            word.swap(0, 1);
+        }
+        for system in ["genesis", "pico"] {
+            assert_eq!(decode(&swapped, system, "bin"), rom, "{system}");
+        }
     }
 
     #[test]

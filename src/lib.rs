@@ -1,4 +1,4 @@
-//! SG-1000, Master System, Game Gear and Genesis native SDK adapter.
+//! SG-1000, Master System, Game Gear, Genesis and Pico native SDK adapter.
 #![forbid(unsafe_code)]
 // The entire expression (including any work needed to compute the amount)
 // disappears from normal and timing builds.
@@ -27,6 +27,7 @@ mod mode4;
 mod mode5;
 mod model;
 mod pad;
+mod pico;
 #[cfg(feature = "profile")]
 pub mod profile;
 mod reset;
@@ -45,6 +46,7 @@ use catalog::Kit;
 use genesis::Genesis;
 use gun::Aim;
 use machine::{HEIGHT, Machine, WIDTH};
+use pico::Tablet;
 use retroflux_sdk::{
     AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
     FrameContext, Geometry, InputDescriptor, Joypad, PathContent, Pixels, Step, StereoSample,
@@ -136,7 +138,25 @@ const STICK: [Control; 2] = [
         id: 1,
     },
 ];
+// The pen's position and what presses it, then the other tablet controls.
+const TABLET: [(Control, &str); 7] = [
+    (host(Device::Pointer, 0), "Pico pen X"),
+    (host(Device::Pointer, 1), "Pico pen Y"),
+    (host(Device::Pointer, 2), "Pico pen"),
+    (host(Device::Mouse, 2), "Pico pen"),
+    (host(Device::Mouse, 3), "Pico red button"),
+    (host(Device::Mouse, 4), "Pico previous page"),
+    (host(Device::Mouse, 5), "Pico next page"),
+];
 const PORTS: usize = 4;
+
+const fn host(device: Device, id: u32) -> Control {
+    Control {
+        device,
+        index: 0,
+        id,
+    }
+}
 
 const fn gun(id: u32) -> Control {
     Control {
@@ -156,6 +176,24 @@ fn aim(frame: &FrameContext<'_>, port: u32) -> Aim {
             .fold(0, |bits, (i, (id, _))| {
                 bits | (u8::from(read(id) != 0) << i)
             }),
+    }
+}
+
+/// The Pico pen follows the host's pointer. A pad can also press its buttons
+/// and turn the pages.
+fn tablet(frame: &FrameContext<'_>, pad: u16) -> Tablet {
+    let read = |control| frame.input(0, control);
+    let mouse = |id: usize| read(TABLET[id].0) != 0;
+    let pressed = |button: u32| pad >> button & 1 != 0;
+    Tablet {
+        at: [read(TABLET[0].0), read(TABLET[1].0)],
+        buttons: Tablet::buttons(
+            pad as u8,
+            mouse(4) || pressed(5),
+            mouse(2) || mouse(3) || pressed(6),
+        ),
+        turn: [mouse(5), mouse(6)],
+        hold: [pressed(10), pressed(8)],
     }
 }
 
@@ -179,6 +217,7 @@ impl Hardware {
             }
             Self::Eight(m) if m.bus.video.model().is_gear() => 2,
             Self::Eight(_) => 1,
+            Self::Sixteen(m) if m.bus.pico.is_some() => 22,
             // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
             Self::Sixteen(m) => {
                 let pads = match m.pad_types() {
@@ -282,6 +321,13 @@ impl Core {
                         }
                         Hardware::Sixteen(Box::new(md))
                     }
+                    System::Pico => {
+                        let mut pico = Genesis::pico(rom);
+                        if low_pass {
+                            pico.enable_low_pass();
+                        }
+                        Hardware::Sixteen(Box::new(pico))
+                    }
                 };
                 (hw, *blake3::hash(rom).as_bytes())
             }
@@ -315,7 +361,7 @@ impl Emulator for Core {
             port: 0,
             control: REVERSE,
             description: "",
-        }; PORTS * BUTTONS.len() + 3 * GUN + STICK.len()];
+        }; PORTS * BUTTONS.len() + 3 * GUN + STICK.len() + TABLET.len()];
         let mut i = 0;
         // The Light Phaser is in port 1; the Genesis guns are in port 2.
         while i < 3 * GUN {
@@ -342,6 +388,16 @@ impl Emulator for Core {
             i += 1;
         }
         i = 0;
+        while i < TABLET.len() {
+            let (control, description) = TABLET[i];
+            labels[PORTS * BUTTONS.len() + 3 * GUN + STICK.len() + i] = InputDescriptor {
+                port: 0,
+                control,
+                description,
+            };
+            i += 1;
+        }
+        i = 0;
         while i < PORTS * BUTTONS.len() {
             let (button, description) = BUTTONS[i % BUTTONS.len()];
             labels[i] = InputDescriptor {
@@ -355,13 +411,16 @@ impl Emulator for Core {
     };
     fn joypad_subclasses(&self) -> &'static [&'static str] {
         match self.hardware {
+            Hardware::Sixteen(ref m) if m.bus.pico.is_some() => &[],
             Hardware::Sixteen(_) => &["MD Joypad 3 Button", "MD Joypad 6 Button"],
             Hardware::Eight(ref m) if m.bus.accessory.is_some() => &["Control Pad"],
             _ => &[],
         }
     }
     fn set_joypad_subclass(&mut self, port: u32, subclass: Option<u8>) {
-        if let Hardware::Sixteen(m) = &mut self.hardware {
+        if let Hardware::Sixteen(m) = &mut self.hardware
+            && m.bus.pico.is_none()
+        {
             let six = match subclass {
                 None => None,
                 Some(0) => Some(false),
@@ -393,6 +452,7 @@ impl Emulator for Core {
                 "sg-1000-ii-ram",
                 "gg-sms",
                 "sms-ii",
+                "pico",
             ],
         },
         CoreOption {
@@ -534,6 +594,7 @@ impl Emulator for Core {
             }
             Hardware::Sixteen(m) => {
                 m.aim([1, 2].map(|port| aim(frame, port)));
+                m.draw(tablet(frame, pads[0]));
                 frame.copy_save_ram_into(&mut m.bus.board.save)?;
                 m.frame(pads, &mut self.audio);
                 frame.copy_save_ram_from(&m.bus.board.save)?;

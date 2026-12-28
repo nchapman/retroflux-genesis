@@ -1,6 +1,6 @@
 # Retroflux Genesis
 
-Play Sega Genesis (Mega Drive), Master System, Game Gear and SG-1000 cartridges with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
+Play Sega Genesis (Mega Drive), Pico, Master System, Game Gear and SG-1000 cartridges with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
 
 [Releases](https://github.com/nchapman/retroflux-genesis/releases) · Technical preview · Non-commercial use only
 
@@ -52,6 +52,13 @@ Master System games made for the Light Phaser, Paddle or Sports Pad find that
 controller on port 1. Aim with the libretro light gun, and turn the paddle or
 ball with the left analog stick. Select Control Pad (257) to use a pad instead.
 Games for the 3-D glasses show only one eye's picture.
+
+Sega Pico cartridges are recognized by their header. The pen follows the
+libretro pointer; touch or left-click to press it. Right-click for the red
+button and use the wheel to turn pages. On a pad, A presses the pen, B the red
+button, and L and R turn pages. Recorded speech is silent, as it is in Genesis
+Plus GX, and a few games wait for it forever. European cartridges run at 60 Hz;
+some refuse to start on an NTSC console.
 
 **v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
 Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis

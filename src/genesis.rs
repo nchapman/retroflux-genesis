@@ -13,6 +13,7 @@ use crate::{
     m68k::{self, M68k},
     mode5::{LINE, Vdp},
     pad::Pad,
+    pico::{Pico, Tablet},
     reset::ResetClock,
     sound::Sound,
     svp::Svp,
@@ -63,6 +64,8 @@ pub(crate) struct Bus {
     gun: Option<Gun>,
     // Set from the host before every frame, like `input`.
     aims: [Aim; 2],
+    /// Set on a Pico, which has no controller ports or Z80.
+    pub pico: Option<Pico>,
 }
 
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
@@ -97,6 +100,7 @@ impl Genesis {
             six: [six; 4],
             gun: Gun::installed(rom),
             aims: [Aim::default(); 2],
+            pico: None,
         };
         let mut main = M68k::default();
         main.ticks = POWER_ON;
@@ -109,6 +113,19 @@ impl Genesis {
             reset_clock: ResetClock::NEW,
             default_six: six,
             low_pass: None,
+        }
+    }
+
+    pub fn pico(rom: &[u8]) -> Self {
+        let mut console = Self::new(rom, false);
+        console.bus.pico = Some(Pico::new(rom));
+        console.bus.gun = None;
+        console
+    }
+
+    pub fn draw(&mut self, tablet: Tablet) {
+        if let Some(pico) = &mut self.bus.pico {
+            pico.update(tablet);
         }
     }
 
@@ -310,6 +327,7 @@ impl Genesis {
             + usize::from(self.bus.board.j_cart) * (2 * bool::SIZE + 2 * Pad::SIZE)
             + self.bus.gun.map_or(0, |_| bool::SIZE + u8::SIZE)
             + self.bus.board.svp.as_ref().map_or(0, |_| Svp::SIZE)
+            + self.bus.pico.as_ref().map_or(0, |_| Pico::SIZE)
     }
 
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
@@ -345,6 +363,9 @@ impl Genesis {
         }
         if let Some(svp) = &b.board.svp {
             svp.encode(w)?;
+        }
+        if let Some(pico) = &b.pico {
+            pico.encode(w)?;
         }
         w.bytes(&b.io)?;
         w.write(&b.pads[0])?;
@@ -401,6 +422,10 @@ impl Genesis {
             gun.lines = r.read()?;
         }
         let svp = self.bus.board.restore_svp(&mut r)?;
+        let pico = match &self.bus.pico {
+            Some(pico) => Some(pico.decode(&mut r)?),
+            None => None,
+        };
         let io = r.read()?;
         for pad in &mut pads[..2] {
             *pad = r.read()?;
@@ -443,6 +468,7 @@ impl Genesis {
         b.board.bank.copy_from_slice(cells);
         b.gun = gun;
         b.board.svp = svp;
+        b.pico = pico;
         b.io = io;
         b.pads = pads;
         Ok(())
@@ -534,6 +560,15 @@ impl Bus {
         } else {
             self.data_word(pc & 0xff_fffe)
         }
+    }
+    /// The Pico's tablet, and the hole left by the missing controller ports.
+    #[cold]
+    fn pico_read(&self, a: u32, pc: u32) -> u8 {
+        self.pico
+            .as_ref()
+            .filter(|_| a < 0xa00000)
+            .and_then(|pico| pico.read(a))
+            .unwrap_or_else(|| self.undriven(pc).to_be_bytes()[a as usize & 1])
     }
     /// GX runs the DSP after both CPUs and before the next line's DMA, which
     /// can then transfer what it has just drawn.
@@ -743,6 +778,9 @@ impl Bus {
     fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
         match a {
+            0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
+                self.pico_read(a, pc)
+            }
             0xa00000..=0xa0ffff if self.granted() => {
                 #[cfg(feature = "diagnostics")]
                 self.probe.event(at + self.wait, Action::Stall(7));
@@ -786,6 +824,8 @@ impl Bus {
                 self.wait += 7;
                 self.local_write(at + self.wait, a, v)
             }
+            0x800000..=0x80ffff if let Some(pico) = &mut self.pico => pico.write(a),
+            0xa10000..=0xa1ffff if self.pico.is_some() => (),
             0xa10000..=0xa1001f if a & 1 != 0 => self.io_write(at, (a as usize >> 1) & 15, v),
             0xa11100..=0xa111ff if a & 1 == 0 => self.request = v & 1 != 0,
             0xa11200..=0xa112ff if a & 1 == 0 => {
@@ -867,6 +907,9 @@ impl m68k::Bus for Bus {
             // Most reads are program fetches or work RAM.
             0..0x380000 if let Some(word) = self.board.direct_word(a) => word,
             0xe00000.. => self.ram_word(a),
+            0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
+                u16::from_be_bytes([a, a | 1].map(|a| self.pico_read(a, pc)))
+            }
             0xa00000..=0xa0ffff if !self.granted() => self.undriven(pc),
             0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
             0xa11100..=0xa111ff => self.bus_ack(pc),
@@ -1593,13 +1636,6 @@ mod tests {
             0x33, 0xf9, 0, 0xc0, 0, 8, 0, 0xff, 0, 0, 0x60, 0xe0,
         ];
         rom[8..8 + program.len()].copy_from_slice(&program);
-        let snapshot = |md: &Genesis| {
-            let mut bytes = vec![0; Genesis::SIZE];
-            let mut writer = Writer::new(&mut bytes);
-            md.encode(&mut writer).unwrap();
-            writer.finish().unwrap();
-            bytes
-        };
         let mut batched = Genesis::new(&rom, false);
         let mut split = Genesis::new(&rom, false);
         batched.frame([0; 4], &mut Vec::new());
@@ -1635,6 +1671,44 @@ mod tests {
         }
     }
 
+    fn snapshot(md: &Genesis) -> Vec<u8> {
+        let mut bytes = vec![0; md.state_bytes()];
+        let mut writer = Writer::new(&mut bytes);
+        md.encode(&mut writer).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_pico_has_a_tablet_instead_of_controller_ports() {
+        let mut rom = vec![0; 0x400];
+        rom[..12].copy_from_slice(&[0, 0xff, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0]);
+        rom[0x200..0x204].copy_from_slice(&[0x60, 0xfe, 0x4e, 0x71]);
+        let mut pico = Genesis::pico(&rom);
+        pico.draw(Tablet {
+            at: [i16::MAX; 2],
+            buttons: Tablet::buttons(0, false, true),
+            hold: [false, true],
+            ..Tablet::default()
+        });
+        let b = &mut pico.bus;
+        b.instruction(0, 28);
+        assert_eq!(b.read8(0, 0x800003, 0x200), 0x7f);
+        assert_eq!(b.read16(0, 0x80000c, 0x200), 0x6001);
+        // Nothing answers where a Genesis has its ports and Z80 bus.
+        b.write16(0, 0xa11200, 0x100);
+        for a in [0xa10002, 0xa11100, 0xa15000, 0x800020] {
+            assert_eq!(b.read16(0, a, 0x200), 0x60fe);
+        }
+        pico.frame([0; 4], &mut Vec::new());
+        assert!(!pico.bus.running());
+        let state = snapshot(&pico);
+        let mut restored = Genesis::pico(&rom);
+        restored.restore(Reader::new(&state)).unwrap();
+        assert_eq!(snapshot(&restored), state);
+        assert_eq!(restored.bus.pico.unwrap().read(0x0d), Some(1));
+    }
+
     #[test]
     fn snapshots_keep_bank_ram_j_cart_pads_and_the_guns_port() {
         let mut rom = vec![0; 0x200000];
@@ -1645,13 +1719,6 @@ mod tests {
         md.bus.write8(0, 0x204000, 0x5a);
         md.bus.write8(0, 0x380001, 1);
         md.bus.gun.as_mut().unwrap().lines = 0x20;
-        let snapshot = |md: &Genesis| {
-            let mut bytes = vec![0; md.state_bytes()];
-            let mut writer = Writer::new(&mut bytes);
-            md.encode(&mut writer).unwrap();
-            writer.finish().unwrap();
-            bytes
-        };
         let state = snapshot(&md);
 
         let mut other = Genesis::new(&rom, false);

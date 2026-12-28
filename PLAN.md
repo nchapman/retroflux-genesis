@@ -16,7 +16,8 @@ commands. This document defines the design constraints, not a build order.
 native SDK ─┬─ core: load, options, input and output translation
 libretro ───┘    └─ selected machine (one active instance)
                     ├─ SG / SMS / GG: Z80 + 8-bit bus + Mode 4 or TMS + PSG
-                    └─ Genesis: 68000 + Z80 + two buses + Mode 5 + FM + PSG
+                    ├─ Genesis: 68000 + Z80 + two buses + Mode 5 + FM + PSG
+                    └─ Pico: Genesis without the Z80 or pads, plus a tablet
 ```
 
 Follow the Game Boy split (`src/machine.rs`, `src/sdk.rs`): the machine can

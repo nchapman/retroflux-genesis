@@ -17,8 +17,8 @@ patches or recorded-state shortcuts.
 | Game Gear | 25 | Sonic jumping at 780 |
 | Genesis | 50 | Sonic on the bridge at 1,440 |
 
-SG-1000 has no frozen suite yet. Its evidence is a 900-frame comparison of the
-library, so it is a launch claim, not gameplay parity.
+SG-1000 and Pico have no frozen suites yet. Their evidence is a 900-frame
+comparison of the library, so it is a launch claim, not gameplay parity.
 
 Standard cartridges and saves, stock timing, no SMS FM, **with** Genesis FM.
 Defer PAL, exotic boards, Sega CD and other peripherals. Count each title once

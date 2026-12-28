@@ -10,6 +10,7 @@ use retroflux_state::Reader;
 pub(crate) enum System {
     Eight(Console),
     Genesis,
+    Pico,
 }
 
 const SSF_SIZE: usize = 0x500000;
@@ -87,14 +88,16 @@ impl System {
             "sg-1000" => Some(Console::Sg),
             "sg-1000-ii" => Some(Console::SgTwo),
             "sg-1000-ii-ram" => Some(Console::SgExpanded),
-            "genesis" => None,
+            "genesis" | "pico" => None,
             _ => return Err("unknown Sega system"),
         };
         let Some(console) = console else {
-            return if valid_genesis_size(rom.len()) {
-                Ok(Self::Genesis)
-            } else {
+            return if !valid_genesis_size(rom.len()) {
                 Err("invalid Genesis cartridge length")
+            } else if requested == "pico" || (requested == "auto" && crate::pico::installed(rom)) {
+                Ok(Self::Pico)
+            } else {
+                Ok(Self::Genesis)
             };
         };
         let unit = if console.is_sg() { 0x400 } else { 0x2000 };
