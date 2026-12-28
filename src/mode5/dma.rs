@@ -35,6 +35,28 @@ impl Vdp {
         let word = self.dma_source.wrapping_add(self.supplied as u16);
         Some(((self.dma_bank as u32) << 17) | ((word as u32) << 1))
     }
+    /// Port of GX's SVP case: cartridge data arrives one access late, so the
+    /// first write is stale bus data and the last word is never written.
+    pub(crate) fn delay_dma_source(&mut self) {
+        if self.supplied == 0 && self.dma_address().is_some_and(|a| a < 0x400000) {
+            self.increment();
+            self.dma_left -= 1;
+        }
+    }
+    /// Read again the words that later batches will write, for a source that
+    /// can change while the 68000 is held.
+    pub(crate) fn refresh_dma(&mut self, read: impl Fn(u32) -> Option<u16>) {
+        if self.dma_bank & 128 != 0 || self.dma_left == 0 {
+            return;
+        }
+        for i in self.consumed..self.supplied {
+            let word = self.dma_source.wrapping_add(i as u16);
+            let addr = (u32::from(self.dma_bank) << 17) | (u32::from(word) << 1);
+            if let Some(value) = read(addr) {
+                self.dma_input.0[i as usize] = value;
+            }
+        }
+    }
     #[cfg(test)]
     pub(super) fn dma_word(&mut self, value: u16) {
         self.external_word(self.now, value);

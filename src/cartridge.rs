@@ -1,5 +1,9 @@
 //! Cartridge headers and physical board wiring. See NOTICE-Genesis-Plus-GX.md.
-use crate::i2c::{Model, Port, Wiring};
+use crate::{
+    i2c::{Model, Port, Wiring},
+    svp::{self, Svp},
+};
+use retroflux_state::Reader;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum System {
@@ -426,6 +430,8 @@ pub(crate) struct Linear {
     // GX md_cart.c backs the whole bank with RAM, whatever the header says,
     // and some games probe beyond the declared cells. Empty if none are left.
     pub bank: Box<[u8]>,
+    /// Boxed to keep the fields every bus access needs together.
+    pub svp: Option<Box<Svp>>,
 }
 
 impl Linear {
@@ -516,6 +522,10 @@ impl Linear {
         } else if size != 0 {
             direct_end = direct_end.min((start & !0xffff) as usize);
         }
+        let svp = svp::installed(rom).then(|| Box::new(Svp::new(rom)));
+        if svp.is_some() {
+            direct_end = direct_end.min(0x300000);
+        }
         Self {
             rom: rom.into(),
             direct_end,
@@ -540,9 +550,24 @@ impl Linear {
                 Box::default()
             },
             serial,
+            svp,
             banks: (rom.len() == SSF_SIZE).then_some(Self::POWER_BANKS),
             save: vec![0xff; size as usize].into_boxed_slice(),
         }
+    }
+
+    /// Give the DSP its share of a scanline.
+    pub fn run_svp(&mut self) {
+        if let Some(svp) = &mut self.svp {
+            svp.run_line(&self.rom);
+        }
+    }
+
+    pub fn restore_svp(&self, r: &mut Reader<'_>) -> retroflux_state::Result<Option<Box<Svp>>> {
+        self.svp
+            .as_ref()
+            .map(|_| Svp::decode(&self.rom, r).map(Box::new))
+            .transpose()
     }
 
     #[inline]
@@ -603,6 +628,8 @@ impl Linear {
         use crate::diagnostics::location;
         if self.serial_reads(addr) {
             location("i2c", 0)
+        } else if let Some(dram) = self.svp.as_ref().and_then(|_| Svp::location(addr)) {
+            dram
         } else if let Some(cell) = self.cell(addr) {
             match cell {
                 Cell::Save(i) => location("save", i),
@@ -663,6 +690,9 @@ impl Linear {
         {
             return port.read(addr, &self.save);
         }
+        if let Some(value) = self.svp.as_ref().and_then(|svp| svp.read(addr)) {
+            return value;
+        }
         match self.cell(addr) {
             Some(Cell::Save(i)) => return self.save[i],
             Some(Cell::Bank(i)) => return self.bank[i],
@@ -676,6 +706,11 @@ impl Linear {
 
     /// Return the physical save offset and byte change for diagnostics.
     pub fn write(&mut self, addr: u32, value: u8) -> Option<(usize, u8, u8)> {
+        if let Some(svp) = &mut self.svp
+            && svp.write(addr, value)
+        {
+            return None;
+        }
         let (i, byte) = if let Some(port) = &mut self.serial {
             port.write8(addr, value)?
         } else {

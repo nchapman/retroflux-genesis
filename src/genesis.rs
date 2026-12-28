@@ -15,6 +15,7 @@ use crate::{
     pad::Pad,
     reset::ResetClock,
     sound::Sound,
+    svp::Svp,
     ym2612::Ym2612,
     z80::{self, Z80},
 };
@@ -167,6 +168,9 @@ impl Genesis {
         if let Some(banks) = &mut b.board.banks {
             *banks = Linear::POWER_BANKS;
         }
+        if let Some(svp) = &mut b.board.svp {
+            svp.reset();
+        }
         self.main.reset(b);
     }
 
@@ -247,6 +251,9 @@ impl Genesis {
         if self.bus.running() {
             self.run_sub(end);
         }
+        if end.is_multiple_of(LINE) {
+            self.bus.run_svp();
+        }
         self.bus.advance(end);
     }
 
@@ -294,6 +301,7 @@ impl Genesis {
             + self.bus.board.bank.len()
             + usize::from(self.bus.board.j_cart) * (2 * bool::SIZE + 2 * Pad::SIZE)
             + self.bus.gun.map_or(0, |_| bool::SIZE + u8::SIZE)
+            + self.bus.board.svp.as_ref().map_or(0, |_| Svp::SIZE)
     }
 
     pub fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
@@ -326,6 +334,9 @@ impl Genesis {
         if let Some(gun) = &b.gun {
             w.write(&gun.attached)?;
             w.write(&gun.lines)?;
+        }
+        if let Some(svp) = &b.board.svp {
+            svp.encode(w)?;
         }
         w.bytes(&b.io)?;
         w.write(&b.pads[0])?;
@@ -381,6 +392,7 @@ impl Genesis {
             }
             gun.lines = r.read()?;
         }
+        let svp = self.bus.board.restore_svp(&mut r)?;
         let io = r.read()?;
         for pad in &mut pads[..2] {
             *pad = r.read()?;
@@ -422,6 +434,7 @@ impl Genesis {
         b.board.serial = serial;
         b.board.bank.copy_from_slice(cells);
         b.gun = gun;
+        b.board.svp = svp;
         b.io = io;
         b.pads = pads;
         Ok(())
@@ -514,6 +527,37 @@ impl Bus {
             self.data_word(pc & 0xff_fffe)
         }
     }
+    /// GX runs the DSP after both CPUs and before the next line's DMA, which
+    /// can then transfer what it has just drawn.
+    fn run_svp(&mut self) {
+        self.board.run_svp();
+        if let Some(svp) = &self.board.svp {
+            self.video.refresh_dma(|addr| svp.read_word(addr));
+        }
+    }
+    /// A read no memory answers. The SVP's registers are here, but the Z80
+    /// cannot reach them.
+    #[cold]
+    fn unmapped(&mut self, a: u32, pc: u32) -> u16 {
+        if matches!(a, 0xa15000..=0xa150ff)
+            && self.duration != 0
+            && let Some(svp) = &mut self.board.svp
+            && let Some(value) = svp.read_register(a)
+        {
+            return value;
+        }
+        self.undriven(pc)
+    }
+    /// Word writes that the SVP tells apart from two bytes.
+    #[cold]
+    fn svp_write(&mut self, a: u32, value: u16) -> bool {
+        match (&mut self.board.svp, a) {
+            (Some(svp), 0x300000..=0x31ffff) => svp.write_word(a, value),
+            (Some(svp), 0xa15000..=0xa150ff) => svp.write_register(a, value),
+            _ => return false,
+        }
+        true
+    }
     fn physical(&self, a: u32) -> u8 {
         match a {
             0..=0x7fffff => self.board.read(a),
@@ -561,6 +605,9 @@ impl Bus {
                 }
                 #[cfg(feature = "diagnostics")]
                 self.probe.irq(at, Owner::M68k, irq, self.video.irq());
+                if self.board.svp.is_some() {
+                    self.video.delay_dma_source();
+                }
                 while let Some(addr) = self.video.dma_address() {
                     let word = self.data_word(addr);
                     #[cfg(feature = "diagnostics")]
@@ -692,7 +739,7 @@ impl Bus {
                 self.j_cart_read(at).to_be_bytes()[a as usize & 1]
             }
             0x400000..=0xdfffff if !self.board.drives(a) => {
-                self.undriven(pc).to_be_bytes()[a as usize & 1]
+                self.unmapped(a, pc).to_be_bytes()[a as usize & 1]
             }
             _ => self.physical(a),
         }
@@ -803,7 +850,7 @@ impl m68k::Bus for Bus {
             0xa11100..=0xa111ff => self.bus_ack(pc),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_read(at, a, pc),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_read(at),
-            0x400000..=0xdfffff if !self.board.drives(a) => self.undriven(pc),
+            0x400000..=0xdfffff if !self.board.drives(a) => self.unmapped(a, pc),
             _ => self.data_word(a),
         };
         #[cfg(feature = "diagnostics")]
@@ -829,6 +876,7 @@ impl m68k::Bus for Bus {
             0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v as u8),
+            0x300000..=0xdfffff if self.board.svp.is_some() && self.svp_write(a, v) => {}
             // Serial boards can distinguish a word from two byte strobes.
             0..=0x7fffff if self.board.serial.is_some() => {
                 let change = self.board.write_serial_word(a, v);
@@ -946,6 +994,140 @@ mod tests {
         assert_eq!(md.bus.read16(0, 0x200000, 0), 0xffab);
         md.bus.write_byte(0, 0xa130f1, 0);
         assert_eq!(md.bus.read16(0, 0x200000, 0), 0x5678);
+    }
+
+    // Write 1, 2, 3... to DRAM, one word each trip round the loop.
+    const COUNT_THROUGH_DRAM: &[u16] = &[
+        0x08e0, 0, 0x08e0, 0x0818, 0x00c0, // PM4 writes DRAM from 0
+        0x9801, 0x00c3, 0x4c00, 0x0405, // add A, 1; ld PM4, A; bra
+    ];
+
+    fn svp_cartridge(dsp: &[u16]) -> Vec<u8> {
+        let mut rom = vec![0; 0x1000];
+        rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        for (i, word) in dsp.iter().enumerate() {
+            rom[0x800 + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
+        }
+        rom
+    }
+
+    #[test]
+    fn svp_dma_starts_one_word_late_and_drops_the_last() {
+        // Three words to VRAM $100 from SVP DRAM, then from work RAM.
+        for (bank, expected) in [
+            (0x18, [0, 0x1111, 0x2222]),
+            (0x7f, [0x1111, 0x2222, 0x3333]),
+        ] {
+            let mut md = Genesis::new(&svp_cartridge(&[]), false);
+            for (i, word) in [0x1111, 0x2222, 0x3333].into_iter().enumerate() {
+                let i = 2 * i as u32;
+                md.bus.write16(0, 0x300000 + i, word);
+                md.bus.write16(0, 0xfe0000 + i, word);
+            }
+            for value in [
+                0x8154,
+                0x8f02,
+                0x9303,
+                0x9400,
+                0x9500,
+                0x9600,
+                0x9700 | bank,
+            ] {
+                md.bus.write16(0, 0xc00004, value);
+            }
+            md.bus.write16(0, 0xc00004, 0x4100);
+            md.bus.write16(0, 0xc00004, 0x0080);
+            md.bus.write16(0, 0xc00004, 0x0100);
+            md.bus.write16(0, 0xc00004, 0);
+            assert_eq!(
+                [(); 3].map(|()| md.bus.video.read_data()),
+                expected,
+                "{bank:x}"
+            );
+        }
+    }
+
+    /// VRAM after a 32-word DMA that starts in active display on an SVP board.
+    fn vram_after_multi_line_dma(bank: u16) -> Vec<u16> {
+        // The DSP writes n + 1 to DRAM word n, 200 words a line.
+        let mut md = Genesis::new(&svp_cartridge(COUNT_THROUGH_DRAM), false);
+        for i in 0..32 {
+            md.bus.write16(0, 0xfe0000 + 2 * i, 0x7700);
+        }
+        let start = FRAME + 50 * LINE;
+        md.bus.video.write_control(0x8154);
+        md.bus.video.advance(start);
+        for value in [
+            0x8f02,
+            0x9320,
+            0x9400,
+            0x9500,
+            0x9600,
+            0x9700 | bank,
+            0x4000,
+            0x0080,
+        ] {
+            md.bus.write16(start, 0xc00004, value);
+        }
+        md.main.ticks = u64::MAX; // held by the transfer
+        for line in 1..=8 {
+            md.run_until(start + line * LINE);
+        }
+        for value in [0x8f02, 0, 0] {
+            md.bus.write16(start, 0xc00004, value);
+        }
+        (0..32).map(|_| md.bus.video.read_data()).collect()
+    }
+
+    #[test]
+    fn svp_dma_reads_each_lines_words_after_the_dsp_has_run() {
+        // Eight words fit in the first line, before the DSP has written any.
+        let expected: Vec<u16> = (0..32).map(|n| if n <= 8 { 0 } else { n }).collect();
+        assert_eq!(vram_after_multi_line_dma(0x18), expected);
+        assert_eq!(vram_after_multi_line_dma(0x7f), [0x7700; 32]);
+    }
+
+    #[test]
+    fn svp_dram_covers_a_larger_rom() {
+        let mut rom = svp_cartridge(&[]);
+        rom.resize(0x400000, 0x55);
+        let mut md = Genesis::new(&rom, false);
+        md.bus.write16(0, 0x300000, 0x1234);
+        assert_eq!(md.bus.read16(0, 0x300000, 0), 0x1234);
+    }
+
+    #[test]
+    fn svp_registers_answer_only_the_68000() {
+        let mut md = Genesis::new(&svp_cartridge(&[]), false);
+        md.bus.instruction(0, 28);
+        md.bus.write16(0, 0xa15000, 0x1234);
+        assert_eq!(md.bus.read16(0, 0xa15002, 0), 0x1234);
+        assert_eq!(md.bus.read8(0, 0xa15003, 0), 0x34);
+        assert_eq!(md.bus.read16(0, 0xa15004, 0), 2);
+        // Byte writes and the Z80 don't reach them; the rest are undriven.
+        md.bus.write8(0, 0xa15000, 0xff);
+        assert_eq!(md.bus.read16(0, 0xa15000, 0), 0x1234);
+        assert_eq!(md.bus.read16(0, 0xa15006, 0x1c8), 0x5356);
+        md.bus.duration = 0;
+        assert_eq!(md.bus.read8(0, 0xa15000, 0), 0xff);
+    }
+
+    #[test]
+    fn svp_runs_every_line_and_restarts_on_reset_with_its_memory() {
+        let mut md = Genesis::new(&svp_cartridge(COUNT_THROUGH_DRAM), false);
+        md.frame([0; 4], &mut Vec::new());
+        // Three setup instructions, then four cycles a trip, on 262 lines.
+        let written = (800 * 262 - 3) / 4;
+        assert_eq!(md.bus.data_word(0x300000), 1);
+        assert_eq!(
+            md.bus.data_word(0x300000 + 2 * (written - 1)),
+            written as u16
+        );
+        assert_eq!(md.bus.data_word(0x300000 + 2 * (written + 1)), 0);
+        md.reset();
+        md.frame([0; 4], &mut Vec::new());
+        // The frame ended between an addition and its store.
+        assert_eq!(md.bus.data_word(0x300000), written as u16 + 2);
     }
 
     #[test]

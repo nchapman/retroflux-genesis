@@ -335,6 +335,15 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     let cricket = catalog(genesis_serial(Wires::Codemasters, Some(2)), b" T-120146-50");
     let mut gun = md.clone();
     gun[0x150..0x157].copy_from_slice(b"MENACER");
+    let mut svp = md.clone();
+    svp[0x1c8..0x1ca].copy_from_slice(b"SV");
+    // The DSP counts through its DRAM, so a snapshot always has it mid-loop.
+    let dsp: [u16; 9] = [
+        0x08e0, 0, 0x08e0, 0x0818, 0x00c0, 0x9801, 0x00c3, 0x4c00, 0x0405,
+    ];
+    for (i, word) in dsp.into_iter().enumerate() {
+        svp[0x800 + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
+    }
     let catalog_sram = catalog(md.clone(), b" T-50086-00 ");
     let ea = genesis_ea();
     let split = genesis_split();
@@ -354,6 +363,7 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         (Content::Bytes(&j_cart), 2048),
         (Content::Bytes(&cricket), 8192),
         (Content::Bytes(&gun), 4),
+        (Content::Bytes(&svp), 4),
         (Content::Bytes(&catalog_sram), 8192),
         (Content::Bytes(&ea), 32768),
         (Content::Bytes(&split), 4),

@@ -59,6 +59,7 @@ replay. Parallel SRAM is supported. On `main`, the core also supports
 EA mirrored SRAM between two ROM chips, Game Gear 93C46 and the serial
 EEPROMs on Genesis Sega, EA, Acclaim and Codemasters boards. The Genesis core
 checks board IDs as well as the backup header. SPI storage is not supported.
+*Virtua Racing*'s SVP chip is emulated; its older states won't load.
 
 For Genesis images up to 2 MiB without a backup declaration or recognized
 board, `main` maps 64 KiB of SRAM at `$200000`. This exposes save RAM even

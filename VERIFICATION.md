@@ -88,3 +88,9 @@ pad IDs, polling and TH reads is Genesis Plus GX `51348f65738b0c75f4b8b4488fbc67
   and 4 and a Justifier through the public host. Lab cannot send light gun
   input, so gun aiming has no comparison with the reference. These tests do
   not establish support for SPI or private save-file formats.
+- `src/svp/tests.rs` checks SVP instructions, memory ports, polling loops and
+  cell views; `src/genesis.rs` checks its registers, DMA delay and schedule,
+  and the parity test exchanges snapshots with the DSP mid-loop. Outside the
+  frozen suites, *Virtua Racing* (USA) matched the reference on every channel
+  in six scripted runs: 20,000 frames of attract mode and five of 9,000
+  frames with menus and racing.

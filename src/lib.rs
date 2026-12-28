@@ -28,6 +28,7 @@ pub mod profile;
 mod reset;
 mod sms;
 mod sound;
+mod svp;
 #[cfg(test)]
 mod tests;
 mod ym2612;
