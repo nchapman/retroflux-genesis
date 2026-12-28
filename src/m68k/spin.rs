@@ -328,6 +328,8 @@ mod tests {
     fn a_polled_flag_is_noticed_at_the_same_time() {
         // tst.b $400.w; beq
         check(&[0x4a38, 0x0400, 0x67fa, COUNT[0], COUNT[1]], true);
+        // tst.b $400.w; beq.w
+        check(&[0x4a38, 0x0400, 0x6700, 0xfffa, COUNT[0], COUNT[1]], true);
         // moveq #0,d0; move.b $400.w,d0; btst #0,d0; beq
         let code = [0x7000, 0x1038, 0x0400, 0x0800, 0, 0x67f4];
         check(&[&code[..], &COUNT].concat(), true);

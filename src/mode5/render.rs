@@ -5,6 +5,57 @@ use super::{LINE, Vdp};
 #[path = "render_tests.rs"]
 mod tests;
 
+/// The most sprites on a screen, and how many of them to test at a time.
+const SPRITES: usize = 80;
+const GROUP: usize = 16;
+
+/// The sprite table in the order of its links, which only changes with the
+/// table. Derived, so snapshots leave it out.
+pub(super) struct SpriteList {
+    pub valid: bool,
+    /// The tile height and picture width that this is for.
+    layout: (u16, u16),
+    tops: [u16; SPRITES],
+    /// Zero past the end of the list.
+    heights: [u16; SPRITES],
+    /// Where each sprite is in the table, in words.
+    links: [u16; SPRITES],
+}
+
+impl Default for SpriteList {
+    fn default() -> Self {
+        Self {
+            valid: false,
+            layout: (0, 0),
+            tops: [0; SPRITES],
+            heights: [0; SPRITES],
+            links: [0; SPRITES],
+        }
+    }
+}
+
+impl SpriteList {
+    fn update(&mut self, sat: &[u16; 512], height: u16, cols: u16) {
+        if self.valid && self.layout == (height, cols) {
+            return;
+        }
+        self.valid = true;
+        self.layout = (height, cols);
+        self.heights.fill(0);
+        let mut link = 0;
+        for i in 0..SPRITES {
+            let size = sat[link + 1] >> 8;
+            self.tops[i] = sat[link] & (height * 64 - 1);
+            self.heights[i] = height * (1 + (size & 3));
+            self.links[i] = link as u16;
+            link = (sat[link + 1] as usize & 127) * 4;
+            if link == 0 || link >= usize::from(cols) {
+                break;
+            }
+        }
+    }
+}
+
 impl Vdp {
     fn tile_height(&self) -> usize {
         if self.interlace == 6 { 16 } else { 8 }
@@ -140,31 +191,41 @@ impl Vdp {
     /// `limit` is the sprite pixel budget: GX pre-processes a quarter as many
     /// table entries, so a late display enable also shortens the next line.
     pub(super) fn parse_sprites(&mut self, y: u16, limit: u16) {
-        let line = self.field_y(y + 128);
-        let height = self.tile_height();
+        let line = self.field_y(y + 128) as u16;
+        let (height, cols) = (self.tile_height() as u16, self.cols);
+        self.sprite_list.update(&self.sat, height, cols);
+        let list = &self.sprite_list;
         let base = self.sat_base();
-        let mut link = 0;
+        let most = usize::from(cols) / 16;
         let mut count = 0;
         let bank = y as usize & 1;
+        let (tops, heights) = (
+            list.tops.as_chunks::<GROUP>().0,
+            list.heights.as_chunks::<GROUP>().0,
+        );
         // Y, size and link are cached on SAT writes; the other two words
         // come from the live table one line before the sprite is painted.
-        for _ in 0..limit / 4 {
-            let sy = self.sat[link] as usize & (height * 64 - 1);
-            let size = self.sat[link + 1] >> 8 & 15;
-            let row = line.wrapping_sub(sy);
-            if row < height * (1 + (size as usize & 3)) {
-                if count == self.cols as usize / 16 {
-                    self.flags |= 64;
-                    break;
+        'table: for (group, (tops, heights)) in tops.iter().zip(heights).enumerate() {
+            let rows: [u16; GROUP] = std::array::from_fn(|i| line.wrapping_sub(tops[i]));
+            // Most lines miss most sprites, and this is quick to rule out.
+            if !(0..GROUP).fold(false, |any, i| any | (rows[i] < heights[i])) {
+                continue;
+            }
+            for i in 0..GROUP {
+                let entry = group * GROUP + i;
+                if rows[i] >= heights[i] || entry >= usize::from(limit / 4) {
+                    continue;
                 }
+                if count == most {
+                    self.flags |= 64;
+                    break 'table;
+                }
+                let link = usize::from(list.links[entry]);
                 let attr = self.vram.words()[(base + link + 2) & 32767];
                 let x = self.vram.words()[(base + link + 3) & 32767] & 511;
-                self.sprites[bank][count] = [attr, x, row as u16, size];
+                let size = self.sat[link + 1] >> 8 & 15;
+                self.sprites[bank][count] = [attr, x, rows[i], size];
                 count += 1;
-            }
-            link = (self.sat[link + 1] as usize & 127) * 4;
-            if link == 0 || link >= self.cols as usize {
-                break;
             }
         }
         self.sprite_count[bank] = count as u8;

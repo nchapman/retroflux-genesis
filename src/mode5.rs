@@ -104,12 +104,14 @@ macro_rules! device {
             /// Not in snapshots. See `Timing`.
             pub(crate) timing: Timing,
             palette: render::Palette,
+            sprite_list: render::SpriteList,
             $($field: $ty,)+
         }
         impl Default for Vdp {
             fn default() -> Self { Self {
                 timing: Timing::default(),
                 palette: Default::default(),
+ sprite_list: Default::default(),
                 $($field: $init,)+
             } }
         }
@@ -123,6 +125,7 @@ macro_rules! device {
                 let vdp = Self {
                     timing: Timing::default(),
                     palette: Default::default(),
+ sprite_list: Default::default(),
                     $($field: r.read()?,)+
                 };
                 if !vdp.valid() {
@@ -705,6 +708,7 @@ impl Vdp {
         self.vram.write(index, value);
         if let Some(offset) = self.sat_index(index) {
             self.sat[offset] = value;
+            self.sprite_list.valid = false;
         }
     }
     fn queue(&mut self) {

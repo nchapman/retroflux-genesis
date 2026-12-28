@@ -212,3 +212,44 @@ fn a_kept_palette_follows_everything_that_colors_depend_on() {
     cram[9] ^= 0x0e0;
     assert_ne!(check(&cram, modes[3]), seen[3]);
 }
+
+#[test]
+fn a_kept_sprite_list_follows_the_table_and_the_mode() {
+    let mut v = Vdp::default();
+    v.reg[5] = 0x40;
+    v.cols = 320;
+    let base = v.sat_base();
+    for sprite in 0..80 {
+        v.store_vram(base + 4 * sprite + 1, sprite as u16 + 1);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut random = 1u32;
+    for change in 0..400 {
+        random = random.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+        let (sprite, value) = ((random >> 8) as usize % 80, (random >> 16) as u16);
+        // Links mostly go on to the next sprite, but can end or repeat.
+        let link = if value & 0x700 == 0 {
+            value & 127
+        } else {
+            sprite as u16 + 1
+        };
+        v.store_vram(base + 4 * sprite, 128 + value % 240);
+        v.store_vram(base + 4 * sprite + 1, (value & 0xf00) | link);
+        v.interlace = if change % 50 < 40 { 0 } else { 6 };
+        v.cols = if change % 70 < 60 { 320 } else { 256 };
+        for y in (0..224).step_by(9) {
+            let parse = |v: &mut Vdp| {
+                v.flags = 0;
+                v.parse_sprites(y, 320);
+                let bank = y as usize & 1;
+                let count = v.sprite_count[bank] as usize;
+                (v.sprites[bank][..count].to_vec(), v.flags)
+            };
+            let kept = parse(&mut v);
+            v.sprite_list = Default::default();
+            assert_eq!(kept, parse(&mut v));
+            seen.insert(kept.0);
+        }
+    }
+    assert!(seen.len() > 300, "{} different lines", seen.len());
+}

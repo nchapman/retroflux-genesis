@@ -2,6 +2,9 @@
 use super::{LINE, Vdp};
 use std::ops::Range;
 
+/// The most words that a transfer moves in a line, at the highest rate.
+const LINE_WORDS: u32 = 204;
+
 impl Vdp {
     fn length(&self) -> u32 {
         let n = u16::from_le_bytes([self.reg[19], self.reg[20]]);
@@ -45,13 +48,24 @@ impl Vdp {
             self.dma_left -= 1;
         }
     }
-    /// Read again the words that later batches will write, for a source that
-    /// can change while the 68000 is held.
-    pub(crate) fn refresh_dma(&mut self, read: impl Fn(u32) -> Option<u16>) {
+    /// Read again the words that the batch at `end` can write, for a source
+    /// that can change while the 68000 is held. The line after refreshes its
+    /// own words. A word that can no longer be read keeps its last value; GX
+    /// reads open bus. Only a Sega CD whose own CPU changes the word RAM mode
+    /// during a transfer can tell.
+    pub(crate) fn refresh_dma(&mut self, end: u64, read: impl Fn(u32) -> Option<u16>) {
         if self.dma_bank & 128 != 0 || self.dma_left == 0 {
             return;
         }
-        for i in self.consumed..self.supplied {
+        // One batch covers the whole of the blanking lines.
+        let rows = self.rows.min(self.next_height());
+        let blank = self.timing.phase(end) < u64::from(self.last_line() - rows) * LINE;
+        let last = if blank {
+            self.supplied
+        } else {
+            self.supplied.min(self.consumed + LINE_WORDS)
+        };
+        for i in self.consumed..last {
             let word = self.dma_source.wrapping_add(i as u16);
             let addr = (u32::from(self.dma_bank) << 17) | (u32::from(word) << 1);
             if let Some(value) = read(addr) {
@@ -202,6 +216,7 @@ impl Vdp {
         self.vram.write(i, word);
         if let Some(offset) = self.sat_index(i) {
             update(&mut self.sat[offset]);
+            self.sprite_list.valid = false;
         }
     }
 }

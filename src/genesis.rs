@@ -316,7 +316,7 @@ impl Genesis {
             self.run_sub(end);
         }
         if end.is_multiple_of(LINE) {
-            self.bus.refresh_dma();
+            self.bus.refresh_dma(end);
         }
         self.bus.advance(end);
     }
@@ -756,13 +756,13 @@ impl Bus {
     }
     /// GX runs the DSP after both CPUs and before the next line's DMA, which
     /// can then transfer what it has just drawn.
-    fn refresh_dma(&mut self) {
+    fn refresh_dma(&mut self, end: u64) {
         self.board.run_svp();
         if let Some(svp) = &self.board.svp {
-            self.video.refresh_dma(|addr| svp.read_word(addr));
+            self.video.refresh_dma(end, |addr| svp.read_word(addr));
         }
         if let Some(mcd) = &self.mcd {
-            self.video.refresh_dma(|addr| {
+            self.video.refresh_dma(end, |addr| {
                 (0x200000..0x400000)
                     .contains(&addr)
                     .then(|| mcd.io.main_peek(addr))?
