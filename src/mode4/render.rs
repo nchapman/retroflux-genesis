@@ -61,14 +61,13 @@ impl Vdp {
             return;
         }
         let dst = &mut self.screen[start..start + width];
-        let border = 16 + usize::from(self.reg[7] & 15);
+        // By the low seven bits of a pixel, one of which is its priority.
+        let mut colors = [0; 128];
+        colors[..32].copy_from_slice(&self.palette);
+        colors[32..64].copy_from_slice(&self.palette);
+        colors[usize::from(BACKDROP)] = self.palette[16 + usize::from(self.reg[7] & 15)];
         for (pixel, &index) in dst.iter_mut().zip(&self.row[left..]) {
-            let color = if index == BACKDROP {
-                border
-            } else {
-                usize::from(index & 31)
-            };
-            *pixel = self.palette[color];
+            *pixel = colors[usize::from(index & 127)];
         }
     }
 
@@ -117,11 +116,17 @@ impl Vdp {
             } else {
                 &self.vram[address..address + 4]
             };
-            let flags = ((attr >> 7) & 0x30) as u8;
-            let start = shift + 8 * column;
-            for (i, pixel) in self.row[start..].iter_mut().take(8).enumerate() {
-                let bit = if attr & 0x200 != 0 { i } else { 7 - i };
-                *pixel = flags | planar(planes, bit);
+            let mut pixels = decode(planes);
+            if attr & 0x200 != 0 {
+                pixels = pixels.swap_bytes();
+            }
+            // Priority and palette, in every pixel.
+            pixels |= (attr >> 7 & 0x30) as u64 * 0x0101_0101_0101_0101;
+            let pixels = pixels.to_le_bytes();
+            let row = &mut self.row[shift + 8 * column..];
+            match row.first_chunk_mut() {
+                Some(tile) => *tile = pixels,
+                None => row.copy_from_slice(&pixels[..row.len()]),
             }
         }
     }
@@ -186,11 +191,15 @@ impl Vdp {
             let x = i16::from(x) - i16::from(self.reg[0] & 8);
             let skip = (-x).max(0) as usize;
             let left = x.max(0) as usize;
+            // Doubled sprites read on into the next row once their left is cut.
+            let rows = [pattern, pattern + 1].map(|row| {
+                let address = (row * 4) & 0x3fff;
+                decode(&self.vram[address..address + 4]).to_le_bytes()
+            });
             for i in 0..(width - skip).min(256 - left) {
                 // GX clips the source before doubling the remaining pixels.
                 let src = skip + (i >> zoom);
-                let address = ((pattern + src / 8) * 4) & 0x3fff;
-                let color = planar(&self.vram[address..address + 4], 7 - (src & 7));
+                let color = rows[(src / 8) & 1][src & 7];
                 if color == 0 {
                     continue;
                 }
@@ -211,9 +220,23 @@ impl Vdp {
     }
 }
 
-fn planar(planes: &[u8], bit: usize) -> u8 {
-    ((planes[0] >> bit) & 1)
-        | (((planes[1] >> bit) & 1) << 1)
-        | (((planes[2] >> bit) & 1) << 2)
-        | (((planes[3] >> bit) & 1) << 3)
+/// Each bit of a byte in its own byte, starting from the leftmost pixel.
+const SPREAD: [u64; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut bit = 0;
+        while bit < 8 {
+            table[i] |= ((i >> (7 - bit)) as u64 & 1) << (8 * bit);
+            bit += 1;
+        }
+        i += 1;
+    }
+    table
+};
+
+/// The eight pixels of a tile row, from its four bit planes.
+fn decode(planes: &[u8]) -> u64 {
+    let plane = |i: usize| SPREAD[usize::from(planes[i])] << i;
+    plane(0) | plane(1) | plane(2) | plane(3)
 }

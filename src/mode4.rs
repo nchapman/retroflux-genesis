@@ -212,9 +212,23 @@ impl Vdp {
         at >= self.line_end
     }
 
+    #[inline]
     pub(crate) fn advance(&mut self, at: u64) {
         count!(video_sync);
         debug_assert!(at >= self.now);
+        // Almost every access begins and ends inside a line.
+        if at < self.line_end && self.now + LINE != self.line_end {
+            self.delayed_hint = false;
+            self.crossed_line = false;
+            self.crossed_hint = false;
+            self.now = at;
+        } else {
+            self.advance_line(at);
+        }
+    }
+
+    #[inline(never)]
+    fn advance_line(&mut self, at: u64) {
         // The bus advances at instruction start and again at I/O completion.
         // Only a transfer spanning the boundary can precede GX's line loop.
         self.delayed_hint = (self.crossed_hint || self.hint && self.now == self.hint_at)
@@ -272,6 +286,16 @@ impl Vdp {
         // A Z80 instruction ending exactly at HINT has already sampled IRQ.
         (self.hint_irq && self.now > self.hint_at)
             || (self.status & 0x80 != 0 && self.reg[1] & 0x20 != 0)
+    }
+
+    /// Whether no interrupt can arrive in this line, unless a program touches
+    /// the chip.
+    pub(crate) fn quiet(&self) -> bool {
+        !self.hint_irq && !self.irq()
+    }
+
+    pub(crate) fn line_end(&self) -> u64 {
+        self.line_end
     }
 
     /// Counter and line under the beam. An instruction that spans a line

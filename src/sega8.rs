@@ -224,8 +224,13 @@ impl Sega8 {
         }
     }
 
+    #[inline]
     pub fn read(&self, address: u16) -> u8 {
         let addr = usize::from(address);
+        // Work RAM, unless a mapper that can has put a save over it.
+        if addr >= 0xc000 && self.registers[0] & 16 == 0 {
+            return self.ram[addr & self.ram_mask];
+        }
         if let Some(&base) = self.map.get(addr >> 10)
             && let Some(&byte) = self.rom.get(base as usize + (addr & 1023))
         {
@@ -234,6 +239,7 @@ impl Sega8 {
         self.read_slow(address)
     }
 
+    #[inline(never)]
     fn read_slow(&self, address: u16) -> u8 {
         if address == 0x8000
             && let Some(chip) = self.serial

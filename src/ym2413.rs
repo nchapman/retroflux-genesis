@@ -30,6 +30,18 @@ const VIBRATO: u16 = 8 * 1024;
 /// In the control register, takes the last three channels for drums.
 const RHYTHM: u8 = 0x20;
 
+/// The most samples to play at a time.
+const BLOCK: usize = 64;
+
+/// What the whole chip shares for a few samples.
+#[derive(Clone, Copy)]
+struct Clock {
+    tremolo: u8,
+    vibrato: usize,
+    /// Of the first sample.
+    count: u32,
+}
+
 record!(
     #[derive(Default)]
     Channel {
@@ -57,6 +69,64 @@ impl Channel {
         let [modulator, carrier] = &mut self.slots;
         let bend = modulator.feed_back(tremolo);
         carrier.output(carrier.angle() + 2 * bend, tremolo)
+    }
+
+    /// Add this channel to some samples.
+    fn play(&mut self, clock: Clock, levels: &mut [i32]) {
+        let mut count = clock.count;
+        let mut levels = levels.iter_mut();
+        while levels.len() > 0 {
+            let steps = self.steps(clock.vibrato);
+            let calm = self.calm(count, false).min(levels.len());
+            count = count.wrapping_add(calm as u32);
+            let steady = levels.by_ref().take(calm);
+            if self.silent() {
+                steady.for_each(drop);
+                self.turn(steps.map(|step| step.wrapping_mul(calm as u32)));
+            } else {
+                for level in steady {
+                    *level += self.render(clock.tremolo);
+                    self.turn(steps);
+                }
+            }
+            if let Some(level) = levels.next() {
+                *level += self.render(clock.tremolo);
+                self.advance_envelopes(count, false);
+                self.turn(steps);
+                count = count.wrapping_add(1);
+            }
+        }
+    }
+
+    /// How many samples from this one leave both envelopes as they are.
+    fn calm(&self, count: u32, drum: bool) -> usize {
+        let [modulator, carrier] = &self.slots;
+        let modulator = modulator.calm(count, drum, self.sustain);
+        modulator.min(carrier.calm(count, true, self.sustain)) as usize
+    }
+
+    /// A modulator only releases its note when it is a drum. Otherwise it keeps
+    /// its level.
+    fn advance_envelopes(&mut self, count: u32, drum: bool) {
+        let [modulator, carrier] = &mut self.slots;
+        modulator.advance_envelope(count, drum, self.sustain);
+        if carrier.advance_envelope(count, true, self.sustain) {
+            modulator.phase = 0;
+            carrier.phase = 0;
+        }
+    }
+
+    /// How far each wave turns in a sample.
+    fn steps(&self, vibrato: usize) -> [u32; 2] {
+        self.slots
+            .each_ref()
+            .map(|slot| slot.turn(self.pitch, vibrato))
+    }
+
+    fn turn(&mut self, steps: [u32; 2]) {
+        for (slot, step) in self.slots.iter_mut().zip(steps) {
+            slot.phase = slot.phase.wrapping_add(step);
+        }
     }
 
     fn retune(&mut self, slot: usize) {
@@ -126,8 +196,8 @@ impl Ym2413 {
         if at > end {
             // GX sound_update drops what a write that straddles the end of
             // the frame has clocked, and plays the next sample in its place.
-            for _ in (self.next..at).step_by(SAMPLE as usize) {
-                self.sample();
+            for _ in 0..self.due(at) {
+                self.play(&mut [0]);
             }
         }
         self.write_register(self.address, value);
@@ -136,29 +206,94 @@ impl Ym2413 {
     /// Play every sample due before a time.
     pub fn run(&mut self, at: u64, sound: &mut Sound) {
         while self.next < at {
-            let level = self.sample();
-            sound.fm(self.next, [level; 2]);
-            self.next += SAMPLE;
+            let mut levels = [0; BLOCK];
+            let levels = &mut levels[..self.due(at).min(BLOCK)];
+            self.play(levels);
+            for level in levels {
+                sound.fm(self.next, [*level; 2]);
+                self.next += SAMPLE;
+            }
         }
     }
 
-    fn sample(&mut self) -> i32 {
-        self.tremolo = (self.tremolo + 1) % TREMOLO;
-        self.vibrato = (self.vibrato + 1) % VIBRATO;
-        let tremolo = tables::tremolo(self.tremolo / 64);
+    /// How many samples start before a time.
+    fn due(&self, at: u64) -> usize {
+        at.saturating_sub(self.next).div_ceil(SAMPLE) as usize
+    }
+
+    /// Add the next few samples to `levels`.
+    fn play(&mut self, mut levels: &mut [i32]) {
+        while !levels.is_empty() {
+            let tremolo = (self.tremolo + 1) % TREMOLO;
+            let vibrato = (self.vibrato + 1) % VIBRATO;
+            let count = self.count.wrapping_add(1);
+            // Neither changes its level for this long.
+            let length = (64 - tremolo % 64).min(1024 - vibrato % 1024);
+            let length = levels.len().min(length.into());
+            let (steady, rest) = levels.split_at_mut(length);
+            let clock = Clock {
+                tremolo: tables::tremolo(tremolo / 64),
+                vibrato: usize::from(vibrato / 1024),
+                count,
+            };
+            self.play_steady(clock, steady);
+            self.tremolo = tremolo + length as u16 - 1;
+            self.vibrato = vibrato + length as u16 - 1;
+            self.count = count.wrapping_add(length as u32 - 1);
+            levels = rest;
+        }
+    }
+
+    fn play_steady(&mut self, clock: Clock, levels: &mut [i32]) {
         let drums = self.rhythm & RHYTHM != 0;
+        // No register changes during these samples, so each channel can take
+        // its turn at all of them.
         let melodic = if drums { 6 } else { CHANNELS };
-        let mut level = 0;
         for channel in &mut self.channels[..melodic] {
-            if !channel.silent() {
-                level += channel.render(tremolo);
-            }
+            channel.play(clock, levels);
         }
         if drums {
-            level += 2 * self.drums(tremolo);
+            self.play_drums(clock, levels);
+        } else {
+            for _ in 0..levels.len() {
+                self.shift_noise();
+            }
         }
-        self.advance();
-        if self.enabled { 2 * level } else { 0 }
+        for level in levels {
+            *level *= if self.enabled { 2 } else { 0 };
+        }
+    }
+
+    fn play_drums(&mut self, clock: Clock, levels: &mut [i32]) {
+        let steps: [_; 3] = std::array::from_fn(|i| self.channels[6 + i].steps(clock.vibrato));
+        let mut calm = 0;
+        let mut next = clock.count;
+        for level in levels {
+            let count = next;
+            next = next.wrapping_add(1);
+            *level += 2 * self.drums(clock.tremolo);
+            let drums = &mut self.channels[6..];
+            if calm == 0 {
+                for channel in &mut *drums {
+                    channel.advance_envelopes(count, true);
+                }
+                let each = drums.iter().map(|channel| channel.calm(next, true));
+                calm = each.min().unwrap_or(0);
+            } else {
+                calm -= 1;
+            }
+            for (channel, steps) in drums.iter_mut().zip(steps) {
+                channel.turn(steps);
+            }
+            self.shift_noise();
+        }
+    }
+
+    fn shift_noise(&mut self) {
+        if self.noise & 1 != 0 {
+            self.noise ^= 0x80_0302;
+        }
+        self.noise >>= 1;
     }
 
     /// Four of the drums share the oscillators of two channels and noise.
@@ -182,30 +317,6 @@ impl Ym2413 {
             + snare.output(snare_angle, tremolo)
             + tom.output(tom.angle(), tremolo)
             + cymbal.output(cymbal_angle, tremolo)
-    }
-
-    fn advance(&mut self) {
-        self.count = self.count.wrapping_add(1);
-        let drums = self.rhythm & RHYTHM != 0;
-        let step = usize::from(self.vibrato / 1024);
-        for (i, channel) in self.channels.iter_mut().enumerate() {
-            let slow = channel.sustain;
-            // A modulator keeps its level when its note ends.
-            let releases = drums && i >= 6;
-            let [modulator, carrier] = &mut channel.slots;
-            modulator.advance_envelope(self.count, releases, slow);
-            if carrier.advance_envelope(self.count, true, slow) {
-                modulator.phase = 0;
-                carrier.phase = 0;
-            }
-            for slot in [modulator, carrier] {
-                slot.advance_phase(channel.pitch, step);
-            }
-        }
-        if self.noise & 1 != 0 {
-            self.noise ^= 0x80_0302;
-        }
-        self.noise >>= 1;
     }
 
     fn write_register(&mut self, register: u8, value: u8) {

@@ -14,8 +14,29 @@ fn play(chip: &mut Ym2413, instrument: u8) {
     chip.write_register(0x20, 0x19);
 }
 
+fn sample(chip: &mut Ym2413) -> i32 {
+    let mut level = [0];
+    chip.play(&mut level);
+    level[0]
+}
+
+fn snapshot(chip: &Ym2413) -> Vec<u8> {
+    let mut bytes = vec![0; Ym2413::SIZE];
+    let mut w = Writer::new(&mut bytes);
+    w.write(chip).unwrap();
+    w.finish().unwrap();
+    bytes
+}
+
+fn restored(bytes: &[u8]) -> Ym2413 {
+    let mut r = Reader::new(bytes);
+    let chip = r.read().unwrap();
+    r.finish().unwrap();
+    chip
+}
+
 fn loudest(chip: &mut Ym2413, samples: usize) -> i32 {
-    (0..samples).map(|_| chip.sample().abs()).max().unwrap()
+    (0..samples).map(|_| sample(chip).abs()).max().unwrap()
 }
 
 #[test]
@@ -114,15 +135,29 @@ fn state_resumes_the_same_sound() {
     play(&mut chip, 5);
     chip.write_register(0x0e, 0x3f);
     loudest(&mut chip, 777);
-    let mut bytes = vec![0; Ym2413::SIZE];
-    let mut w = Writer::new(&mut bytes);
-    w.write(&chip).unwrap();
-    w.finish().unwrap();
-    let mut r = Reader::new(&bytes);
-    let mut copy: Ym2413 = r.read().unwrap();
-    r.finish().unwrap();
+    let mut copy = restored(&snapshot(&chip));
     for _ in 0..3000 {
-        assert_eq!(copy.sample(), chip.sample());
+        assert_eq!(sample(&mut copy), sample(&mut chip));
+    }
+}
+
+#[test]
+fn a_block_sounds_like_its_samples() {
+    // With drums and a vibrato note, with a plain note, and after it ends.
+    for (register, value) in [(0x0e, 0x3f), (0x0e, 0), (0x20, 0x09)] {
+        let mut chip = chip();
+        play(&mut chip, 3);
+        chip.write_register(0x32, 0xc0);
+        chip.write_register(0x22, 0x15);
+        loudest(&mut chip, 777);
+        chip.write_register(register, value);
+        let mut single = restored(&snapshot(&chip));
+        for _ in 0..1000 {
+            let mut block = [0; BLOCK];
+            chip.play(&mut block);
+            assert_eq!(block, std::array::from_fn(|_| sample(&mut single)));
+            assert_eq!(snapshot(&chip), snapshot(&single));
+        }
     }
 }
 
@@ -135,7 +170,7 @@ fn any_program_leaves_a_valid_state() {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         chip.write_register((seed >> 24) as u8 & 0x3f, (seed >> 16) as u8);
         for _ in 0..seed >> 8 & 15 {
-            assert!(chip.sample().abs() <= 32 * 2042);
+            assert!(sample(&mut chip).abs() <= 32 * 2042);
         }
         assert!(chip.valid());
         for channel in &chip.channels {

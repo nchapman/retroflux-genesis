@@ -162,14 +162,7 @@ impl Slot {
             FALL if self.volume & !7 == self.sustain_level => self.stage = SUSTAIN,
             FALL => self.fade(self.decay + self.haste, count),
             SUSTAIN if !self.holds => self.fade(self.release + self.haste, count),
-            RELEASE if releases => {
-                let rate = if self.holds && !slow {
-                    self.release + self.haste
-                } else {
-                    self.end
-                };
-                self.fade(rate, count);
-            }
+            RELEASE if releases => self.fade(self.release_rate(slow), count),
             OFF => self.volume = 127,
             _ => (),
         }
@@ -188,25 +181,64 @@ impl Slot {
         if rate >= NEVER {
             return;
         }
-        let shift = if rate >= 64 { 0 } else { rate_shift(rate) };
-        // The slowest attacks still move on four samples in a row.
-        if count & ((1 << shift) - 1) & !3 == 0 {
+        if self.rises(rate, count) {
+            let shift = attack_shift(rate);
             let factor = ATTACK[usize::from(rate)][(count >> shift & 15) as usize];
             let volume = i32::from(self.volume);
             self.volume = (volume + ((!volume * i32::from(factor)) >> 4)) as u8;
         }
     }
 
-    pub fn advance_phase(&mut self, pitch: u16, vibrato: usize) {
-        let step = if self.vibrato {
-            match tables::vibrato(pitch >> 6 & 7, vibrato) {
-                0 => self.step,
-                bend => frequency((pitch * 2).wrapping_add_signed(bend)) * u32::from(self.multiple),
+    /// How many samples from this one `advance_envelope` would do nothing for.
+    pub fn calm(&self, count: u32, releases: bool, slow: bool) -> u32 {
+        const FOREVER: u32 = u32::MAX;
+        let until = |rate| count.wrapping_neg() & ((1 << rate_shift(rate)) - 1);
+        let rate = match self.stage {
+            OFF if self.volume == 127 => return FOREVER,
+            RISE if self.volume != 0 => {
+                let rate = self.attack + self.haste;
+                return match until(rate) {
+                    _ if rate >= NEVER => FOREVER,
+                    _ if self.rises(rate, count) => 0,
+                    samples => samples,
+                };
             }
-        } else {
-            self.step
+            _ if self.volume >= QUIET => return 0,
+            DAMP => self.damp,
+            FALL if self.volume & !7 != self.sustain_level => self.decay + self.haste,
+            SUSTAIN if self.holds => return FOREVER,
+            SUSTAIN => self.release + self.haste,
+            RELEASE if !releases => return FOREVER,
+            RELEASE => self.release_rate(slow),
+            _ => return 0,
         };
-        self.phase = self.phase.wrapping_add(step);
+        until(rate)
+    }
+
+    fn release_rate(&self, slow: bool) -> u8 {
+        if self.holds && !slow {
+            self.release + self.haste
+        } else {
+            self.end
+        }
+    }
+
+    /// Whether an attack moves on this sample. The slowest ones still do on
+    /// four samples in a row.
+    fn rises(&self, rate: u8, count: u32) -> bool {
+        count & ((1 << attack_shift(rate)) - 1) & !3 == 0
+    }
+
+    /// Phase step of a pitch at one of the steps of vibrato.
+    pub fn turn(&self, pitch: u16, vibrato: usize) -> u32 {
+        if self.vibrato {
+            let bend = tables::vibrato(pitch >> 6 & 7, vibrato);
+            if bend != 0 {
+                let pitch = (pitch * 2).wrapping_add_signed(bend);
+                return frequency(pitch) * u32::from(self.multiple);
+            }
+        }
+        self.step
     }
 
     pub fn set_oscillator(&mut self, value: u8) {
@@ -251,6 +283,10 @@ impl Slot {
 
 fn rate(value: u8) -> u8 {
     if value == 0 { 0 } else { 16 + 4 * value }
+}
+
+fn attack_shift(rate: u8) -> u8 {
+    if rate >= 64 { 0 } else { rate_shift(rate) }
 }
 
 fn fall(rate: u8, count: u32) -> u8 {

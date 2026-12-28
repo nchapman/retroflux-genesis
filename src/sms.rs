@@ -15,6 +15,9 @@ use crate::{
 };
 use retroflux_state::{Reader, State, Writer};
 
+/// The most instructions in a loop that waits for an interrupt.
+const WAIT: usize = 8;
+
 pub(crate) struct Sms {
     cpu: Z80,
     pub bus: Bus,
@@ -41,6 +44,8 @@ pub(crate) struct Bus {
     pub accessory: Option<Accessory>,
     /// Cycles the sound chip holds the CPU at the end of this instruction.
     stall: u64,
+    /// Set by anything but a read of memory.
+    touched: bool,
     pads: [u16; 2],
     serial: [u8; 6],
     memory: u8,
@@ -90,6 +95,7 @@ impl Sms {
                 glasses,
                 accessory: controller.map(|kind| Accessory::new(kind, region)),
                 stall: 0,
+                touched: false,
                 pads: [0; 2],
                 serial: [0x80 | region.version() >> 1, 0, 0xff, 0, 0xff, 0],
                 memory: if model.is_master() { 0xa8 } else { 0 },
@@ -118,8 +124,47 @@ impl Sms {
     fn run_until(&mut self, end: u64) {
         while self.cpu.ticks < end {
             self.bus.advance(self.cpu.ticks);
-            self.cpu.step(&mut self.bus);
-            self.cpu.ticks += std::mem::take(&mut self.bus.stall);
+            let line = self.bus.video.line_end().min(end);
+            // Traces list every fetch.
+            if !cfg!(feature = "diagnostics") {
+                self.skip_wait(line);
+            }
+            while self.cpu.ticks < line {
+                self.step(line);
+            }
+        }
+    }
+
+    /// Run an instruction. The next one in the same line starts with the
+    /// devices up to date. They must not advance to the same time twice, which
+    /// would hide a line that started during the instruction.
+    fn step(&mut self, line: u64) {
+        self.cpu.step(&mut self.bus);
+        self.cpu.ticks += std::mem::take(&mut self.bus.stall);
+        if self.cpu.ticks < line {
+            self.bus.advance(self.cpu.ticks);
+        }
+    }
+
+    /// Run a few instructions. If they are a loop that waits for an interrupt,
+    /// pass the rest of the line, in which none can come.
+    fn skip_wait(&mut self, line: u64) {
+        let before = self.cpu.clone();
+        self.bus.touched = false;
+        for _ in 0..WAIT {
+            self.step(line);
+            if self.cpu.ticks >= line {
+                return;
+            }
+            if self.cpu.pc() == before.pc() {
+                if !self.bus.touched && self.bus.video.quiet() {
+                    self.cpu.wait_in_place(&before, line);
+                    if self.cpu.ticks < line {
+                        self.bus.advance(self.cpu.ticks);
+                    }
+                }
+                return;
+            }
         }
     }
 
@@ -429,6 +474,7 @@ impl z80::Bus for Bus {
         value
     }
     fn write(&mut self, _at: u64, addr: u16, mut value: u8) {
+        self.touched = true;
         #[cfg(feature = "diagnostics")]
         self.probe.event(
             _at,
@@ -448,6 +494,7 @@ impl z80::Bus for Bus {
         }
     }
     fn input(&mut self, at: u64, port: u16) -> u8 {
+        self.touched = true;
         self.advance(at);
         #[cfg(feature = "diagnostics")]
         let irq = self.video.irq();
@@ -476,6 +523,7 @@ impl z80::Bus for Bus {
         value
     }
     fn output(&mut self, at: u64, port: u16, value: u8) {
+        self.touched = true;
         let p = port as u8;
         // The SG-1000's writes beat the line that starts during them, where
         // later chips draw that line first.
@@ -568,6 +616,49 @@ mod tests {
             m.cpu.ticks - start
         };
         assert_eq!(elapsed(Model::Sg), elapsed(Model::Sms) + 32 * 15);
+    }
+
+    #[test]
+    fn a_wait_keeps_the_time_of_its_instructions() {
+        let halt: &[u8] = &[0xfb, 0x76, 0x18, 0xfc]; // EI; HALT; JR
+        // EI, then LD A,($C000); CP B; JR Z; LD B,A; JR for ever.
+        let poll: &[u8] = &[0xfb, 0x3a, 0, 0xc0, 0xb8, 0x28, 0xfa, 0x47, 0x18, 0xf7];
+        for wait in [halt, poll] {
+            let mut rom = vec![0; 32768];
+            rom[..5].copy_from_slice(&[0x31, 0xf0, 0xdf, 0xed, 0x56]); // LD SP,$DFF0; IM 1
+            let mut at = 5;
+            // Interrupt after every sixth line, and after the picture.
+            for (register, value) in [(0x80, 0x36), (0x81, 0xe0), (0x8a, 5)] {
+                let write = [0x3e, value, 0xd3, 0xbf, 0x3e, register, 0xd3, 0xbf];
+                rom[at..at + 8].copy_from_slice(&write);
+                at += 8;
+            }
+            rom[at..at + wait.len()].copy_from_slice(wait);
+            // PUSH AF; LD A,($C000); INC A; LD ($C000),A; RRCA; JR C past the
+            // acknowledgement IN A,($BF), so half the interrupts come twice.
+            let handler = [
+                0xf5, 0x3a, 0, 0xc0, 0x3c, 0x32, 0, 0xc0, 0x0f, 0x38, 2, 0xdb, 0xbf, 0xf1, 0xfb,
+                0xc9,
+            ];
+            rom[0x38..0x38 + handler.len()].copy_from_slice(&handler);
+
+            let [mut fast, mut slow] = [(); 2].map(|()| Sms::new(&rom, Model::Sms));
+            for part in 1..400 {
+                // End at many places in a line.
+                let end = part * 7777;
+                fast.run_until(end);
+                while slow.cpu.ticks < end {
+                    slow.bus.advance(slow.cpu.ticks);
+                    slow.cpu.step(&mut slow.bus);
+                }
+                assert!(fast.cpu == slow.cpu, "at {end}");
+                for m in [&mut fast, &mut slow] {
+                    m.bus.advance(m.cpu.ticks);
+                }
+                assert_eq!(snapshot(&fast), snapshot(&slow), "at {end}");
+            }
+            assert_ne!(fast.bus.board.ram[0], 0);
+        }
     }
 
     #[test]

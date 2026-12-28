@@ -359,9 +359,10 @@ impl Z80 {
         self.pc
     }
 
-    /// Run up to `end` if all that has happened since `before`, one instruction
-    /// ago, is a wait: HALT, or a jump to itself. The caller must know that
-    /// no interrupt can arrive until then.
+    /// Repeat the instructions since `before` for as long as they fit before
+    /// `end`, if they led back to the same state: HALT, or a loop that waits.
+    /// The caller must know that they had no side effects, and that neither
+    /// memory nor an interrupt can end the wait until then.
     pub(crate) fn wait_in_place(&mut self, before: &Self, end: u64) {
         let same = Self {
             ticks: self.ticks,
@@ -372,7 +373,7 @@ impl Z80 {
         if *self != same || time == 0 || self.ticks >= end {
             return;
         }
-        let passes = (end - self.ticks).div_ceil(time);
+        let passes = (end - self.ticks) / time;
         self.ticks += passes * time;
         let refreshes = self.r.wrapping_sub(before.r).wrapping_mul(passes as u8);
         self.r = (self.r & 0x80) | (self.r.wrapping_add(refreshes) & 0x7f);
