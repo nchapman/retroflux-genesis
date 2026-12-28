@@ -350,6 +350,14 @@ impl Z80 {
         self.sp = sp;
     }
 
+    /// What the Genesis leaves behind before it hands over to a Master System
+    /// cartridge.
+    pub(crate) fn hand_over(&mut self) {
+        self.hl = 0xe001;
+        self.sp = 0xdfff;
+        self.r = 4;
+    }
+
     pub(crate) fn nmi(&mut self) {
         self.pending_nmi = true;
     }

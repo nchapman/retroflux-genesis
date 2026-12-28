@@ -351,3 +351,87 @@ fn a_european_picture_has_more_lines_around_it() {
         assert_eq!(v.v_counter(), count, "line {line}");
     }
 }
+
+/// A converter showing a white backdrop.
+fn converter() -> Vdp {
+    let mut v = Vdp::new(Model::Converter);
+    for reg in [0x8004, 0x8140, 0x85ff, 0x8700] {
+        command(&mut v, reg);
+    }
+    write(&mut v, 0xc010, &[0x3f]);
+    command(&mut v, 0x5000);
+    v
+}
+
+const WHITE: u16 = 0xffff;
+
+#[test]
+fn the_converter_draws_nothing_before_mode_4() {
+    let mut v = converter();
+    v.advance(ACTIVE);
+    assert_eq!(v.pixels()[0], 0); // Color 0 of the blank tiles.
+    command(&mut v, 0x8100);
+    v.advance(ACTIVE + LINE);
+    assert_eq!(v.pixels()[256], WHITE);
+    command(&mut v, 0x8000);
+    v.advance(ACTIVE + 2 * LINE);
+    assert_eq!(v.pixels()[512], 0);
+    command(&mut v, 0x8004);
+    v.advance(ACTIVE + 3 * LINE);
+    assert_eq!(v.pixels()[768], WHITE);
+}
+
+#[test]
+fn the_converter_switches_its_display_in_the_middle_of_a_line() {
+    let mut v = converter();
+    v.advance(ACTIVE + 860 + 840);
+    command(&mut v, 0x8100);
+    assert_eq!(v.pixels()[99..101], [0, WHITE]);
+    v.advance(ACTIVE + LINE + 860 + 840);
+    command(&mut v, 0x8140);
+    assert_eq!(v.pixels()[256 + 99..256 + 101], [WHITE, 0]);
+}
+
+#[test]
+fn converter_writes_beat_the_line_that_starts_during_them() {
+    let mut v = converter();
+    v.advance(ACTIVE - 5);
+    v.write_converter(ACTIVE - 5, true, 0);
+    v.write_converter(ACTIVE + 5, true, 0x81);
+    assert_eq!(v.pixels()[0], WHITE);
+    // Except for the horizontal scroll, which that line has already taken.
+    v.advance(ACTIVE + LINE - 5);
+    v.write_converter(ACTIVE + LINE - 5, true, 7);
+    v.write_converter(ACTIVE + LINE + 5, true, 0x88);
+    assert_eq!([v.now, u64::from(v.hscroll)], [ACTIVE + LINE + 5, 7]);
+    assert_eq!(v.reg[8], 7);
+}
+
+#[test]
+fn converter_status_tells_where_the_beam_is() {
+    let mut v = converter();
+    let mut status = |at| {
+        v.advance(at);
+        v.read_status() & 0x1f
+    };
+    assert_eq!(status(LINE / 2), 8);
+    assert_eq!(status(LINE), 8 | 4);
+    assert_eq!(status(ACTIVE - LINE - 5), 8);
+    // The flag drops a line before the picture, once that line is under way.
+    assert_eq!(status(ACTIVE - LINE), 8 | 4);
+    assert_eq!(status(ACTIVE - LINE + 600), 0);
+    assert_eq!(status(ACTIVE + 600), 0);
+}
+
+#[test]
+fn converter_commands_keep_the_address_until_they_are_whole() {
+    let mut v = converter();
+    write(&mut v, 0x4123, &[1, 2, 3]);
+    command(&mut v, 0x0123);
+    v.write_control(0xff);
+    // Reading data ends the command.
+    assert_eq!([v.read_data(), v.read_data()], [1, 2]);
+    // A write leaves the byte that was read ahead.
+    v.write_data(9);
+    assert_eq!(v.read_data(), 3);
+}

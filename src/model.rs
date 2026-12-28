@@ -18,10 +18,12 @@ pub(crate) enum Model {
     SmsTwo,
     /// The Master System's Japanese forerunner.
     MarkThree,
+    /// A Genesis with the Power Base Converter.
+    Converter,
 }
 
 impl Model {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Sms,
         Self::Gear,
         Self::GearSms,
@@ -30,6 +32,7 @@ impl Model {
         Self::SgExpanded,
         Self::SmsTwo,
         Self::MarkThree,
+        Self::Converter,
     ];
 
     /// Only a Game Gear game uses the small picture, Start port and stereo.
@@ -53,7 +56,7 @@ impl Model {
 
     /// Whether an FM sound chip was sold for the console or in it.
     pub fn takes_fm(self) -> bool {
-        self.is_master() || self == Self::MarkThree
+        self.is_master() || matches!(self, Self::MarkThree | Self::Converter)
     }
 
     /// Whether the picture can have 224 or 240 lines and shows them all.

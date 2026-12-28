@@ -84,6 +84,7 @@ impl System {
             "sms" => Some(Console::Sms),
             "sms-ii" => Some(Console::SmsTwo),
             "mark-iii" => Some(Console::MarkThree),
+            "power-base" => Some(Console::Converter),
             "gg" => Some(Console::Gear),
             "gg-sms" => Some(Console::GearSms),
             "sg-1000" => Some(Console::Sg),
@@ -617,6 +618,10 @@ mod tests {
         assert_eq!(
             System::resolve(&rom, "mark-iii", "sms"),
             Ok(System::Eight(Console::MarkThree))
+        );
+        assert_eq!(
+            System::resolve(&rom, "power-base", "sms"),
+            Ok(System::Eight(Console::Converter))
         );
     }
 

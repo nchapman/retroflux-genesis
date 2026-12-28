@@ -46,6 +46,7 @@
  *
  ****************************************************************************************/
 
+mod converter;
 mod render;
 mod state;
 #[cfg(test)]
@@ -109,6 +110,7 @@ impl Vdp {
             // The boot ROM's settings, since no boot ROM runs.
             Model::Sms | Model::SmsTwo => reg[..2].copy_from_slice(&[0x36, 0x80]),
             Model::Gear | Model::GearSms => reg[..2].fill(0),
+            Model::Converter => reg[..10].fill(0),
             Model::MarkThree | Model::Sg | Model::SgTwo | Model::SgExpanded => reg[..10].fill(0),
         }
         Self {
@@ -256,7 +258,9 @@ impl Vdp {
         self.crossed_hint = y <= self.height && self.remaining == 0;
         if y == self.timing.lines() - 1 {
             self.remaining = self.reg[10];
-            self.parse_sprites(-1);
+            if self.reg[1] & 0x40 != 0 || !self.converter() {
+                self.parse_sprites(-1);
+            }
         } else if y <= self.height {
             if y < self.height {
                 if y == 0 {
@@ -306,13 +310,18 @@ impl Vdp {
     }
 
     pub(crate) fn v_counter(&self) -> u8 {
-        self.timing.count(self.line(), self.mode_height()) as u8
+        let mut line = self.line();
+        // The converter's reads sample a cycle before the end.
+        if self.converter() && self.crossed_line && self.now % LINE < 15 {
+            line = line.checked_sub(1).unwrap_or(self.timing.lines() - 1);
+        }
+        self.timing.count(line, self.mode_height()) as u8
     }
 
     // Live value for the I/O bus to latch on a rising TH edge. The SMS
     // scanline origin is 530 master clocks into GX's H32 counter table.
     pub(crate) fn h_counter(&self) -> u8 {
-        self.h_count(0)
+        self.h_count(if self.converter() { 30 } else { 0 })
     }
 
     fn h_count(&self, offset: u64) -> u8 {
@@ -351,12 +360,19 @@ impl Vdp {
         }
         self.crossed_hint = false;
         self.status = 0;
-        if self.reg[0] & 4 != 0 {
+        if self.converter() {
+            value |= self.converter_status();
+        } else if self.reg[0] & 4 != 0 {
             value |= 0x1f;
         }
         if value & 0x20 != 0 && self.line() == self.collision >> 8 {
             let hc = self.h_count(15);
-            if hc < self.collision as u8 || hc > 0xf3 {
+            let ahead = if self.converter() {
+                self.now % LINE < 105
+            } else {
+                hc < self.collision as u8 || hc > 0xf3
+            };
+            if ahead {
                 self.status |= 0x20;
                 value &= !0x20;
             }
@@ -380,9 +396,11 @@ impl Vdp {
             self.addr = (self.addr + 1) & 0x3fff;
             return;
         }
-        self.buffer = value;
+        if !self.converter() {
+            self.buffer = value;
+        }
         let index = usize::from(self.addr);
-        if self.code != 3 {
+        if self.code != 3 && !(self.converter() && self.code == 2) {
             self.early_render();
             self.vram[index] = value;
         } else if !self.model.is_gear() {
@@ -415,18 +433,27 @@ impl Vdp {
             self.write_tms_control(value);
             return;
         }
+        let converter = self.converter();
         if self.pending {
-            self.addr = (self.addr & 0x3f00) | u16::from(value);
+            if converter {
+                self.low = value;
+            } else {
+                self.addr = (self.addr & 0x3f00) | u16::from(value);
+            }
             return;
         }
-        let low = self.addr as u8;
+        let (low, registers) = if converter {
+            (self.low, 31)
+        } else {
+            (self.addr as u8, 15)
+        };
         self.addr = u16::from_le_bytes([low, value & 0x3f]);
         self.code = value >> 6;
         match self.code {
             0 => {
                 self.read_data();
             }
-            2 => self.write_register(usize::from(value & 15), low),
+            2 => self.write_register(usize::from(value & registers), low),
             _ => (),
         }
     }
@@ -451,11 +478,17 @@ impl Vdp {
         {
             self.remaining = value;
         }
-        if index == 8 && offset + 15 < LINE {
+        if index == 8 && (offset + 15 < LINE || self.converter()) {
             self.hscroll = value;
         }
         let y = self.line();
-        if y >= self.height || offset > 860 {
+        if y >= self.height {
+            return;
+        }
+        if offset > 860 {
+            if index == 1 && changed & 0x40 != 0 && self.converter() {
+                self.switch_display(y, offset);
+            }
             return;
         }
         let enabled = self.reg[1] & 0x40 != 0;

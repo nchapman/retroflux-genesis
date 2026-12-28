@@ -590,6 +590,7 @@ impl Emulator for Core {
                 "sms-ii",
                 "pico",
                 "mark-iii",
+                "power-base",
             ],
         },
         CoreOption {

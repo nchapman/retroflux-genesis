@@ -71,7 +71,9 @@ impl Sms {
         let fixed = model.is_sg() || model == Model::MarkThree;
         let mut cpu = Z80::default();
         cpu.ticks = timing.power_on() / 15 * 15;
-        if !fixed {
+        if model == Model::Converter {
+            cpu.hand_over();
+        } else if !fixed {
             cpu.set_stack(0xdff0);
         }
         let mut video = Vdp::new(model);
@@ -368,10 +370,15 @@ impl Bus {
         let fm = self
             .fm
             .as_ref()
-            .filter(|_| p & 4 == 0)
+            .filter(|_| match self.model {
+                Model::Converter => p >= 0xf0,
+                _ => p & 4 == 0,
+            })
             .map(|fm| fm.status());
         let pads = match self.model {
-            Model::Gear | Model::GearSms => matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd),
+            Model::Gear | Model::GearSms | Model::Converter => {
+                matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd)
+            }
             Model::Sms | Model::SmsTwo if self.japanese => {
                 if p == 0xf2 {
                     return self.mixer & 3;
@@ -407,13 +414,20 @@ impl Bus {
         };
         let register = match p {
             0xf0..=0xf2 if self.japanese => p & 3,
-            _ if self.japanese || p & 4 != 0 => return,
+            0xf0.. if self.model == Model::Converter => p & 3,
+            _ if self.japanese || p & 4 != 0 || self.model == Model::Converter => return,
             _ => p & 3,
         };
         match register {
             0 => return fm.write_address(value),
             1 => return fm.write_data(at, value, &mut self.sound),
-            _ => fm.enable(value),
+            register => {
+                // GX YM2413_Write catches up only for odd addresses.
+                if register == 3 {
+                    fm.run(at.min(self.sound.frame_end()), &mut self.sound);
+                }
+                fm.enable(value);
+            }
         }
         let own_sound = if self.japanese {
             self.mixer = value;
@@ -439,7 +453,13 @@ impl Bus {
             self.h_latch = lines.latch.unwrap_or(self.h_latch);
         }
         let mut data = if second {
-            0x30 | (b << 1 & 0x80) | (a & 0x40) | (b >> 2 & 15)
+            // Pin 5 is how a program tells a Genesis from a Master System.
+            let console = if self.model == Model::Converter {
+                0x10
+            } else {
+                0x30
+            };
+            console | (b << 1 & 0x80) | (a & 0x40) | (b >> 2 & 15)
         } else {
             (a & 63) | (b << 6)
         };
@@ -527,8 +547,10 @@ impl z80::Bus for Bus {
         let p = port as u8;
         // The SG-1000's writes beat the line that starts during them, where
         // later chips draw that line first.
-        let early = self.model.is_sg() && p & 0xc0 == 0x80 && self.video.crosses(at);
-        if !early {
+        let video = p & 0xc0 == 0x80;
+        let early = self.model.is_sg() && video && self.video.crosses(at);
+        let converter = self.model == Model::Converter;
+        if !early && !(converter && video) {
             self.advance(at);
         }
         #[cfg(feature = "diagnostics")]
@@ -549,7 +571,7 @@ impl z80::Bus for Bus {
                 _ => (),
             },
             0 if self.model.is_master() || p == 0x3e => self.memory = value,
-            1 if self.model.is_master() || p == 0x3f => {
+            1 if self.model.is_master() || converter || p == 0x3f => {
                 if !self.control & value & 0xa0 != 0 {
                     self.h_latch = self.video.h_counter();
                 }
@@ -565,6 +587,7 @@ impl z80::Bus for Bus {
                     self.stall += 32 * 15;
                 }
             }
+            0x80 | 0x81 if converter => self.video.write_converter(at, p & 1 != 0, value),
             0x80 => self.video.write_data(value),
             0x81 => self.video.write_control(value),
             _ => self.write_fm(at, p, value),
@@ -725,11 +748,39 @@ mod tests {
     }
 
     #[test]
+    fn odd_ports_play_what_is_due_before_they_switch_the_fm_chip() {
+        for (model, port) in [(Model::SmsTwo, 0xf3), (Model::Converter, 0xff)] {
+            let mut bus = with_fm(model, Region::America);
+            bus.output(60_000, port, 2);
+            let fm = bus.fm.as_ref().unwrap();
+            assert!(fm.at_boundary(60_000), "{model:?}");
+            bus.output(90_000, port - 1, 1);
+            let fm = bus.fm.as_ref().unwrap();
+            assert!(!fm.at_boundary(90_000), "{model:?}");
+        }
+    }
+
+    #[test]
     fn the_fm_adapter_takes_the_controllers_off_the_first_ports() {
         let mut bus = with_fm(Model::MarkThree, Region::Japan);
         bus.pads[0] = 0x10;
         assert_eq!(bus.input(0, 0xc0), 0xf8);
         assert_eq!(bus.input(0, 0xdc), 0xef);
+    }
+
+    #[test]
+    fn a_genesis_with_the_converter_shows_what_it_is() {
+        let mut m = Sms::new(&[0; 8192], Model::Converter);
+        assert_eq!(m.bus.input(0, 0xdd), 0xdf);
+        assert_eq!(Sms::new(&[0; 8192], Model::SmsTwo).bus.input(0, 0xdd), 0xff);
+        // Neither the display nor the beam is on, and the bus floats high.
+        assert_eq!(m.bus.input(600, 0xbf), 0x08);
+        assert_eq!(m.bus.input(600, 0x00), 0xff);
+        // Nothing switches the controllers off.
+        m.bus.output(600, 0x3e, 4);
+        assert_eq!(m.bus.input(600, 0xdc), 0xff);
+        m.bus.pads[0] = 1;
+        assert_ne!(m.bus.input(600, 0xdc), 0xff);
     }
 
     #[test]

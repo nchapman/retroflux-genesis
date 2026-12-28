@@ -27,7 +27,9 @@ v0.2.1 has NTSC timing only. On `main`, European games run at 50 Hz with PAL
 timing. `main` also emulates the Mark III, the Japanese Master System and their
 FM sound, which is on for the games that Genesis Plus GX lists. It also
 recognizes the Korean and other special 8-bit boards that Genesis Plus GX lists,
-and the libretro pointer draws in Terebi Oekaki. SG-1000, Pico and Sega CD (all
+and the libretro pointer draws in Terebi Oekaki. The few Master System
+cartridges that need a Genesis with the Power Base Converter get one, but
+Mode 5 graphics don't work there. SG-1000, Pico and Sega CD (all
 **main only**, not v0.2.1) are outside the [acceptance scope](ROADMAP.md).
 
 Save states only load on the console model that made them. For a Master System
@@ -61,7 +63,7 @@ Set these core options before loading a cartridge:
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
+| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `power-base` (**main only**: a Genesis with the Power Base Converter), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
 | `retroflux_genesis_region` (**main only**, not v0.2.1) | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
 | `retroflux_genesis_video` (**main only**, not v0.2.1) | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |

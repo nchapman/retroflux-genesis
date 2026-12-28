@@ -8,12 +8,15 @@ const SPRITE: u8 = 0x80;
 
 impl Vdp {
     pub(super) fn render(&mut self, y: u16) {
-        if self.overflow {
+        // Most of these chips look for sprites even with the display off.
+        let enabled = self.reg[1] & 0x40 != 0;
+        let looks = enabled || !self.converter();
+        if looks && self.overflow {
             self.status |= 0x40;
             self.overflow = false;
         }
         self.compose(y, self.vscroll);
-        if self.reg[1] & 0x40 == 0 || y + 1 < self.height {
+        if looks && (!enabled || y + 1 < self.height) {
             self.parse_sprites(y as i16);
         }
         self.remap(y);
@@ -66,6 +69,10 @@ impl Vdp {
         colors[..32].copy_from_slice(&self.palette);
         colors[32..64].copy_from_slice(&self.palette);
         colors[usize::from(BACKDROP)] = self.palette[16 + usize::from(self.reg[7] & 15)];
+        // The converter's chip has nothing to show in the modes before Mode 4.
+        if self.reg[0] & 4 == 0 {
+            colors.fill(0);
+        }
         for (pixel, &index) in dst.iter_mut().zip(&self.row[left..]) {
             *pixel = colors[usize::from(index & 127)];
         }
@@ -154,7 +161,7 @@ impl Vdp {
             if top > self.height as i16 + 16 {
                 top -= 256;
             }
-            let row = (y - top) >> (self.reg[1] & 1);
+            let row = (y - top) >> self.zoom();
             if !(0..height).contains(&row) {
                 continue;
             }
@@ -172,9 +179,13 @@ impl Vdp {
         self.counts[bank] = count as u8;
     }
 
+    fn zoom(&self) -> u8 {
+        if self.converter() { 0 } else { self.reg[1] & 1 }
+    }
+
     fn objects<const FIRST: bool>(&mut self, y: u16) {
         let bank = usize::from(y & 1);
-        let zoom = self.reg[1] & 1;
+        let zoom = self.zoom();
         let count = usize::from(self.counts[bank]);
         let mask = if FIRST {
             0x3f | (usize::from(self.reg[6] & 7) << 6)
