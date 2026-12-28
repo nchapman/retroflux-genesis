@@ -204,11 +204,10 @@ impl Io {
     }
 
     /// Where a word of a data transfer goes in the sub CPU's word RAM.
-    pub(super) fn transfer_word(&mut self, a: usize, value: [u8; 2]) {
-        let i = if self.gate.split() {
-            half(1 - self.main_bank(), a & 0x1fffe)
-        } else {
-            a & (WORD_BYTES - 2)
+    pub(super) fn transfer_word(&mut self, bank: Option<usize>, a: usize, value: [u8; 2]) {
+        let i = match bank {
+            Some(bank) => half(bank, a & 0x1fffe),
+            None => a & (WORD_BYTES - 2),
         };
         self.word[i..i + 2].copy_from_slice(&value);
     }

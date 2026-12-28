@@ -36,10 +36,12 @@ enum Target {
     None,
     Pcm,
     Prg,
-    /// The sub CPU's half of word RAM.
-    Half,
+    /// The first bank of a divided word RAM.
+    Half0,
     /// All of word RAM.
     Word,
+    /// The second bank.
+    Half1,
 }
 
 pub(super) struct Cdc {
@@ -214,7 +216,9 @@ impl Io {
             }
             4 => (Target::Pcm, false),
             5 => (Target::Prg, self.gate.get8(1) & 2 != 0),
-            7 if self.gate.split() => (Target::Half, false),
+            // The sub CPU's bank, even if the banks swap during the transfer.
+            7 if self.gate.split() && self.gate.returned() => (Target::Half0, false),
+            7 if self.gate.split() => (Target::Half1, false),
             7 => (Target::Word, self.gate.returned()),
             _ => return,
         };
@@ -237,11 +241,14 @@ impl Io {
         for i in 0..words {
             let word = self.cdc.next_word();
             let to = (address << 3) + 2 * i;
-            if self.cdc.target == Target::Prg {
-                let to = to & (super::PRG_BYTES - 2);
-                self.prg[to..to + 2].copy_from_slice(&word);
-            } else {
-                self.transfer_word(to, word);
+            match self.cdc.target {
+                Target::Prg => {
+                    let to = to & (super::PRG_BYTES - 2);
+                    self.prg[to..to + 2].copy_from_slice(&word);
+                }
+                Target::Half0 => self.transfer_word(Some(0), to, word),
+                Target::Half1 => self.transfer_word(Some(1), to, word),
+                _ => self.transfer_word(None, to, word),
             }
         }
         self.gate.set(10, (address + (words >> 2)) as u16);
@@ -504,8 +511,9 @@ impl State for Cdc {
                 0 => Target::None,
                 1 => Target::Pcm,
                 2 => Target::Prg,
-                3 => Target::Half,
+                3 => Target::Half0,
                 4 => Target::Word,
+                5 => Target::Half1,
                 _ => {
                     return Err(Error::new(
                         r.position(),
@@ -545,5 +553,29 @@ mod tests {
         mcd.io.gate.set8(4, READY | 3);
         mcd.io.write16(0, 0xff8008, 0);
         assert_eq!(mcd.io.cdc.count, 96);
+    }
+
+    /// The bank is chosen as the transfer starts, whenever the swap comes.
+    #[test]
+    fn a_transfer_stays_in_the_bank_of_word_ram_that_it_began_with() {
+        const SPLIT: u8 = 4;
+        for swap in [16 * 32, 1 << 16] {
+            let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank(), Default::default());
+            let io = &mut mcd.io;
+            io.write8(0, 0xff8003, SPLIT);
+            io.cdc.ram.fill(0x5a);
+            io.cdc.count = 63;
+            io.cdc.status &= !super::TRANSFER_ON;
+            io.gate.set8(4, 7);
+            io.gate.set(10, 0);
+            io.dma_start();
+
+            io.write8(swap, 0xff8003, SPLIT | 1);
+            io.dma_update(1 << 16);
+            let words = (0..64)
+                .step_by(2)
+                .map(|a| io.main_peek(0x200000 + a).unwrap());
+            assert!(words.eq([0x5a5a; 32]), "swapped at {swap}");
+        }
     }
 }
