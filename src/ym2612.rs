@@ -59,33 +59,10 @@
 
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
-// Keep the device records and their fixed-width wire order together.
-macro_rules! record {
-    ($vis:vis $name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {
-        $vis struct $name { $( $field: $ty, )+ }
-
-        impl State for $name {
-            const SIZE: usize = 0 $(+ <$ty>::SIZE)+;
-
-            fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
-                $(w.write(&self.$field)?;)+
-                Ok(())
-            }
-
-            fn decode(r: &mut Reader<'_>) -> Result<Self> {
-                let value = Self { $($field: r.read()?,)+ };
-                if !value.valid() {
-                    return Err(Error::new(r.position(), Kind::Invariant(stringify!($name))));
-                }
-                Ok(value)
-            }
-        }
-    };
-}
-
 mod operator;
 mod tables;
 use operator::Operator;
+pub(crate) use tables::wave;
 
 const CLOCK: u64 = 42;
 const SAMPLE: u64 = CLOCK * 24;

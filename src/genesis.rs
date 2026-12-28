@@ -16,6 +16,7 @@ use crate::{
     mode5::{LINE, Vdp},
     pad::Pad,
     pico::{Pico, Tablet},
+    region::Region,
     reset::ResetClock,
     sound::Sound,
     svp::Svp,
@@ -79,12 +80,15 @@ pub(crate) struct Bus {
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
 
 impl Genesis {
-    pub fn new(rom: &[u8], six: bool) -> Self {
-        Self::build(Linear::new(rom), Gun::installed(rom), None, six)
+    pub fn new(rom: &[u8], region: Region, six: bool) -> Self {
+        let mut console = Self::build(Linear::new(rom), Gun::installed(rom), None, six);
+        // The line that an expansion unit pulls down is high.
+        console.bus.io[0] = region.version() | 0x20;
+        console
     }
 
     /// The console started by a Sega CD's BIOS.
-    pub fn sega_cd(bios: &[u8], disc: Disc, region: mcd::Region, six: bool) -> Self {
+    pub fn sega_cd(bios: &[u8], disc: Disc, region: Region, six: bool) -> Self {
         let mcd = Box::new(Mcd::new(bios, disc));
         let mut console = Self::build(Linear::empty(), None, Some(mcd), six);
         // An expansion unit pulls down a line of the version register.
@@ -140,9 +144,9 @@ impl Genesis {
         }
     }
 
-    pub fn pico(rom: &[u8]) -> Self {
-        let mut console = Self::new(rom, false);
-        console.bus.pico = Some(Pico::new(rom));
+    pub fn pico(rom: &[u8], region: Option<Region>) -> Self {
+        let mut console = Self::new(rom, Region::America, false);
+        console.bus.pico = Some(Pico::new(rom, region));
         console.bus.gun = None;
         console
     }
@@ -1333,7 +1337,7 @@ mod tests {
         let mut rom = vec![0; 0x200400];
         rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\0\x07");
         rom[0x1ffffe..0x200002].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         assert_eq!(md.bus.read16(0, 0x200000, 0), 0x5678);
         md.bus.write_byte(0, 0xa130f1, 1);
         md.bus.write_byte(0, 0x200001, 0xab);
@@ -1366,7 +1370,7 @@ mod tests {
             (0x18, [0, 0x1111, 0x2222]),
             (0x7f, [0x1111, 0x2222, 0x3333]),
         ] {
-            let mut md = Genesis::new(&svp_cartridge(&[]), false);
+            let mut md = Genesis::new(&svp_cartridge(&[]), Region::America, false);
             for (i, word) in [0x1111, 0x2222, 0x3333].into_iter().enumerate() {
                 let i = 2 * i as u32;
                 md.bus.write16(0, 0x300000 + i, word);
@@ -1398,7 +1402,7 @@ mod tests {
     /// VRAM after a 32-word DMA that starts in active display on an SVP board.
     fn vram_after_multi_line_dma(bank: u16) -> Vec<u16> {
         // The DSP writes n + 1 to DRAM word n, 200 words a line.
-        let mut md = Genesis::new(&svp_cartridge(COUNT_THROUGH_DRAM), false);
+        let mut md = Genesis::new(&svp_cartridge(COUNT_THROUGH_DRAM), Region::America, false);
         for i in 0..32 {
             md.bus.write16(0, 0xfe0000 + 2 * i, 0x7700);
         }
@@ -1439,14 +1443,14 @@ mod tests {
     fn svp_dram_covers_a_larger_rom() {
         let mut rom = svp_cartridge(&[]);
         rom.resize(0x400000, 0x55);
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.bus.write16(0, 0x300000, 0x1234);
         assert_eq!(md.bus.read16(0, 0x300000, 0), 0x1234);
     }
 
     #[test]
     fn svp_registers_answer_only_the_68000() {
-        let mut md = Genesis::new(&svp_cartridge(&[]), false);
+        let mut md = Genesis::new(&svp_cartridge(&[]), Region::America, false);
         md.bus.instruction(0, 28);
         md.bus.write16(0, 0xa15000, 0x1234);
         assert_eq!(md.bus.read16(0, 0xa15002, 0), 0x1234);
@@ -1462,7 +1466,7 @@ mod tests {
 
     #[test]
     fn svp_runs_every_line_and_restarts_on_reset_with_its_memory() {
-        let mut md = Genesis::new(&svp_cartridge(COUNT_THROUGH_DRAM), false);
+        let mut md = Genesis::new(&svp_cartridge(COUNT_THROUGH_DRAM), Region::America, false);
         md.frame([0; 4], &mut Vec::new());
         // Three setup instructions, then four cycles a trip, on 262 lines.
         let written = (800 * 262 - 3) / 4;
@@ -1489,7 +1493,7 @@ mod tests {
             0x33, 0xfc, 0x80, 0x14, 0, 0xc0, 0, 4, // enable HINT
             0x33, 0xfc, 0x81, 0x64, 0, 0xc0, 0, 4, // enable VINT
         ]);
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.bus.video.write_control(0x8104);
         md.bus.video.write_control(0x8a00);
         md.bus.video.advance(FRAME + 1000);
@@ -1513,7 +1517,7 @@ mod tests {
             0x33, 0xfc, 0x81, 0x64, 0, 0xc0, 0, 4, // enable VINT
             0x46, 0xfc, 0x20, 0, // MOVE #$2000,SR
         ]);
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         for value in [0x8104, 0x8a00, 0x8014] {
             md.bus.video.write_control(value);
         }
@@ -1547,7 +1551,7 @@ mod tests {
         for (i, word) in code.into_iter().enumerate() {
             rom[0x200 + 2 * i..][..2].copy_from_slice(&u16::to_be_bytes(word));
         }
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         for value in [0x8124, 0x8a00] {
             md.bus.video.write_control(value);
         }
@@ -1583,7 +1587,7 @@ mod tests {
 
     #[test]
     fn soft_reset_drops_the_latched_interrupt_level() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         md.bus.video.write_control(0x8124);
         md.bus.video.advance(FRAME + 1000);
         assert_eq!(md.bus.video.irq(), 6);
@@ -1594,7 +1598,7 @@ mod tests {
 
     #[test]
     fn latency_slot_finishes_before_the_raster_advances() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         for value in [0x8104, 0x8a00] {
             md.bus.video.write_control(value);
         }
@@ -1617,7 +1621,7 @@ mod tests {
             0x60, 0xfe,
         ]);
         for grant in [false, true] {
-            let mut md = Genesis::new(&rom, false);
+            let mut md = Genesis::new(&rom, Region::America, false);
             md.bus.released = grant;
             md.bus.request = true;
             md.frame([0; 4], &mut vec![]);
@@ -1636,7 +1640,7 @@ mod tests {
             0xab, 0xff, 0, 4, // ...$abff0004
             0x60, 0xfe,
         ]);
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.frame([0; 4], &mut vec![]);
         assert_eq!(md.bus.ram[4], 0xab); // destination extension word
         assert_eq!(md.bus.read16(0, 0x200000, 0), 1);
@@ -1644,7 +1648,7 @@ mod tests {
 
     #[test]
     fn unmapped_reads_return_the_prefetched_word_and_float_high_for_the_z80() {
-        let mut md = Genesis::new(&[0x11; 512], false);
+        let mut md = Genesis::new(&[0x11; 512], Region::America, false);
         let b = &mut md.bus;
         b.ram[..2].copy_from_slice(&0xabcd_u16.to_be_bytes());
         b.instruction(0, 112);
@@ -1678,7 +1682,7 @@ mod tests {
             rom[0x182..0x18e].copy_from_slice(product);
             rom[0x18e..0x190].copy_from_slice(&checksum.to_be_bytes());
             let mut i2c = Wires {
-                bus: Genesis::new(&rom, false).bus,
+                bus: Genesis::new(&rom, Region::America, false).bus,
                 // Either byte lane reaches the chip.
                 drive: |bus, scl, sda| {
                     bus.write8(0, 0x300000 + u32::from(sda), (scl << 1) | sda);
@@ -1716,7 +1720,7 @@ mod tests {
             let mut rom = vec![0; len];
             rom[0x182..0x18e].copy_from_slice(product);
             Self {
-                bus: Genesis::new(&rom, false).bus,
+                bus: Genesis::new(&rom, Region::America, false).bus,
                 drive,
                 sense: |bus| bus.read8(0, 0x200001, 0),
             }
@@ -1837,7 +1841,7 @@ mod tests {
     fn serial_transfer_resumes_mid_byte_without_rewinding_storage() {
         let mut rom = vec![0; 512];
         rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe8\x40\0\x20\0\x01\0\x20\0\x01");
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.bus.write8(0, 0x200000, 2); // upper lane disconnected
         assert_eq!(md.bus.read16(0, 0x200000, 0), 1);
         md.bus.write16(0, 0x200000, 2); // START
@@ -1884,7 +1888,7 @@ mod tests {
             crate::cartridge::System::resolve(&rom, "auto", ""),
             Ok(crate::cartridge::System::Genesis)
         );
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.bus.write_byte(0, 0xa130f1, 9);
         md.bus.write_byte(0, 0xa130f3, 8);
         md.bus.write16(0, 0xa130fe, 9);
@@ -1912,8 +1916,8 @@ mod tests {
             0x33, 0xf9, 0, 0xc0, 0, 8, 0, 0xff, 0, 0, 0x60, 0xe0,
         ];
         rom[8..8 + program.len()].copy_from_slice(&program);
-        let mut batched = Genesis::new(&rom, false);
-        let mut split = Genesis::new(&rom, false);
+        let mut batched = Genesis::new(&rom, Region::America, false);
+        let mut split = Genesis::new(&rom, Region::America, false);
         batched.frame([0; 4], &mut Vec::new());
         let checkpoint = snapshot(&batched);
         let mut previous = None;
@@ -1960,7 +1964,7 @@ mod tests {
         let mut rom = vec![0; 0x400];
         rom[..12].copy_from_slice(&[0, 0xff, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0]);
         rom[0x200..0x204].copy_from_slice(&[0x60, 0xfe, 0x4e, 0x71]);
-        let mut pico = Genesis::pico(&rom);
+        let mut pico = Genesis::pico(&rom, None);
         pico.draw(Tablet {
             at: [i16::MAX; 2],
             buttons: Tablet::buttons(0, false, true),
@@ -1979,7 +1983,7 @@ mod tests {
         pico.frame([0; 4], &mut Vec::new());
         assert!(!pico.bus.running());
         let state = snapshot(&pico);
-        let mut restored = Genesis::pico(&rom);
+        let mut restored = Genesis::pico(&rom, None);
         restored.restore(Reader::new(&state)).unwrap();
         assert_eq!(snapshot(&restored), state);
         assert_eq!(restored.bus.pico.unwrap().read(0x0d), Some(1));
@@ -1991,13 +1995,13 @@ mod tests {
         rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\0\x20\0\x01\0\x20\x3f\xff");
         rom[0x150..0x160].copy_from_slice(b"LETHAL ENFORCERS");
         rom[0x182..0x18e].copy_from_slice(b" T-120066-50");
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.bus.write8(0, 0x204000, 0x5a);
         md.bus.write8(0, 0x380001, 1);
         md.bus.gun.as_mut().unwrap().lines = 0x20;
         let state = snapshot(&md);
 
-        let mut other = Genesis::new(&rom, false);
+        let mut other = Genesis::new(&rom, Region::America, false);
         assert!(snapshot(&other) != state);
         other.restore(Reader::new(&state)).unwrap();
         assert!(snapshot(&other) == state);
@@ -2016,7 +2020,7 @@ mod tests {
 
     #[test]
     fn swapping_a_pad_discards_only_its_handshake_and_preserves_driven_th() {
-        let mut md = Genesis::new(&[0; 512], true);
+        let mut md = Genesis::new(&[0; 512], Region::America, true);
         for port in [1, 2] {
             md.bus.io_write(0, port + 3, 64); // TH output, initially low
             for _ in 0..2 {
@@ -2035,7 +2039,7 @@ mod tests {
 
     #[test]
     fn soft_reset_preserves_ports_and_rephases_both_cpus() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         md.bus.io[4] = 0x40;
         md.bus.bank = 0xff8000;
         md.bus.request = true;
@@ -2050,7 +2054,7 @@ mod tests {
     }
 
     fn dma_machine(words: u16) -> Genesis {
-        let mut md = Genesis::new(&[0x55; 512], false);
+        let mut md = Genesis::new(&[0x55; 512], Region::America, false);
         let b = &mut md.bus;
         for value in [0x8004, 0x8154, 0x8f02] {
             b.write16(0, 0xc00004, value);
@@ -2075,7 +2079,7 @@ mod tests {
         assert_eq!(md.sub.ticks, md.main.ticks);
         let mut state = vec![0; Genesis::SIZE];
         md.encode(&mut Writer::new(&mut state[..])).unwrap();
-        let mut restored = Genesis::new(&[0x55; 512], false);
+        let mut restored = Genesis::new(&[0x55; 512], Region::America, false);
         restored.restore(Reader::new(&state[..])).unwrap();
         assert_eq!(restored.sub.ticks, md.main.ticks);
         assert_eq!(
@@ -2092,7 +2096,7 @@ mod tests {
 
     #[test]
     fn restore_rejects_a_dma_that_would_hang_the_68000() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         md.frame([0; 4], &mut Vec::new());
         let mut state = vec![0; Genesis::SIZE];
         // Bypass the bus, which would supply the word at once.
@@ -2107,7 +2111,7 @@ mod tests {
 
     #[test]
     fn frame_boundary_releases_the_z80_but_not_the_68000_from_a_late_dma() {
-        let mut md = Genesis::new(&[0x55; 512], false);
+        let mut md = Genesis::new(&[0x55; 512], Region::America, false);
         let b = &mut md.bus;
         for value in [0x8004, 0x8154, 0x8f02, 0x9310, 0x4000] {
             b.write16(0, 0xc00004, value);
@@ -2141,7 +2145,7 @@ mod tests {
 
     #[test]
     fn dma_continuation_discards_the_trigger_cycles_past_the_line() {
-        let mut md = Genesis::new(&[0x55; 512], false);
+        let mut md = Genesis::new(&[0x55; 512], Region::America, false);
         // One VRAM word, display off, H40: 102 words per line.
         for value in [0x8004, 0x8114, 0x8c81, 0x8f02, 0x9301, 0x4000] {
             md.bus.write16(0, 0xc00004, value);
@@ -2157,7 +2161,7 @@ mod tests {
     fn vint_during_a_control_write_is_not_an_unmasked_irq() {
         let mut rom = [0; 512];
         rom[0x78..0x7c].copy_from_slice(&0x00ff_0100_u32.to_be_bytes());
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         for value in [0x8004, 0x8c81, 0x8164] {
             md.bus.write16(0, 0xc00004, value);
         }
@@ -2174,7 +2178,7 @@ mod tests {
 
     #[test]
     fn stopped_68000_idles_to_the_exact_end_of_the_slice() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         md.bus.ram[..4].copy_from_slice(&[0x4e, 0x72, 0x27, 0x00]);
         md.main.start_at(0xff0000);
         md.main.ticks = LINE - 103;
@@ -2186,7 +2190,7 @@ mod tests {
 
     #[test]
     fn status_reads_leave_the_prefetched_word_on_the_undriven_lines() {
-        let mut b = Genesis::new(&[0; 512], false).bus;
+        let mut b = Genesis::new(&[0; 512], Region::America, false).bus;
         b.ram[..2].copy_from_slice(&0xabcd_u16.to_be_bytes());
         b.instruction(0, 112);
         assert_eq!(b.read16(0, 0xc00004, 0xff0000) & 0xfc00, 0xa800);
@@ -2198,7 +2202,7 @@ mod tests {
 
     #[test]
     fn late_fm_write_rounds_busy_from_the_frame_it_started_in() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         let b = &mut md.bus;
         b.released = true;
         b.video.advance(FRAME - 10);
@@ -2254,7 +2258,7 @@ mod tests {
 
     #[test]
     fn instruction_stream_uses_zram_mirrors_not_the_data_bank() {
-        let mut md = Genesis::new(&[0x55; 512], false);
+        let mut md = Genesis::new(&[0x55; 512], Region::America, false);
         md.bus.zram[..3].copy_from_slice(&[0xc3, 0x03, 0x80]); // JP $8003
         md.bus.zram[3] = 0x00; // NOP
         md.sub.step(&mut md.bus);
@@ -2265,7 +2269,7 @@ mod tests {
 
     #[test]
     fn hv_reads_sample_after_refresh_without_advancing_the_raster() {
-        let mut b = Genesis::new(&[0; 512], false).bus;
+        let mut b = Genesis::new(&[0; 512], Region::America, false).bus;
         b.write16(0, 0xc00004, 0x8104);
         b.write16(0, 0xc00004, 0x8c81);
         // H40 wraps from $ff to $00 at tick 780.
@@ -2284,7 +2288,7 @@ mod tests {
 
     #[test]
     fn refresh_crossing_a_scanline_starts_dma_at_the_delayed_bus_cycle() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         let b = &mut md.bus;
         let fetch = 80 * LINE - 6;
         b.video.advance(fetch);
@@ -2304,7 +2308,7 @@ mod tests {
 
     #[test]
     fn refresh_before_display_enable_shifts_the_first_visible_pixel() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         let b = &mut md.bus;
         for word in [
             0x8004, 0x8114, 0x8f02, 0x8230, 0x8407, 0x8c81, 0x8d3f, 0xc002, 0,
@@ -2332,7 +2336,7 @@ mod tests {
         rom[7] = 8;
         // MOVE.W #$100,$a11100; BRA.S *
         rom[8..18].copy_from_slice(&[0x33, 0xfc, 1, 0, 0, 0xa1, 0x11, 0, 0x60, 0xfe]);
-        let mut md = Genesis::new(&rom, false);
+        let mut md = Genesis::new(&rom, Region::America, false);
         md.bus.released = true;
         md.bus.zram[..3].copy_from_slice(&[0x32, 0x10, 0]);
         md.bus.zram[16] = 1;
@@ -2345,7 +2349,7 @@ mod tests {
 
     #[test]
     fn z80_psg_access_waits_for_the_main_bus_before_committing() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         let mut expected = Sound::genesis();
         z80::Bus::write(&mut md.bus, 215, 0x7f11, 0x90);
         expected.write(260, 0x90);
@@ -2358,7 +2362,7 @@ mod tests {
 
     #[test]
     fn zreset_synchronizes_fm_before_clearing_busy() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         let b = &mut md.bus;
         b.write16(0, 0xa11100, 0x100);
         b.write16(0, 0xa11200, 0x100);
@@ -2372,7 +2376,7 @@ mod tests {
 
     #[test]
     fn granted_word_access_is_one_delayed_eight_bit_transfer() {
-        let mut md = Genesis::new(&[0; 512], false);
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
         let b = &mut md.bus;
         b.write16(0, 0xa11100, 0x100);
         b.write16(0, 0xa11200, 0x100);

@@ -1,7 +1,6 @@
 //! Mode 4 scanline pipeline. See the Genesis Plus GX notices in mode4.rs.
 
 use super::Vdp;
-use crate::model::Model;
 
 pub(super) const BACKDROP: u8 = 0x40;
 const PRIORITY: u8 = 0x20;
@@ -26,7 +25,7 @@ impl Vdp {
                 self.draw_tms(usize::from(y));
                 return;
             }
-            if self.model == Model::Sms {
+            if self.model.first_video() {
                 self.background::<true>(usize::from(y), vscroll);
                 self.objects::<true>(y);
             } else {
@@ -134,7 +133,7 @@ impl Vdp {
         }
         let bank = ((y + 1) & 1) as usize;
         let table = usize::from(self.reg[5] & 0x7e) << 7;
-        let mask = if self.model == Model::Sms && self.reg[5] & 1 == 0 {
+        let mask = if self.model.first_video() && self.reg[5] & 1 == 0 {
             0x7f
         } else {
             0xff

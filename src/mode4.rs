@@ -106,7 +106,7 @@ impl Vdp {
             // The boot ROM's settings, since no boot ROM runs.
             Model::Sms | Model::SmsTwo => reg[..2].copy_from_slice(&[0x36, 0x80]),
             Model::Gear | Model::GearSms => reg[..2].fill(0),
-            Model::Sg | Model::SgTwo | Model::SgExpanded => reg[..10].fill(0),
+            Model::MarkThree | Model::Sg | Model::SgTwo | Model::SgExpanded => reg[..10].fill(0),
         }
         Self {
             model,
@@ -208,7 +208,9 @@ impl Vdp {
         debug_assert!(at >= self.now);
         // The bus advances at instruction start and again at I/O completion.
         // Only a transfer spanning the boundary can precede GX's line loop.
-        self.delayed_hint = self.hint && self.now == self.hint_at && self.reg[0] & 0x10 != 0;
+        self.delayed_hint = (self.crossed_hint || self.hint && self.now == self.hint_at)
+            && self.now.is_multiple_of(LINE)
+            && self.reg[0] & 0x10 != 0;
         self.crossed_line = self.crosses(at);
         self.crossed_hint = false;
         while self.now / LINE < at / LINE {
@@ -246,7 +248,7 @@ impl Vdp {
                 if !self.hint {
                     self.hint_at = self.now;
                     self.hint = true;
-                    self.hint_irq = self.reg[0] & 0x10 != 0;
+                    self.hint_irq |= self.reg[0] & 0x10 != 0;
                 }
                 self.remaining = self.reg[10];
             } else if y < self.height {
@@ -318,7 +320,8 @@ impl Vdp {
         // An IN spanning the boundary acknowledges the old request before
         // the new line counter is clocked, even if both lines fire HINT.
         self.hint = self.crossed_hint;
-        self.hint_irq = self.hint && self.reg[0] & 0x10 != 0;
+        // One that begins on it runs before the request, so doesn't clear it.
+        self.hint_irq = self.delayed_hint || self.hint && self.reg[0] & 0x10 != 0;
         if self.hint {
             self.hint_at = self.now - self.now % LINE;
         }

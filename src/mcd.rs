@@ -21,6 +21,7 @@ use crate::{
     disc::Disc,
     m68k::{Bus as _, SubM68k},
     mode5,
+    region::Region,
     sound::{CD_FACTOR, PCM_FACTOR, Stream},
 };
 use cdc::Cdc;
@@ -33,40 +34,12 @@ use retroflux_state::{Reader, State, Writer};
 pub(crate) use cartridge::format_save;
 pub(crate) use console::Access;
 
-/// Where a disc and its console are from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Region {
-    Japan,
-    America,
-    Europe,
-}
-
-impl Region {
-    /// Tell by the security code that begins every disc, as GX does.
-    pub fn of(header: &[u8]) -> Self {
-        match header.get(0x20b) {
-            Some(0xa1) => Self::Japan,
-            Some(0x64) => Self::Europe,
-            _ => Self::America,
-        }
-    }
-
-    pub const fn bios(self) -> &'static str {
-        match self {
-            Self::Japan => "bios_CD_J.bin",
-            Self::America => "bios_CD_U.bin",
-            Self::Europe => "bios_CD_E.bin",
-        }
-    }
-
-    /// The console's version register. The European BIOS stops unless this
-    /// says PAL, though only NTSC timing is implemented.
-    pub fn version(self) -> u8 {
-        match self {
-            Self::Japan => 0,
-            Self::America => 0x80,
-            Self::Europe => 0xc0,
-        }
+/// The BIOS that a region's unit has.
+pub(crate) const fn bios_name(region: Region) -> &'static str {
+    match region {
+        Region::Japan | Region::JapanPal => "bios_CD_J.bin",
+        Region::America => "bios_CD_U.bin",
+        Region::Europe => "bios_CD_E.bin",
     }
 }
 

@@ -8,6 +8,7 @@
 //! fill it with silence and wait for the free space to run out. Here the queue
 //! counts what is written and empties every frame, about as fast as the chip
 //! would play 4-bit samples.
+use crate::region::Region;
 use retroflux_state::{Reader, Writer};
 
 /// Host input for one frame.
@@ -78,51 +79,24 @@ pub fn installed(rom: &[u8]) -> bool {
     }) || unnamed(rom)
 }
 
-/// Region lines as the version register shows them. The first region sold in
-/// wins, in the order America, Japan, Europe.
-fn version(rom: &[u8]) -> u8 {
-    let field: [u8; 4] = rom
-        .get(0x1f0..0x1f4)
-        .and_then(|field| field.try_into().ok())
-        .unwrap_or_default();
-    let regions = match field.map(|c| c.to_ascii_uppercase()) {
-        [b'E', b'U', b'R', _] => 8,
-        [b'J', b'A', b'P', _] => 1,
-        [b'U', b'S', b'A', _] => 4,
-        letters => letters.into_iter().fold(0, |regions, c| {
-            regions
-                | match c {
-                    b'U' => 4,
-                    b'J' | b'K' => 1,
-                    b'E' => 8,
-                    0..16 => c,
-                    b'0'..=b'9' => c - b'0',
-                    b'A'..=b'F' => c - b'A' + 10,
-                    _ => 0,
-                }
-        }),
-    };
-    if regions & 4 != 0 || (regions == 0 && !unnamed(rom)) {
-        0x40
-    } else if regions & 1 != 0 || regions == 0 {
-        0
-    } else if regions & 8 != 0 {
-        0x60
-    } else {
-        0x20
-    }
-}
-
 impl Pico {
     pub const SIZE: usize = 4;
 
-    pub fn new(rom: &[u8]) -> Self {
+    pub fn new(rom: &[u8], region: Option<Region>) -> Self {
+        let region = region.unwrap_or_else(|| {
+            // The first cartridges don't say. They are Japanese.
+            if Region::sold_in(rom).is_none() && unnamed(rom) {
+                Region::Japan
+            } else {
+                Region::of_cartridge(rom)
+            }
+        });
         Self {
             tablet: Tablet::default(),
             page: 0,
             held: [false; 2],
             queued: 0,
-            version: version(rom),
+            version: region.version() >> 1,
         }
     }
 
@@ -217,13 +191,16 @@ mod tests {
             (b"5", 0x40),
             (b"\xff\xff\xff\xff", 0x40),
         ] {
-            assert_eq!(Pico::new(&rom(b"", region)).read(0x800001), Some(version));
+            assert_eq!(
+                Pico::new(&rom(b"", region), None).read(0x800001),
+                Some(version)
+            );
         }
     }
 
     #[test]
     fn pen_position_and_buttons_reach_the_registers() {
-        let mut pico = Pico::new(&[]);
+        let mut pico = Pico::new(&[], None);
         let word =
             |pico: &Pico, a| u16::from_be_bytes([pico.read(a).unwrap(), pico.read(a + 2).unwrap()]);
         for (at, x, y) in [(-32767, 0x3c, 0x1fc), (32767, 0x17c, 0x2f7)] {
@@ -240,7 +217,7 @@ mod tests {
 
     #[test]
     fn queued_speech_takes_up_space_until_it_is_played() {
-        let mut pico = Pico::new(&[]);
+        let mut pico = Pico::new(&[], None);
         let free = |pico: &Pico| pico.read(0x11).unwrap() & 0x3f;
         assert_eq!(free(&pico), 63);
         pico.write(0x10);
@@ -254,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_held_control_turns_one_page() {
-        let mut pico = Pico::new(&[]);
+        let mut pico = Pico::new(&[], None);
         let next = Tablet {
             hold: [false, true],
             ..Tablet::default()

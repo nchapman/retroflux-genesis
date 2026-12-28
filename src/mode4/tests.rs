@@ -87,6 +87,7 @@ fn counters_and_interrupt_edges() {
     assert!(!v.irq());
     v.advance(ACTIVE + LINE + 1);
     assert!(v.irq());
+    v.advance(ACTIVE + LINE + 2);
     assert_eq!(v.read_status(), 0x1f);
     v.advance(ACTIVE + 2 * LINE + 1);
     assert!(!v.irq());
@@ -238,6 +239,26 @@ fn hint_asserts_after_boundary_instruction_even_if_it_disables_line_interrupts()
     assert!(v.irq());
     v.read_status();
     assert!(!v.irq());
+}
+
+#[test]
+fn hint_asserts_after_a_boundary_instruction_that_reads_status() {
+    let mut v = Vdp::new(Model::Sms);
+    command(&mut v, 0x8a00);
+    v.advance(ACTIVE);
+    v.advance(ACTIVE + 11 * 15);
+    v.read_status();
+    assert!(v.irq());
+    v.advance(ACTIVE + 12 * 15);
+    v.read_status();
+    assert!(!v.irq());
+
+    // Even if the line before asked too.
+    v.advance(ACTIVE + LINE + 1);
+    v.advance(ACTIVE + 2 * LINE);
+    v.advance(ACTIVE + 2 * LINE + 11 * 15);
+    v.read_status();
+    assert!(v.irq());
 }
 
 #[test]

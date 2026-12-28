@@ -12,6 +12,32 @@ macro_rules! count {
         crate::profile::WORK.with(|work| work.$field.set(work.$field.get() + $amount))
     };
 }
+// Keep the device records and their fixed-width wire order together.
+macro_rules! record {
+    ($(#[$outer:meta])* $vis:vis $name:ident {
+        $($(#[$meta:meta])* $field_vis:vis $field:ident: $ty:ty),+ $(,)?
+    }) => {
+        $(#[$outer])*
+        $vis struct $name { $( $(#[$meta])* $field_vis $field: $ty, )+ }
+
+        impl State for $name {
+            const SIZE: usize = 0 $(+ <$ty>::SIZE)+;
+
+            fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
+                $(w.write(&self.$field)?;)+
+                Ok(())
+            }
+
+            fn decode(r: &mut Reader<'_>) -> Result<Self> {
+                let value = Self { $($field: r.read()?,)+ };
+                if !value.valid() {
+                    return Err(Error::new(r.position(), Kind::Invariant(stringify!($name))));
+                }
+                Ok(value)
+            }
+        }
+    };
+}
 mod accessory;
 mod cartridge;
 mod catalog;
@@ -33,6 +59,7 @@ mod pad;
 mod pico;
 #[cfg(feature = "profile")]
 pub mod profile;
+mod region;
 mod reset;
 mod sega8;
 mod sms;
@@ -40,6 +67,7 @@ mod sound;
 mod svp;
 #[cfg(test)]
 mod tests;
+mod ym2413;
 mod ym2612;
 mod z80;
 
@@ -50,8 +78,8 @@ use disc::Disc;
 use genesis::Genesis;
 use gun::Aim;
 use machine::{HEIGHT, Machine, WIDTH};
-use mcd::Region;
 use pico::Tablet;
+use region::Region;
 use retroflux_sdk::{
     AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
     FirmwareRequirement, FrameContext, Geometry, InputDescriptor, Joypad, PathContent, Pixels,
@@ -75,6 +103,8 @@ fn boxed<T: Clone + Default, const N: usize>() -> Box<[T; N]> {
 const POWER_ON: u64 = ((262 - 192 + 159) * 3420 + 1004) / 7 * 7;
 const SYSTEM: &str = "retroflux_genesis_system";
 const PAD: &str = "retroflux_genesis_pad";
+const REGION: &str = "retroflux_genesis_region";
+const SMS_FM: &str = "retroflux_genesis_sms_fm";
 const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
@@ -205,7 +235,7 @@ fn tablet(frame: &FrameContext<'_>, pad: u16) -> Tablet {
 
 const fn bios(region: Region) -> FirmwareRequirement {
     FirmwareRequirement {
-        name: region.bios(),
+        name: mcd::bios_name(region),
         size: mcd::BIOS_BYTES,
         required: false,
     }
@@ -301,6 +331,9 @@ impl Hardware {
 struct Startup<'a> {
     system: &'a str,
     pad: &'a str,
+    /// Unless the game decides.
+    region: Option<Region>,
+    sms_fm: Option<bool>,
     low_pass: bool,
 }
 
@@ -309,6 +342,8 @@ impl<'a> Startup<'a> {
         let mut startup = Self {
             system: "auto",
             pad: "auto",
+            region: None,
+            sms_fm: None,
             low_pass: true,
         };
         for &(key, value) in options {
@@ -321,6 +356,15 @@ impl<'a> Startup<'a> {
             match key {
                 SYSTEM => startup.system = value,
                 PAD => startup.pad = value,
+                REGION => {
+                    startup.region = match value {
+                        "usa" => Some(Region::America),
+                        "japan" => Some(Region::Japan),
+                        "europe" => Some(Region::Europe),
+                        _ => None,
+                    }
+                }
+                SMS_FM => startup.sms_fm = (value != "auto").then_some(value == "enabled"),
                 AUDIO_FILTER => startup.low_pass = value == "low-pass",
                 _ => return Err("unknown Sega option".into()),
             }
@@ -361,10 +405,11 @@ impl Core {
     ) -> Result<Self, CoreError> {
         let startup = Startup::new(options)?;
         let header = disc.header();
-        let region = Region::of(&header);
+        let region = startup.region.unwrap_or(Region::of_disc(&header));
+        let name = mcd::bios_name(region);
         let bios = firmware
-            .get(region.bios())
-            .ok_or_else(|| format!("this Sega CD game needs the BIOS file {}", region.bios()))?;
+            .get(name)
+            .ok_or_else(|| format!("this Sega CD game needs the BIOS file {name}"))?;
         // The same disc can be stored in several ways.
         let mut image = blake3::Hasher::new();
         image.update(bios);
@@ -389,11 +434,20 @@ impl Core {
                 let rom = decoded.as_ref();
                 let hw = match System::resolve(rom, system, extension)? {
                     System::Eight(model) => {
-                        let kit = Kit::for_image(rom, model, system != "auto");
+                        let kit = Kit::for_image(
+                            rom,
+                            model,
+                            system != "auto",
+                            startup.region,
+                            startup.sms_fm,
+                        );
                         Hardware::Eight(Box::new(Sms::new(rom, kit)))
                     }
-                    System::Genesis => startup.console(Genesis::new(rom, startup.six(rom))),
-                    System::Pico => startup.console(Genesis::pico(rom)),
+                    System::Genesis => {
+                        let region = startup.region.unwrap_or(Region::of_cartridge(rom));
+                        startup.console(Genesis::new(rom, region, startup.six(rom)))
+                    }
+                    System::Pico => startup.console(Genesis::pico(rom, startup.region)),
                 };
                 (hw, *blake3::hash(rom).as_bytes())
             }
@@ -515,7 +569,20 @@ impl Emulator for Core {
                 "gg-sms",
                 "sms-ii",
                 "pico",
+                "mark-iii",
             ],
+        },
+        CoreOption {
+            key: REGION,
+            description: "Console region",
+            default: "auto",
+            values: &["auto", "usa", "japan", "europe"],
+        },
+        CoreOption {
+            key: SMS_FM,
+            description: "Master System FM sound",
+            default: "auto",
+            values: &["auto", "enabled", "disabled"],
         },
         CoreOption {
             key: PAD,
@@ -538,7 +605,8 @@ impl Emulator for Core {
     ];
     // Consoles are told apart by file name, and discs refer to other files.
     const NEED_FULLPATH: bool = true;
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD, AUDIO_FILTER];
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] =
+        &[SYSTEM, PAD, REGION, SMS_FM, AUDIO_FILTER];
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         Self::load_configured(content, &[])
     }

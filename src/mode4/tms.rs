@@ -73,7 +73,7 @@ impl Vdp {
         let colors: [u16; 16] = std::array::from_fn(|i| {
             let color = if i == 0 { backdrop } else { i as u8 };
             match self.model {
-                Model::Sms | Model::SmsTwo => fixed_color(color),
+                Model::Sms | Model::SmsTwo | Model::MarkThree => fixed_color(color),
                 // The handheld looks these up in its second palette.
                 Model::Gear | Model::GearSms => self.palette[16 + usize::from(color)],
                 Model::Sg | Model::SgTwo | Model::SgExpanded => SG_COLORS[usize::from(color)],

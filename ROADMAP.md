@@ -26,7 +26,7 @@ The CD unit's two 68000s take turns more finely than the reference's once the
 sub CPU has released the main one from polling. That moves some sub CPU writes
 by under a scanline, as in *Time Gal*'s audio.
 
-Standard cartridges and saves, stock timing, no SMS FM, **with** Genesis FM.
+Standard cartridges and saves, stock timing, SMS FM off, **with** Genesis FM.
 Defer PAL, exotic boards and other peripherals. Count each title once
 per system, not once per route or controller. Missing coverage is blocked.
 

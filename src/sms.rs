@@ -7,9 +7,11 @@ use crate::{
     catalog::Kit,
     mode4::{TALL_ROWS, Vdp},
     model::Model,
+    region::Region,
     reset::ResetClock,
     sega8::{Sega8, Tablet},
     sound::Sound,
+    ym2413::Ym2413,
     z80::{self, Z80},
 };
 use retroflux_state::{Reader, State, Writer};
@@ -28,7 +30,12 @@ pub(crate) struct Bus {
     pub board: Sega8,
     pub video: Vdp,
     sound: Sound,
+    fm: Option<Box<Ym2413>>,
+    /// Which sound chips the Japanese Master System lets through.
+    mixer: u8,
     model: Model,
+    /// Whether this is that Master System.
+    japanese: bool,
     glasses: bool,
     pub accessory: Option<Accessory>,
     /// Cycles the sound chip holds the CPU at the end of this instruction.
@@ -48,14 +55,19 @@ impl Sms {
             model,
             controller,
             glasses,
+            region,
+            fm,
             ..
         } = kit;
+        let japanese = model.is_master() && region == Region::Japan;
+        // Neither console has an I/O chip to turn the controller lines around.
+        let fixed = model.is_sg() || model == Model::MarkThree;
         let mut cpu = Z80::default();
         cpu.ticks = POWER_ON / 15 * 15;
-        if !model.is_sg() {
+        if !fixed {
             cpu.set_stack(0xdff0);
         }
-        Self {
+        let mut console = Self {
             cpu,
             deadline: 0,
             pause: false,
@@ -66,17 +78,33 @@ impl Sms {
                 board: Sega8::new(rom, kit),
                 video: Vdp::new(model),
                 sound: Sound::new(model),
+                fm: fm.then(|| Box::new(Ym2413::new())),
+                mixer: 0xff,
                 model,
+                japanese,
                 glasses,
-                accessory: controller.map(Accessory::new),
+                accessory: controller.map(|kind| Accessory::new(kind, region)),
                 stall: 0,
                 pads: [0; 2],
-                serial: [0xc0, 0, 0xff, 0, 0xff, 0],
+                serial: [0x80 | region.version() >> 1, 0, 0xff, 0, 0xff, 0],
                 memory: if model.is_master() { 0xa8 } else { 0 },
-                control: if model.is_sg() { 0xf5 } else { 0xff },
+                control: if fixed { 0xf5 } else { 0xff },
                 h_latch: 0,
                 fetched: 0,
             },
+        };
+        console.fill_ram();
+        console
+    }
+
+    /// Set RAM as the boot ROM leaves it, or as it usually powers on.
+    fn fill_ram(&mut self) {
+        let bus = &mut self.bus;
+        if bus.japanese || bus.model == Model::MarkThree {
+            bus.board.ram.fill(0xf0);
+        }
+        if bus.model.is_master() {
+            bus.board.ram[0] = 0xa8;
         }
     }
 
@@ -118,6 +146,9 @@ impl Sms {
         self.deadline += FRAME;
         self.run_until(self.deadline);
         self.bus.advance(self.cpu.ticks);
+        if let Some(fm) = &mut self.bus.fm {
+            fm.run(self.deadline, &mut self.bus.sound);
+        }
         self.bus.sound.end_frame(self.deadline, audio);
     }
 
@@ -133,9 +164,7 @@ impl Sms {
         if let Some(tablet) = &mut board.tablet {
             tablet.reset();
         }
-        if self.bus.model.is_master() {
-            board.ram[0] = 0xa8;
-        }
+        self.fill_ram();
     }
 
     pub const SIZE: usize =
@@ -149,6 +178,8 @@ impl Sms {
             }
             + self.bus.board.extra.len()
             + self.bus.board.tablet.as_ref().map_or(0, |_| Tablet::SIZE)
+            + self.bus.fm.as_ref().map_or(0, |_| Ym2413::SIZE)
+            + usize::from(self.bus.japanese)
             + if self.bus.accessory.is_some() { 2 } else { 0 }
             + if self.bus.model.tall() {
                 2 * TALL_ROWS + 2
@@ -174,6 +205,12 @@ impl Sms {
         w.bytes(&b.board.extra)?;
         if let Some(tablet) = &b.board.tablet {
             w.bytes(&tablet.state())?;
+        }
+        if let Some(fm) = &b.fm {
+            w.write(&**fm)?;
+        }
+        if b.japanese {
+            w.write(&b.mixer)?;
         }
         if let Some(accessory) = &b.accessory {
             w.bytes(&accessory.phase)?;
@@ -206,6 +243,8 @@ impl Sms {
             .as_ref()
             .map(|_| r.read())
             .transpose()?;
+        let fm: Option<Ym2413> = self.bus.fm.as_ref().map(|_| r.read()).transpose()?;
+        let mixer = if self.bus.japanese { r.read()? } else { 0xff };
         let phase: Option<[u8; 2]> = self.bus.accessory.as_ref().map(|_| r.read()).transpose()?;
         if video.model().tall() {
             video.output_rows = r.read()?;
@@ -223,6 +262,7 @@ impl Sms {
             || deadline > u64::MAX / 2
             || (!awaiting_reset && video.time() != if deadline == 0 { 0 } else { cpu.ticks })
             || !sound.at_boundary(deadline, b.model)
+            || fm.as_ref().is_some_and(|fm| !fm.at_boundary(deadline))
             || !(deadline..=deadline + FRAME).contains(&cpu.ticks)
             || (b.board.unpaged() && registers != [0, 0, 1, 2])
             || video.model() != b.model
@@ -249,6 +289,8 @@ impl Sms {
         }
         b.video = video;
         b.sound = sound;
+        b.fm = fm.map(Box::new);
+        b.mixer = mixer;
         b.serial = serial;
         b.memory = memory;
         b.control = control;
@@ -266,6 +308,69 @@ impl Bus {
         self.probe
             .irq(at, Owner::Z80, irq.into(), self.video.irq().into());
     }
+    /// Reads of the sound and control ports from $C0 up.
+    fn high_port(&mut self, p: u8) -> u8 {
+        let fm = self
+            .fm
+            .as_ref()
+            .filter(|_| p & 4 == 0)
+            .map(|fm| fm.status());
+        let pads = match self.model {
+            Model::Gear | Model::GearSms => matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd),
+            Model::Sms | Model::SmsTwo if self.japanese => {
+                if p == 0xf2 {
+                    return self.mixer & 3;
+                }
+                if !matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd) || self.memory & 4 != 0 {
+                    return self.undriven();
+                }
+                return self.pad(p & 1 != 0);
+            }
+            Model::Sms | Model::SmsTwo => self.memory & 4 == 0,
+            // The add-on takes the controllers off the bus.
+            Model::MarkThree => fm.is_none(),
+            _ => true,
+        };
+        fm.unwrap_or(0xff) & if pads { self.pad(p & 1 != 0) } else { 0xff }
+    }
+
+    /// Nothing drives the first model's bus, so the port operand (or the
+    /// opcode's second byte) lingers there.
+    fn undriven(&self) -> u8 {
+        if self.model == Model::Sms {
+            self.fetched
+        } else {
+            0xff
+        }
+    }
+
+    /// Writes from $C0 up, where only the FM chip and what comes with it are.
+    #[cold]
+    fn write_fm(&mut self, at: u64, p: u8, value: u8) {
+        let Some(fm) = &mut self.fm else {
+            return;
+        };
+        let register = match p {
+            0xf0..=0xf2 if self.japanese => p & 3,
+            _ if self.japanese || p & 4 != 0 => return,
+            _ => p & 3,
+        };
+        match register {
+            0 => return fm.write_address(value),
+            1 => return fm.write_data(at, value, &mut self.sound),
+            _ => fm.enable(value),
+        }
+        let own_sound = if self.japanese {
+            self.mixer = value;
+            matches!(value & 3, 0 | 3)
+        } else if self.model == Model::MarkThree {
+            value & 1 == 0
+        } else {
+            return;
+        };
+        self.sound.set_pan(at, if own_sound { 0xff } else { 0 });
+    }
+
     fn plugged(&mut self) -> Option<&mut Accessory> {
         self.accessory.as_mut().filter(|a| a.attached)
     }
@@ -343,24 +448,13 @@ impl z80::Bus for Bus {
                 1 => self.serial[1] | (self.serial[2] & 127),
                 _ => self.serial[p as usize],
             },
-            // GX z80_unused_port_r: nothing drives the first model's bus, so
-            // the port operand (or the opcode's second byte) lingers.
-            0 | 1 if self.model == Model::Sms => self.fetched,
+            0 | 1 => self.undriven(),
             0x40 | 0x41 if self.model.is_sg() => 0xff,
             0x40 => self.video.v_counter(),
             0x41 => self.h_latch,
             0x80 => self.video.read_data(),
             0x81 => self.video.read_status(),
-            0xc0 | 0xc1
-                if match self.model {
-                    Model::Gear | Model::GearSms => matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd),
-                    Model::Sms | Model::SmsTwo => self.memory & 4 == 0,
-                    _ => true,
-                } =>
-            {
-                self.pad(p & 1 != 0)
-            }
-            _ => 0xff,
+            _ => self.high_port(p),
         };
         #[cfg(feature = "diagnostics")]
         {
@@ -385,7 +479,11 @@ impl z80::Bus for Bus {
         self.probe
             .event(at, Action::Write(Address::port(port), Byte(value)));
         match p & 0xc1 {
-            0 | 1 if self.model.is_sg() => (),
+            // Only the export console's I/O chip ignores the address lines between.
+            0 | 1
+                if self.model.is_sg()
+                    || self.model == Model::MarkThree
+                    || (self.japanese && p & 0xfe != 0x3e) => {}
             0 | 1 if self.model.is_gear() && p < 7 => match p {
                 1..=3 => self.serial[p as usize] = value,
                 5 => self.serial[5] = value & 0xf8,
@@ -397,7 +495,8 @@ impl z80::Bus for Bus {
                 if !self.control & value & 0xa0 != 0 {
                     self.h_latch = self.video.h_counter();
                 }
-                self.control = value;
+                // Lines set as outputs read low in Japan.
+                self.control = if self.japanese { value & 15 } else { value };
                 if let Some(accessory) = self.plugged() {
                     accessory.drive(value);
                 }
@@ -411,7 +510,7 @@ impl z80::Bus for Bus {
             }
             0x80 => self.video.write_data(value),
             0x81 => self.video.write_control(value),
-            _ => (),
+            _ => self.write_fm(at, p, value),
         }
         if early {
             self.advance(at);
@@ -463,8 +562,15 @@ mod tests {
 
     #[test]
     fn snapshots_carry_model_specific_memory() {
-        for model in [Model::SgTwo, Model::SmsTwo, Model::GearSms] {
+        for model in [
+            Model::SgTwo,
+            Model::SmsTwo,
+            Model::GearSms,
+            Model::MarkThree,
+        ] {
             let kit = || Kit {
+                fm: model.takes_fm(),
+                region: Region::Japan,
                 expansion: model.is_sg().then_some(crate::catalog::Expansion::Low),
                 controller: Some(crate::catalog::Controller::Paddle),
                 ..Kit::from(model)
@@ -484,6 +590,59 @@ mod tests {
                 m.bus.video.tall_rows()[7]
             );
         }
+    }
+
+    fn with_fm(model: Model, region: Region) -> Bus {
+        let kit = Kit {
+            fm: true,
+            region,
+            ..Kit::from(model)
+        };
+        Sms::new(&[0; 8192], kit).bus
+    }
+
+    #[test]
+    fn games_find_the_fm_chip_by_writing_its_switch() {
+        for (model, region, found) in [
+            (Model::SmsTwo, Region::Japan, [0, 1, 2]),
+            (Model::SmsTwo, Region::America, [0xf8, 0xf9, 0xf8]),
+            (Model::MarkThree, Region::Japan, [0xf8, 0xf9, 0xf8]),
+        ] {
+            let mut bus = with_fm(model, region);
+            // An export console leaves the controllers on the bus.
+            bus.memory |= 4;
+            let read = [0, 1, 2].map(|value| {
+                bus.output(0, 0xf2, value);
+                bus.input(0, 0xf2)
+            });
+            assert_eq!(read, found, "{model:?}");
+        }
+        let mut bus = Sms::new(&[0; 8192], Model::SmsTwo).bus;
+        bus.memory |= 4;
+        bus.output(0, 0xf2, 1);
+        assert_eq!(bus.input(0, 0xf2), 0xff);
+    }
+
+    #[test]
+    fn the_fm_adapter_takes_the_controllers_off_the_first_ports() {
+        let mut bus = with_fm(Model::MarkThree, Region::Japan);
+        bus.pads[0] = 0x10;
+        assert_eq!(bus.input(0, 0xc0), 0xf8);
+        assert_eq!(bus.input(0, 0xdc), 0xef);
+    }
+
+    #[test]
+    fn japanese_consoles_have_no_lines_to_drive_high() {
+        let mut bus = with_fm(Model::SmsTwo, Region::Japan);
+        // All outputs high, which an export console reads back.
+        bus.output(0, 0x3f, 0xf0);
+        assert_eq!(bus.input(0, 0xdd) & 0xc0, 0);
+        // It decodes the whole address.
+        bus.output(0, 0x01, 0xff);
+        assert_eq!(bus.input(0, 0xdd) & 0xc0, 0);
+        let mut bus = with_fm(Model::SmsTwo, Region::America);
+        bus.output(0, 0x3f, 0xf0);
+        assert_eq!(bus.input(0, 0xdd) & 0xc0, 0xc0);
     }
 
     #[test]

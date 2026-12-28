@@ -37,7 +37,7 @@ const POWER: [u16; 256] = [
     4264, 4256, 4244, 4232, 4220, 4208, 4196, 4184, 4176, 4164, 4152, 4140, 4128, 4120, 4108, 4096,
 ];
 
-pub(super) fn wave(phase: i32, attenuation: i32) -> i32 {
+pub(crate) fn wave(phase: i32, attenuation: i32) -> i32 {
     let index = if phase & 256 != 0 { !phase } else { phase } & 255;
     let log = i32::from(LOG_SIN[index as usize]) + attenuation * 4;
     let value = i32::from(POWER[(log & 255) as usize]) >> (log >> 8);

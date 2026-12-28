@@ -22,13 +22,16 @@ Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1
    system, choose the system in [Settings](#settings) and reload.
 
 Without content, the core displays a moving bar and plays a stereo tone.
-Genesis FM is enabled. Master System FM and PAL aren't supported. On `main`,
-the core recognizes the Korean and other special 8-bit boards that Genesis
+PAL timing isn't supported. On `main`, the core emulates the Mark III, the
+Japanese Master System and their FM sound, which is on for the games that Genesis
+Plus GX lists. It also recognizes the Korean and other special 8-bit boards that Genesis
 Plus GX lists, and the libretro pointer draws in Terebi Oekaki. SG-1000, Pico and Sega CD (all **main only**, not v0.2.1) are
 outside the [acceptance scope](ROADMAP.md).
 
 Save states only load on the console model that made them. For a Master System
 state from before the core had a second model, set the system to `sms`.
+States also need the same region and FM setting. For a Master System state from
+v0.2.1, set the region to `usa` and FM to `disabled`.
 Light gun, paddle and Sports Pad games can't load such states.
 
 ## Sega CD
@@ -56,8 +59,10 @@ Set these core options before loading a cartridge:
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
+| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
+| `retroflux_genesis_region` (**main only**, not v0.2.1) | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
+| `retroflux_genesis_sms_fm` (**main only**, not v0.2.1) | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
 | `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
 
 On Genesis, switch either port during play to MD Joypad 3 Button (257) or

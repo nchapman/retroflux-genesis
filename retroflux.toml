@@ -15,17 +15,25 @@ revision = "v1.7.4 51348f6"
 sha256 = "1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe"
 
 [modes.sms]
+candidate_options = [
+    "retroflux_genesis_region=usa",
+    "retroflux_genesis_sms_fm=disabled",
+]
 content = "MS"
 presets = "suites/gameplay/presets/sms.json"
 player = "model"
 
 [modes.gg]
+candidate_options = ["retroflux_genesis_region=usa"]
 content = "GG"
 presets = "suites/gameplay/presets/gg.json"
 player = "model"
 
 [modes.genesis]
-candidate_options = ["retroflux_genesis_audio_filter=disabled"]
+candidate_options = [
+    "retroflux_genesis_region=usa",
+    "retroflux_genesis_audio_filter=disabled",
+]
 content = "MD"
 presets = "suites/gameplay/presets/genesis.json"
 player = "model"

@@ -2,7 +2,7 @@
 //! core/input_hw/{lightgun,paddle,sportspad}.c.
 //! Copyright (C) 2007-2026 Eke-Eke (Genesis Plus GX).
 //! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
-use crate::{catalog::Controller, gun::Aim};
+use crate::{catalog::Controller, gun::Aim, region::Region};
 
 /// Host controls for one frame, whichever of them the accessory uses.
 #[derive(Clone, Copy, Default)]
@@ -24,6 +24,8 @@ pub struct Lines {
 
 pub struct Accessory {
     kind: Controller,
+    /// Whether it changes nibbles by itself, as sold in Japan.
+    japanese: bool,
     /// Whether the accessory, not a pad, is plugged into port 1.
     pub attached: bool,
     /// Position in pixels, or in 256 steps for the analog controllers.
@@ -35,9 +37,10 @@ pub struct Accessory {
 }
 
 impl Accessory {
-    pub fn new(kind: Controller) -> Self {
+    pub fn new(kind: Controller, region: Region) -> Self {
         Self {
             kind,
+            japanese: matches!(region, Region::Japan | Region::JapanPal),
             attached: true,
             at: [128; 2],
             held: 0,
@@ -59,7 +62,11 @@ impl Accessory {
             return u16::from(host.aim.buttons & 8) << 4;
         }
         self.at = host.stick.map(|axis| (i32::from(axis) + 0x8000) >> 8);
-        self.held = pad as u8 & 0x30;
+        self.held = pad as u8
+            & match self.kind {
+                Controller::Paddle => 0x10,
+                _ => 0x30,
+            };
         pad & PAUSE
     }
 
@@ -82,6 +89,15 @@ impl Accessory {
 
     /// `beam` holds the H counter and line while the light sensor's line is an input.
     pub fn read(&mut self, beam: Option<[i32; 2]>) -> Lines {
+        if self.japanese && self.kind == Controller::Paddle {
+            // Two reads see each nibble.
+            let [state, count] = &mut self.phase;
+            *count += 1;
+            if *count > 2 {
+                *count = 0;
+                *state ^= 0x40;
+            }
+        }
         let level = 0x70 & !self.held;
         let nibble = |axis: i32, high: bool| (if high { axis >> 4 } else { axis } & 15) as u8;
         let level = match self.kind {
@@ -118,7 +134,7 @@ mod tests {
 
     #[test]
     fn paddle_selects_a_nibble_of_its_position() {
-        let mut paddle = Accessory::new(Controller::Paddle);
+        let mut paddle = Accessory::new(Controller::Paddle, Region::America);
         let host = Host {
             stick: [0x2500, 0],
             ..Host::default()
@@ -132,8 +148,29 @@ mod tests {
     }
 
     #[test]
+    fn paddle_has_one_button() {
+        let mut paddle = Accessory::new(Controller::Paddle, Region::America);
+        paddle.update(Host::default(), 0x20);
+        assert_eq!(paddle.read(None).level, 0x78);
+        paddle.update(Host::default(), 0x10);
+        assert_eq!(paddle.read(None).level, 0x68);
+    }
+
+    #[test]
+    fn japanese_paddle_changes_nibbles_by_itself() {
+        let mut paddle = Accessory::new(Controller::Paddle, Region::Japan);
+        let host = Host {
+            stick: [0x2500, 0],
+            ..Host::default()
+        };
+        paddle.update(host, 0);
+        let seen: [u8; 7] = std::array::from_fn(|_| paddle.read(None).level);
+        assert_eq!(seen, [0x7a, 0x7a, 0x55, 0x55, 0x55, 0x7a, 0x7a]);
+    }
+
+    #[test]
     fn sports_pad_steps_through_both_axes_on_each_th_edge() {
-        let mut pad = Accessory::new(Controller::SportsPad);
+        let mut pad = Accessory::new(Controller::SportsPad, Region::America);
         let host = Host {
             stick: [0x1200, 0x3400],
             ..Host::default()
@@ -149,7 +186,7 @@ mod tests {
 
     #[test]
     fn phaser_sees_the_beam_only_near_its_aim() {
-        let mut gun = Accessory::new(Controller::Phaser(20));
+        let mut gun = Accessory::new(Controller::Phaser(20), Region::America);
         let host = Host {
             aim: Aim {
                 at: Some([0, 0]),

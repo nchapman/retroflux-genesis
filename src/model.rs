@@ -16,10 +16,12 @@ pub(crate) enum Model {
     SgExpanded,
     /// Master System II, with taller pictures.
     SmsTwo,
+    /// The Master System's Japanese forerunner.
+    MarkThree,
 }
 
 impl Model {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Sms,
         Self::Gear,
         Self::GearSms,
@@ -27,6 +29,7 @@ impl Model {
         Self::SgTwo,
         Self::SgExpanded,
         Self::SmsTwo,
+        Self::MarkThree,
     ];
 
     /// Only a Game Gear game uses the small picture, Start port and stereo.
@@ -41,6 +44,16 @@ impl Model {
 
     pub fn is_master(self) -> bool {
         matches!(self, Self::Sms | Self::SmsTwo)
+    }
+
+    /// The oldest video chip that draws Master System pictures.
+    pub fn first_video(self) -> bool {
+        matches!(self, Self::Sms | Self::MarkThree)
+    }
+
+    /// Whether an FM sound chip was sold for the console or in it.
+    pub fn takes_fm(self) -> bool {
+        self.is_master() || self == Self::MarkThree
     }
 
     /// Whether the picture can have 224 or 240 lines and shows them all.

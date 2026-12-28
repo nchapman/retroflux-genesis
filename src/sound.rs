@@ -166,10 +166,19 @@ impl Sound {
         }
     }
 
+    pub(crate) fn frame_end(&self) -> u64 {
+        self.start + FRAME
+    }
+
+    /// The Game Gear's stereo register.
     pub(crate) fn stereo(&mut self, at: u64, value: u8) {
-        if !self.model.is_gear() {
-            return;
+        if self.model.is_gear() {
+            self.set_pan(at, value);
         }
+    }
+
+    /// Choose which channels reach which side, as one bit each.
+    pub(crate) fn set_pan(&mut self, at: u64, value: u8) {
         self.advance(at);
         let old = std::array::from_fn::<_, 4, _>(|ch| self.output(ch));
         self.pan = value;
@@ -333,11 +342,9 @@ impl State for Sound {
             fm_last: r.read()?,
             blip: r.read()?,
         };
-        // Six signed 14-bit channels plus at most 128 DAC bias each.
-        if s.fm_last
-            .iter()
-            .any(|v| v.unsigned_abs() > 6 * (8192 + 128))
-        {
+        // At most this from a YM2413 with every drum playing. A YM2612 has
+        // six signed 14-bit channels plus at most 128 DAC bias each.
+        if s.fm_last.iter().any(|v| v.unsigned_abs() > 32 * 2042) {
             return Err(Error::new(
                 r.position(),
                 Kind::Invariant("invalid FM level"),
