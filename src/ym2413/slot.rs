@@ -99,6 +99,13 @@ impl Slot {
             && self.attenuation <= 127 + 112
     }
 
+    /// Stop at once, and play whole waves again.
+    pub fn silence(&mut self) {
+        self.half = false;
+        self.stage = OFF;
+        self.volume = 127;
+    }
+
     pub fn silent(&self) -> bool {
         self.stage == OFF && self.history == [0; 2]
     }

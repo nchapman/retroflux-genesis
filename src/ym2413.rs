@@ -170,6 +170,20 @@ impl Ym2413 {
         chip
     }
 
+    /// As the console's reset line does. The low-frequency oscillators, the
+    /// drum register and the add-on's switch carry on.
+    pub fn reset(&mut self) {
+        self.count = 0;
+        self.noise = 1;
+        self.custom = [0; 8];
+        for register in (0x10..0x40).rev() {
+            self.write_register(register, 0);
+        }
+        for channel in &mut self.channels {
+            channel.slots.iter_mut().for_each(Slot::silence);
+        }
+    }
+
     fn valid(&self) -> bool {
         self.rhythm < 0x40 && self.tremolo < TREMOLO && self.vibrato < VIBRATO
     }

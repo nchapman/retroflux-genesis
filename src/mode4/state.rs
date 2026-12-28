@@ -42,7 +42,15 @@ impl State for Vdp {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let mut vdp = Self::new(r.read()?);
-        vdp.set_time(r.read()?);
+        let now: u64 = r.read()?;
+        // Leaves room to run on. The console checks the exact time.
+        if now > u64::MAX / 2 + u64::from(u32::MAX) {
+            return Err(Error::new(
+                r.position(),
+                Kind::Invariant("impossible Mode 4 VDP time"),
+            ));
+        }
+        vdp.set_time(now);
         vdp.height = r.read()?;
         vdp.reg = r.read()?;
         vdp.addr = r.read()?;

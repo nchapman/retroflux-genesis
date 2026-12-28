@@ -147,6 +147,10 @@ impl Sega8 {
         self.map_all();
     }
 
+    pub fn special_board(&self) -> bool {
+        self.special.is_some()
+    }
+
     /// What a special board has at an address below $C000.
     fn block(&self, board: Board, addr: usize) -> Block {
         board.block(self.paging(), self.rom.len().div_ceil(1024), addr >> 10)

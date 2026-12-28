@@ -37,6 +37,36 @@ fn valid_digest_does_not_excuse_inconsistent_device_times() {
 }
 
 #[test]
+fn a_time_at_the_end_of_the_clock_is_refused() {
+    let mut core = Core::load_configured(Content::Bytes(&[0; 32768]), &[(SYSTEM, "sms")]).unwrap();
+    let mut state = vec![0; core.state_bytes()];
+    core.serialize(&mut state).unwrap();
+    let (body, hash) = state.split_at_mut(core.state_bytes() - DIGEST);
+    // The video chip's time follows its model.
+    body[HEADER + z80::Z80::SIZE + 1..][..8].copy_from_slice(&u64::MAX.to_le_bytes());
+    hash.copy_from_slice(blake3::hash(body).as_bytes());
+    assert!(core.unserialize(&state).is_err());
+}
+
+#[test]
+fn special_boards_refuse_states_from_before_they_were_recognized() {
+    for (model, old_profile) in [(model::Model::SmsTwo, 1), (model::Model::Gear, 2)] {
+        let rom = vec![0; 0x20000];
+        let mut kit: catalog::Kit = model.into();
+        kit.board = Some(sega8::Board::Msx16k);
+        let mut core = Core::load_configured(Content::Bytes(&rom), &[(SYSTEM, "sms-ii")]).unwrap();
+        core.hardware = Hardware::Eight(Box::new(sms::Sms::new(&rom, kit)));
+        let mut state = vec![0; core.state_bytes()];
+        core.serialize(&mut state).unwrap();
+        core.unserialize(&state).unwrap();
+        let (body, hash) = state.split_at_mut(core.state_bytes() - DIGEST);
+        body[HEADER - 1] = old_profile;
+        hash.copy_from_slice(blake3::hash(body).as_bytes());
+        assert!(core.unserialize(&state).is_err(), "{model:?}");
+    }
+}
+
+#[test]
 fn swapped_cartridge_words_are_decoded_before_boot() {
     for header in [b"SEGA GENESIS    ", b"SEGA MEGA DRIVE "] {
         let mut image = vec![0; 0x10000];

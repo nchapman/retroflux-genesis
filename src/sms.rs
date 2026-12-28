@@ -213,7 +213,10 @@ impl Sms {
         self.bus.video.discard_overshoot(self.deadline);
 
         // sms_cart_reset restores paging and the BIOS-less SMS RAM marker,
-        // not the I/O registers, pause edge detector or audiovisual devices.
+        // not the I/O registers, pause edge detector, video or PSG.
+        if let Some(fm) = &mut self.bus.fm {
+            fm.reset();
+        }
         let board = &mut self.bus.board;
         board.reset_paging();
         if let Some(tablet) = &mut board.tablet {
@@ -323,6 +326,7 @@ impl Sms {
             || !(deadline..=deadline + timing.frame()).contains(&cpu.ticks)
             || (b.board.unpaged() && registers != [0, 0, 1, 2])
             || video.model() != b.model
+            || (b.accessory.as_ref().zip(phase)).is_some_and(|(a, phase)| !a.accepts(phase))
             || !matches!(video.output_rows, 192 | 224 | 240)
         {
             return Err("inconsistent Sega 8-bit state".into());
@@ -983,6 +987,50 @@ mod tests {
         bus.input(70 * LINE + 225, 0xbf);
         bus.video.advance(71 * LINE + 60);
         assert!(!bus.irq());
+    }
+
+    #[test]
+    fn a_japanese_paddle_refuses_a_nibble_count_it_never_reaches() {
+        let mut kit: Kit = Model::Sms.into();
+        kit.controller = Some(crate::catalog::Controller::Paddle);
+        kit.region = Region::Japan;
+        let mut m = Sms::new(&[0; 32768], kit);
+        let count = |m: &mut Sms, count| m.bus.accessory.as_mut().unwrap().phase[1] = count;
+        count(&mut m, 255);
+        let bad = snapshot(&m);
+        count(&mut m, 2);
+        let good = snapshot(&m);
+        assert!(m.restore(Reader::new(&bad)).is_err());
+        m.restore(Reader::new(&good)).unwrap();
+        m.bus.input(0, 0xdc);
+    }
+
+    #[test]
+    fn a_reset_ends_fm_notes() {
+        let mut kit: Kit = Model::Sms.into();
+        kit.fm = true;
+        // Do nothing forever.
+        let mut rom = vec![0; 32768];
+        rom[..2].copy_from_slice(&[0x18, 0xfe]);
+        let mut m = Sms::new(&rom, kit);
+        for (register, value) in [(0x30, 0x30), (0x10, 0x80), (0x20, 0x19)] {
+            m.bus.output(0, 0xf0, register);
+            m.bus.output(0, 0xf1, value);
+        }
+        m.bus.output(0, 0xf2, 1);
+        let swing = |m: &mut Sms, frames| {
+            let mut audio = Vec::new();
+            for _ in 0..frames {
+                audio.clear();
+                m.frame([0; 2], Host::default(), &mut audio);
+            }
+            let levels = audio.iter().map(|sample| i32::from(sample[0]));
+            levels.clone().max().unwrap() - levels.min().unwrap()
+        };
+        assert!(swing(&mut m, 5) > 1000);
+        m.reset();
+        assert!(swing(&mut m, 30) < 10);
+        assert_eq!(m.bus.fm.as_ref().unwrap().status() & 1, 1);
     }
 
     #[test]

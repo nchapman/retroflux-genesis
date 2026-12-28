@@ -70,6 +70,11 @@ impl Accessory {
         pad & PAUSE
     }
 
+    /// Whether a state's `phase` is one that this controller reaches.
+    pub fn accepts(&self, [_, count]: [u8; 2]) -> bool {
+        !(self.japanese && self.kind == Controller::Paddle) || count <= 2
+    }
+
     /// Console-driven levels on the TH and TR lines set as outputs.
     pub fn drive(&mut self, control: u8) {
         let mask = !control << 5 & 0x60;

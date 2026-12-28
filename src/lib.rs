@@ -264,6 +264,7 @@ impl Hardware {
         match self {
             Self::Fixture(_) => 0,
             // Old snapshots of these images encoded different board wiring.
+            Self::Eight(m) if m.bus.board.special_board() => 27,
             Self::Eight(m) if m.bus.board.serial.is_some() => 9,
             Self::Eight(m) if m.bus.board.codemasters => {
                 7 + u8::from(m.bus.video.model().is_gear())
