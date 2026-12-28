@@ -342,6 +342,33 @@ fn a_held_picture_ignores_transfers_that_cross_a_line() {
 }
 
 #[test]
+fn a_mode_change_during_a_line_boundary_applies_to_the_new_line() {
+    // The first register hides the left column or leaves Mode 4.
+    for (value, pixel) in [(0x24, 0), (0x00, 8)] {
+        for (crosses, start) in [
+            (true, ACTIVE + 40 * LINE - 150),
+            (false, ACTIVE + 40 * LINE),
+        ] {
+            let mut v = Vdp::new(Model::SmsTwo);
+            command(&mut v, 0x8004);
+            command(&mut v, 0x8140);
+            write(&mut v, 0xc000, &[0, 3]);
+            write(&mut v, 0x4000, &[0xff, 0, 0, 0].repeat(8));
+            v.advance(start);
+            v.write_control(value);
+            v.advance(ACTIVE + 40 * LINE + 15);
+            v.write_control(0x80);
+            assert_eq!(v.pixels()[39 * 256 + pixel], 0xf800);
+            assert_eq!(
+                v.pixels()[40 * 256 + pixel] != 0xf800,
+                crosses,
+                "{value:#x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_european_picture_has_more_lines_around_it() {
     let mut v = Vdp::new(Model::Sms);
     v.timing = Timing::new(crate::region::Region::Europe, None);

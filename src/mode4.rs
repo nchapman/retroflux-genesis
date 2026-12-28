@@ -492,8 +492,15 @@ impl Vdp {
             return;
         }
         let enabled = self.reg[1] & 0x40 != 0;
+        // The mode, sprite size and scroll locks otherwise wait for the next line.
+        let mode = match index {
+            0 => changed & 0xe6 != 0,
+            1 => changed & 0x1b != 0,
+            _ => false,
+        };
         match index {
             1 if changed & 0x40 != 0 => self.render(y),
+            0 | 1 if mode && enabled && self.crossed_line && !self.hold => self.render(y),
             2..=4 if enabled => self.render(y),
             5 if enabled => self.parse_sprites(y as i16),
             7 if changed & 0x3f != 0 => self.remap(y),
