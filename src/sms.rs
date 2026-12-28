@@ -20,6 +20,8 @@ use retroflux_state::{Reader, State, Writer};
 const WAIT: usize = 64;
 /// How many times something in the loop may change before giving up on it.
 const RESTARTS: u8 = 2;
+/// The Game Gear's register 0 says that it wasn't sold in Japan.
+const OVERSEAS: u8 = 0x40;
 
 pub(crate) struct Sms {
     cpu: Z80,
@@ -357,7 +359,10 @@ impl Sms {
         let registers: [u8; 4] = r.read()?;
         let pages = r.read()?;
         let ram = r.bytes(8192)?;
-        let serial = r.read()?;
+        let serial: [u8; 6] = r.read()?;
+        if (serial[0] ^ self.bus.serial[0]) & OVERSEAS != 0 {
+            return Err("state from a console of another region".into());
+        }
         let [memory, control, h_latch]: [u8; 3] = r.read()?;
         let serial_chip = self.bus.board.serial.map(|_| r.read()).transpose()?;
         let extra = r.bytes(self.bus.board.extra.len())?;

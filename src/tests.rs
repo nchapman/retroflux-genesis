@@ -132,3 +132,22 @@ fn reject_legacy_linear_profiles(rom: &[u8]) {
         assert!(core.unserialize(&state).is_err());
     }
 }
+
+#[test]
+fn states_from_another_region_are_refused() {
+    let state = |system, region| {
+        let mut rom = vec![0; 0x8000];
+        rom[..12].copy_from_slice(&[0, 0xff, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0]);
+        let options = [(SYSTEM, system), (REGION, region)];
+        let core = Core::load_configured(Content::Bytes(&rom), &options).unwrap();
+        let mut state = vec![0; core.state_bytes()];
+        core.serialize(&mut state).unwrap();
+        (core, state)
+    };
+    for system in ["genesis", "pico", "gg", "sms"] {
+        let (mut american, own) = state(system, "usa");
+        let (_, foreign) = state(system, "japan");
+        assert!(american.unserialize(&foreign).is_err(), "{system}");
+        assert!(american.unserialize(&own).is_ok(), "{system}");
+    }
+}

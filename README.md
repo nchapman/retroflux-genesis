@@ -34,9 +34,10 @@ Mode 5 graphics don't work there. SG-1000, Pico and Sega CD (all
 
 Save states only load on the console model that made them. For a Master System
 state from before the core had a second model, set the system to `sms`. States
-also need the same region, frame rate and FM setting. For a Master System state
-from v0.2.1, set the region to `usa` and FM to `disabled`. Light gun, paddle and
-Sports Pad games and games on the special 8-bit boards can't load such states.
+also need the same region, frame rate and FM setting. For a state from v0.2.1,
+set the region to `usa`, and for the Master System also set FM to `disabled`.
+Light gun, paddle and Sports Pad games and games on the special 8-bit boards
+can't load such states.
 
 ## Sega CD
 

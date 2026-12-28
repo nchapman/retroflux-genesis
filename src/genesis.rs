@@ -83,6 +83,8 @@ pub(crate) struct Bus {
     pub mcd: Option<Box<Mcd>>,
 }
 
+/// Where the version register says that the console was sold.
+const REGION: u8 = 0xc0;
 const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0];
 
 impl Genesis {
@@ -624,7 +626,10 @@ impl Genesis {
             Some(mcd) => Some(mcd.decode(&mut r, deadline)?),
             None => None,
         };
-        let io = r.read()?;
+        let io: [u8; 16] = r.read()?;
+        if (io[0] ^ self.bus.io[0]) & REGION != 0 {
+            return Err("state from a console of another region".into());
+        }
         for pad in &mut pads[..2] {
             *pad = r.read()?;
         }
