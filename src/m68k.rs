@@ -419,6 +419,8 @@ impl<const SUB: bool> Cpu<SUB> {
     // Save the pre-exception SR, disable tracing and select the supervisor
     // stack. Unlike an explicit SR write, entry must not poll for an IRQ.
     fn enter_exception(&mut self) -> u16 {
+        // Its time isn't part of any instruction's.
+        self.unwatch();
         let sr = self.sr;
         self.set_sr((sr & !0x8000) | S);
         sr

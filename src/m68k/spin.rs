@@ -12,9 +12,9 @@
 use super::{Bus, Cpu};
 
 /// Longest loop worth watching, in instructions.
-const LONGEST: usize = 6;
+const LONGEST: usize = 16;
 /// The furthest that a watched loop jumps back, in bytes.
-pub(super) const REACH: u32 = 128;
+pub(super) const REACH: u32 = 1024;
 /// The most loops to let by, as a power of two, before trying again.
 const PATIENCE: u32 = 5;
 /// The length of a pass that has yet to start.
@@ -340,6 +340,19 @@ mod tests {
         // moveq #0,d1; addq.w #1,d1; cmpi.w #80,d1; bne, then tst.b $400.w; beq
         let code = [0x7200, 0x5241, 0x0c41, 80, 0x66f8, 0x4a38, 0x0400, 0x67fa];
         check(&[&code[..], &COUNT].concat(), true);
+    }
+
+    #[test]
+    fn a_long_wait_that_jumps_far_back_is_skipped() {
+        // tst.b $400.w; bne to the end; ten NOPs; bra.w over 200 more words,
+        // which jumps back to the start
+        let mut code = vec![0x4a38, 0x0400, 0x6600, 2 * 215];
+        code.extend([0x4e71; 10]);
+        code.extend([0x6000, 2 * 201]);
+        code.resize(216, 0x4e71);
+        code.extend([0x6000, 0u16.wrapping_sub(2 * 217)]);
+        code.extend(COUNT);
+        check(&code, true);
     }
 
     #[test]

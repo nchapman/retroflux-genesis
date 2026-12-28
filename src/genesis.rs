@@ -1059,6 +1059,16 @@ impl Bus {
             self.disturbed = true;
         }
     }
+    /// Whether work RAM already has these bytes, so that writing them again
+    /// changes nothing.
+    fn holds(&self, addr: u32, bytes: &[u8]) -> bool {
+        addr & 0xffffff >= 0xe00000
+            && (0..).zip(bytes).all(|(i, &byte)| {
+                let a = (addr as u16).wrapping_add(i);
+                self.ram[usize::from(a)] == byte
+            })
+    }
+
     /// How long after the video chip's time a status read samples it.
     fn status_delay(&self) -> u64 {
         self.duration + self.dispatch.saturating_sub(self.video.time())
@@ -1294,7 +1304,7 @@ impl m68k::Bus for Bus {
     }
     fn write8(&mut self, at: u64, addr: u32, v: u8) {
         count!(short_write);
-        self.disturbed = true;
+        self.disturbed |= !self.holds(addr, &[v]);
         #[cfg(feature = "diagnostics")]
         self.probe.event(
             at,
@@ -1304,7 +1314,7 @@ impl m68k::Bus for Bus {
     }
     fn write16(&mut self, at: u64, addr: u32, v: u16) {
         count!(long_write);
-        self.disturbed = true;
+        self.disturbed |= !self.holds(addr, &v.to_be_bytes());
         let a = addr & 0xffffff;
         #[cfg(feature = "diagnostics")]
         self.probe
@@ -1684,6 +1694,122 @@ mod tests {
             cfg!(feature = "diagnostics") || short * 4 < long * 3,
             "{short} reads of {long}"
         );
+    }
+
+    /// Such a loop calls a routine or stores what it read on every pass.
+    #[test]
+    fn a_wait_that_stores_the_same_values_again_is_skipped() {
+        let mut rom = vec![0; 1024];
+        rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+        let code: [u16; 20] = [
+            0x33fc, 0x8174, 0xc0, 4, // enable VINT
+            0x46fc, 0x2000, // MOVE #$2000,SR
+            0x4eb9, 0, 0x224, // JSR $224
+            0x13fc, 1, 0xff, 0x20, // MOVE.B #1,$FF0020
+            0x0839, 3, 0xc0, 5,      // BTST #3,$C00005
+            0x60e8, // BRA back to the JSR
+            0x7001, 0x4e75, // $224: MOVEQ #1,D0; RTS
+        ];
+        for (i, word) in code.iter().enumerate() {
+            rom[0x200 + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
+        }
+        rom[30 * 4 + 2..30 * 4 + 4].copy_from_slice(&[3, 0]);
+        rom[0x300..0x302].copy_from_slice(&[0x4e, 0x73]); // RTE
+        let [mut fast, mut slow] = [(); 2].map(|()| Genesis::new(&rom, Region::America, false));
+        slow.bus.never_skips = true;
+        for _ in 0..4 {
+            for m in [&mut fast, &mut slow] {
+                m.frame([0; 4], &mut Vec::new());
+            }
+            assert!(snapshot(&fast) == snapshot(&slow));
+        }
+        assert_eq!(fast.bus.ram[0x20], 1);
+        let [short, long] = [&fast, &slow].map(|m| m.bus.device_reads);
+        assert!(
+            cfg!(feature = "diagnostics") || short * 3 < long * 2,
+            "{short} reads of {long}"
+        );
+    }
+
+    /// Loops of random instructions that mostly change nothing, against a
+    /// console that never skips.
+    #[test]
+    fn random_waits_end_at_the_same_time() {
+        const BODY: [&[u16]; 14] = [
+            &[0x0839, 3, 0xc0, 5],             // BTST #3,$C00005
+            &[0x3039, 0xc0, 4],                // MOVE.W $C00004,D0
+            &[0x4a38, 0x8000],                 // TST.B $FFFF8000
+            &[0x13fc, 1, 0xff, 0x20],          // MOVE.B #1,$FF0020
+            &[0x33c0, 0xff, 0x22],             // MOVE.W D0,$FF0022
+            &[0x4eb9, 0, 0x310],               // JSR to an RTS
+            &[0x4e40],                         // TRAP #0
+            &[0x4e70],                         // RESET
+            &[0x48e7, 0xc0c0, 0x4cdf, 0x0303], // MOVEM.L out and back
+            &[0x82fc, 3],                      // DIVU #3,D1
+            &[0xc4fc, 0x5555],                 // MULU #$5555,D2
+            &[0xe3bb],                         // ROL.L D1,D3
+            &[0x46fc, 0x2000],                 // MOVE #$2000,SR
+            &[0x4e71],                         // NOP
+        ];
+        let mut random = 1u32;
+        let mut next = move |n: u32| {
+            random = random.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+            (random >> 8) % n
+        };
+        for case in 0..150 {
+            let mut code = vec![0x33fc, 0x8174, 0xc0, 4, 0x46fc, 0x2000]; // enable VINT
+            let top = code.len();
+            (0..=next(7)).for_each(|_| code.extend(BODY[next(14) as usize]));
+            code.push(0x6000); // BRA
+            code.push((2 * (top as i32 - code.len() as i32)) as u16);
+            let mut rom = vec![0; 1024];
+            rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+            for vector in [30, 32] {
+                rom[vector * 4 + 2..vector * 4 + 4].copy_from_slice(&[3, 0]);
+            }
+            for (i, word) in code.into_iter().enumerate() {
+                rom[0x200 + 2 * i..][..2].copy_from_slice(&u16::to_be_bytes(word));
+            }
+            rom[0x300..0x302].copy_from_slice(&[0x4e, 0x73]); // RTE
+            rom[0x310..0x312].copy_from_slice(&[0x4e, 0x75]); // RTS
+            let [mut fast, mut slow] = [(); 2].map(|()| Genesis::new(&rom, Region::America, false));
+            slow.bus.never_skips = true;
+            for frame in 0..3 {
+                for m in [&mut fast, &mut slow] {
+                    m.frame([0; 4], &mut Vec::new());
+                }
+                assert!(
+                    snapshot(&fast) == snapshot(&slow),
+                    "case {case}, frame {frame}"
+                );
+            }
+        }
+    }
+
+    /// The trap pushes what the last one left on the stack, so it changes
+    /// nothing, but it does take time.
+    #[test]
+    fn a_wait_that_takes_a_trap_ends_at_the_same_time() {
+        let mut rom = vec![0; 1024];
+        rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
+        let code: [u16; 6] = [
+            0x4e40, // TRAP #0
+            0x0839, 3, 0xc0, 5,      // BTST #3,$C00005
+            0x60f4, // BRA back to the trap
+        ];
+        for (i, word) in code.iter().enumerate() {
+            rom[0x200 + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
+        }
+        rom[32 * 4 + 2..32 * 4 + 4].copy_from_slice(&[3, 0]);
+        rom[0x300..0x302].copy_from_slice(&[0x4e, 0x73]); // RTE
+        let [mut fast, mut slow] = [(); 2].map(|()| Genesis::new(&rom, Region::America, false));
+        slow.bus.never_skips = true;
+        for frame in 0..4 {
+            for m in [&mut fast, &mut slow] {
+                m.frame([0; 4], &mut Vec::new());
+            }
+            assert!(snapshot(&fast) == snapshot(&slow), "frame {frame}");
+        }
     }
 
     #[test]

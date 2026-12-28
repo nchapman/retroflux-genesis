@@ -20,6 +20,8 @@ use retroflux_state::{Reader, State, Writer};
 const WAIT: usize = 64;
 /// How many times something in the loop may change before giving up on it.
 const RESTARTS: u8 = 2;
+/// The most lines to let by after failing to find a wait, as a power of two.
+const PATIENCE: u32 = 3;
 /// The Game Gear's register 0 says that it wasn't sold in Japan.
 const OVERSEAS: u8 = 0x40;
 
@@ -29,6 +31,10 @@ pub(crate) struct Sms {
     deadline: u64,
     pause: bool,
     reset_clock: ResetClock,
+    /// How many looks for a wait in a row found none, and how many lines to
+    /// let by before the next. Only the speed depends on them.
+    failures: u32,
+    ignored: u32,
     /// How often it passed the time of a wait.
     #[cfg(test)]
     passed: u32,
@@ -93,6 +99,8 @@ impl Sms {
             deadline: 0,
             pause: false,
             reset_clock: ResetClock::NEW,
+            failures: 0,
+            ignored: 0,
             #[cfg(test)]
             passed: 0,
             bus: Bus {
@@ -143,8 +151,15 @@ impl Sms {
             self.bus.advance(self.cpu.ticks);
         }
         while self.cpu.ticks < end {
-            if skips {
-                self.skip_wait(end);
+            if self.ignored > 0 {
+                self.ignored -= 1;
+            } else if skips {
+                self.failures = if self.skip_wait(end) {
+                    0
+                } else {
+                    PATIENCE.min(self.failures + 1)
+                };
+                self.ignored = (1 << self.failures) - 1;
             }
             let line = self.bus.video.line_end().min(end);
             while self.cpu.ticks < line {
@@ -165,8 +180,8 @@ impl Sms {
     }
 
     /// Run a few instructions. If they are a loop that waits for something,
-    /// pass the time in which it can't come.
-    fn skip_wait(&mut self, end: u64) {
+    /// pass the time in which it can't come. Returns whether they are.
+    fn skip_wait(&mut self, end: u64) -> bool {
         let mut before = self.cpu.clone();
         let mut line = self.bus.video.line_end();
         self.bus.touched = false;
@@ -177,12 +192,12 @@ impl Sms {
             let start = self.cpu.ticks;
             self.step(end);
             if self.cpu.ticks >= end {
-                return;
+                return false;
             }
             if self.bus.touched {
                 // The first poll in a line can clear what the line set.
                 if restarts == RESTARTS {
-                    return;
+                    return false;
                 }
                 restarts += 1;
                 before = self.cpu.clone();
@@ -199,14 +214,14 @@ impl Sms {
         }
         let video = &self.bus.video;
         if !self.cpu.waits_since(&before) || !video.quiet() {
-            return;
+            return false;
         }
         let until = if !self.bus.looked {
             video.quiet_until().min(end)
         } else if video.line_end() == line {
             line.min(end)
         } else {
-            return;
+            return false;
         };
         let pass = self.cpu.ticks - before.ticks;
         let mut passes = until.saturating_sub(self.cpu.ticks) / pass;
@@ -220,7 +235,7 @@ impl Sms {
             passes -= 1;
         }
         if passes == 0 {
-            return;
+            return false;
         }
         self.cpu.repeat(&before, passes);
         #[cfg(test)]
@@ -235,6 +250,7 @@ impl Sms {
         if ticks < end {
             self.bus.advance(ticks);
         }
+        true
     }
 
     pub fn frame(&mut self, mut pads: [u16; 2], host: Host, audio: &mut Vec<[i16; 2]>) {

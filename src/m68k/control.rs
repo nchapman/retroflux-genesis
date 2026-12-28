@@ -204,6 +204,7 @@ impl<const SUB: bool> Cpu<SUB> {
             }
             Reset(0x4e70) => {
                 self.supervisor()?;
+                self.unwatch();
                 self.ticks += 132 * Self::CLOCK;
                 self.refresh += Self::REFRESH;
                 Ok(())
