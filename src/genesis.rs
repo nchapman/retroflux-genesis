@@ -7,7 +7,7 @@ use crate::diagnostics::{
     location,
 };
 use crate::{
-    FRAME, POWER_ON,
+    FRAME, POWER_ON, boxed,
     cartridge::Linear,
     gun::{Aim, Gun},
     m68k::{self, M68k},
@@ -35,9 +35,9 @@ pub(crate) struct Bus {
     #[cfg(feature = "diagnostics")]
     pub probe: Probe,
     pub board: Linear,
-    pub ram: Box<[u8]>,
+    pub ram: Box<[u8; 65536]>,
     pub video: Vdp,
-    zram: Box<[u8]>,
+    zram: Box<[u8; 8192]>,
     bank: u32,
     request: bool,
     released: bool,
@@ -73,9 +73,9 @@ impl Genesis {
             #[cfg(feature = "diagnostics")]
             probe: Probe::default(),
             board: Linear::new(rom),
-            ram: vec![0; 65536].into_boxed_slice(),
+            ram: boxed(),
             video: Vdp::default(),
-            zram: vec![0; 8192].into_boxed_slice(),
+            zram: boxed(),
             bank: 0,
             request: false,
             released: false,
@@ -212,6 +212,10 @@ impl Genesis {
 
     fn run_until(&mut self, end: u64) {
         self.bus.slice_end = end;
+        // The VINT falls on the first line of a frame, where a bus access can
+        // also cross it and leave it due. On any other line, the video has no
+        // event until the slice ends.
+        let quiet = end % FRAME > LINE || end.is_multiple_of(FRAME);
         if self.main.ticks < end {
             self.main.poll(&mut self.bus);
         }
@@ -220,7 +224,11 @@ impl Genesis {
         while self.main.ticks < end || self.main.in_latency_slot() {
             let b = &mut self.bus;
             if !self.main.in_latency_slot() {
-                b.advance(self.main.ticks);
+                if quiet {
+                    b.video.advance_quietly(self.main.ticks);
+                } else {
+                    b.advance(self.main.ticks);
+                }
             }
             let was_running = b.running();
             self.main.step(b);
@@ -312,8 +320,8 @@ impl Genesis {
         w.write(&b.sound)?;
         w.write(&b.fm)?;
         w.write(&self.deadline)?;
-        w.bytes(&b.ram)?;
-        w.bytes(&b.zram)?;
+        w.bytes(&b.ram[..])?;
+        w.bytes(&b.zram[..])?;
         w.write(&b.bank)?;
         w.write(&b.request)?;
         w.write(&b.released)?;
@@ -565,10 +573,21 @@ impl Bus {
             _ => 0xff,
         }
     }
+    fn ram_word(&self, a: u32) -> u16 {
+        let i = a as u16;
+        u16::from_be_bytes([
+            self.ram[usize::from(i)],
+            self.ram[usize::from(i.wrapping_add(1))],
+        ])
+    }
     fn data_word(&self, a: u32) -> u16 {
-        self.board
-            .direct_word(a)
-            .unwrap_or_else(|| u16::from_be_bytes([self.physical(a), self.physical(a + 1)]))
+        if let Some(word) = self.board.direct_word(a) {
+            return word;
+        }
+        if a >= 0xe00000 {
+            return self.ram_word(a);
+        }
+        u16::from_be_bytes([self.physical(a), self.physical(a + 1)])
     }
     fn vdp_read(&mut self, at: u64, a: u32, pc: u32) -> u16 {
         match a & 0x1c {
@@ -845,6 +864,9 @@ impl m68k::Bus for Bus {
         count!(long_read);
         let a = addr & 0xffffff;
         let value = match a {
+            // Most reads are program fetches or work RAM.
+            0..0x380000 if let Some(word) = self.board.direct_word(a) => word,
+            0xe00000.. => self.ram_word(a),
             0xa00000..=0xa0ffff if !self.granted() => self.undriven(pc),
             0xa00000..=0xa1001f => u16::from(self.read_byte(at, a, pc)) * 0x101,
             0xa11100..=0xa111ff => self.bus_ack(pc),
@@ -873,6 +895,13 @@ impl m68k::Bus for Bus {
         self.probe
             .event(at, Action::Write(self.main_mapping(a), Word(v)));
         match a {
+            #[cfg(not(feature = "diagnostics"))]
+            0xe00000.. => {
+                let i = a as u16;
+                let [high, low] = v.to_be_bytes();
+                self.ram[usize::from(i)] = high;
+                self.ram[usize::from(i.wrapping_add(1))] = low;
+            }
             0xa00000..=0xa0ffff | 0xa11100..=0xa112ff => self.write_byte(at, a, (v >> 8) as u8),
             0xc00000..=0xdfffff if a & 0xe0 == 0 => self.vdp_write(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v as u8),

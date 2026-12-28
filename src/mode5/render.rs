@@ -94,7 +94,8 @@ impl Vdp {
         let column = |x: usize, dy: u16| {
             let sy = (line + dy as usize) & row_mask;
             let names = base + (((sy / tile_height) << shift) & 0x1fc0) / 2;
-            let index = names + ((x.wrapping_sub(scroll) >> 3) & col_mask);
+            // A pair starts on an even column and never leaves its row.
+            let index = (names + ((x.wrapping_sub(scroll) >> 3) & col_mask)) & 32766;
             let mut pair = [0; 16];
             pair[..8].copy_from_slice(&self.tile(self.vram.words()[index], sy));
             pair[8..].copy_from_slice(&self.tile(self.vram.words()[index + 1], sy));
@@ -171,6 +172,9 @@ impl Vdp {
     }
     // Earlier sprites win opaque overlaps, but both trigger collision.
     fn plot_sprite_tile(pixels: &mut [u8], x: usize, tile: [u8; 8]) -> bool {
+        if u64::from_ne_bytes(tile) & 0x0f0f_0f0f_0f0f_0f0f == 0 {
+            return false;
+        }
         let mut collision = false;
         for (dx, p) in tile.into_iter().enumerate() {
             let pos = (x + dx).wrapping_sub(128);
@@ -237,8 +241,14 @@ impl Vdp {
             count!(active);
             let b = self.plane(y, 1);
             let sprites = self.objects(y, limit);
-            for i in 0..self.cols as usize {
-                self.indices[i] = merge(a[i], b[i], sprites[i], self.reg[12] & 8 != 0);
+            let shadow = self.reg[12] & 8 != 0;
+            let layers = a.iter().zip(&b).zip(&sprites);
+            let out = self.indices[..self.cols as usize].iter_mut().zip(layers);
+            // Keep the mode test out of the loops so each can be vectorized.
+            if shadow {
+                out.for_each(|(out, ((&a, &b), &s))| *out = merge_shadow(a, b, s));
+            } else {
+                out.for_each(|(out, ((&a, &b), &s))| *out = merge(a, b, s));
             }
             if self.reg[0] & 32 != 0 {
                 self.indices[..8].fill(64);
@@ -273,35 +283,50 @@ impl Vdp {
         count!(mapped, u64::from(self.cols));
         let width = self.cols as usize;
         let start = y as usize * width;
+        let palette = self.palette();
         for (out, &p) in self.image.0[start..start + width]
             .iter_mut()
             .zip(&self.indices)
         {
-            let index = if p & 63 == 0 {
-                self.reg[7] & 63
-            } else {
-                p & 63
-            };
-            let mask = if self.reg[0] & 4 == 0 { 0x222 } else { 0xeee };
-            let level = if self.reg[12] & 8 == 0 { 1 } else { p >> 6 };
-            *out = rgb565(self.cram[index as usize] & mask, level);
+            *out = palette[p as usize];
         }
+    }
+    /// The output color of every pixel index, with its brightness on top.
+    fn palette(&self) -> [u16; 256] {
+        let mask = if self.reg[0] & 4 == 0 { 0x222 } else { 0xeee };
+        let mut colors = self.cram.map(|color| color & mask);
+        colors[0] = colors[self.reg[7] as usize & 63];
+        let mut palette = [0; 256];
+        let banks = palette.as_chunks_mut::<64>().0;
+        if self.reg[12] & 8 == 0 {
+            banks.fill(colors.map(|color| rgb565(color, 1)));
+        } else {
+            banks[0] = colors.map(|color| rgb565(color, 0));
+            banks[1] = colors.map(|color| rgb565(color, 1));
+            banks[2..].fill(colors.map(|color| rgb565(color, 2)));
+        }
+        palette
     }
 }
 
-fn merge(a: u8, b: u8, s: u8, shadow: bool) -> u8 {
-    let mut bg = if a & 15 != 0 && (a & 64 >= b & 64 || b & 15 == 0) {
-        a
-    } else {
-        b
-    };
-    if bg & 15 == 0 {
-        bg = 0;
-    }
-    let show = s != 0 && s & 64 >= bg & 64;
-    if !shadow {
-        return (if show { s } else { bg }) & 63;
-    }
+/// The plane pixel in front, or zero, and whether the sprite covers it.
+#[inline]
+fn front(a: u8, b: u8, s: u8) -> (u8, bool) {
+    let over = (a & 15 != 0) & ((a & 64 >= b & 64) | (b & 15 == 0));
+    let bg = if over { a } else { b };
+    let bg = if bg & 15 == 0 { 0 } else { bg };
+    (bg, (s != 0) & (s & 64 >= bg & 64))
+}
+
+#[inline]
+fn merge(a: u8, b: u8, s: u8) -> u8 {
+    let (bg, show) = front(a, b, s);
+    (if show { s } else { bg }) & 63
+}
+
+#[inline]
+fn merge_shadow(a: u8, b: u8, s: u8) -> u8 {
+    let (bg, show) = front(a, b, s);
     let light = (a | b) & 64;
     if !show {
         return (bg & 63) | light;
@@ -314,6 +339,7 @@ fn merge(a: u8, b: u8, s: u8, shadow: bool) -> u8 {
     }
 }
 
+#[inline(always)]
 fn rgb565(color: u16, level: u8) -> u16 {
     let component = |shift: u8| {
         let v = (color >> shift) & 7;

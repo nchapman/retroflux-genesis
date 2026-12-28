@@ -120,6 +120,12 @@ impl Channel {
             && self.feedback.iter().all(|v| v.unsigned_abs() <= 8192)
     }
 
+    /// Every operator is off and no earlier sample is still passing through,
+    /// so `render` would return zero and change nothing.
+    fn silent(&self) -> bool {
+        self.feedback == [0; 2] && self.memory == 0 && self.ops.iter().all(Operator::off)
+    }
+
     fn render(&mut self, lfo: u8) -> i32 {
         let alg = self.algorithm & 7;
         let shift = 10 - ((self.algorithm >> 3) & 7);
@@ -381,7 +387,39 @@ impl Chip {
         freqs
     }
 
-    fn sample(&mut self, freqs: &[[u16; 4]; 6], steps: &[[u32; 4]; 6]) -> [i32; 2] {
+    /// Latch key scaling and work out every operator's phase step.
+    fn tune(&mut self) -> Tuning {
+        let freqs = self.frequencies();
+        let mut tuning = Tuning {
+            steps: std::array::from_fn(|i| {
+                std::array::from_fn(|j| self.channels[i].ops[j].refresh(freqs[i][j]))
+            }),
+            freqs,
+            vibrato: 0,
+        };
+        self.modulate(&mut tuning);
+        tuning
+    }
+
+    /// Bend the channels that follow the LFO to its current position.
+    fn modulate(&self, tuning: &mut Tuning) {
+        tuning.vibrato = self.lfo >> 2;
+        for (i, ch) in self.channels.iter().enumerate() {
+            let depth = ch.pan_mod & 7;
+            if depth == 0 {
+                continue;
+            }
+            for (j, op) in ch.ops.iter().enumerate() {
+                let freq = tuning.freqs[i][j];
+                let offset = tables::modulation(freq, depth, tuning.vibrato);
+                // With nonzero PM even split slots use channel 3's key code for detune.
+                let detune = if offset == 0 { freq } else { ch.frequency };
+                tuning.steps[i][j] = op.step(freq, offset, detune);
+            }
+        }
+    }
+
+    fn sample(&mut self, steps: &[[u32; 4]; 6]) -> [i32; 2] {
         let mut out = [0; 2];
         for (i, ch) in self.channels.iter_mut().enumerate() {
             for op in &mut ch.ops {
@@ -391,22 +429,9 @@ impl Chip {
                 ch.mix((i32::from(self.dac) - 128) * 64, &mut out);
                 continue;
             }
-            let value = ch.render(self.lfo);
+            let value = if ch.silent() { 0 } else { ch.render(self.lfo) };
             ch.mix(value, &mut out);
-            let depth = ch.pan_mod & 7;
-            for (j, op) in ch.ops.iter_mut().enumerate() {
-                let freq = freqs[i][j];
-                let offset = if depth == 0 {
-                    0
-                } else {
-                    tables::modulation(freq, depth, self.lfo >> 2)
-                };
-                // With nonzero PM even split slots use channel 3's key code for detune.
-                let step = if offset == 0 {
-                    steps[i][j]
-                } else {
-                    op.step(freq, offset, ch.frequency)
-                };
+            for (op, &step) in ch.ops.iter_mut().zip(&steps[i]) {
                 op.advance(step);
             }
         }
@@ -416,9 +441,18 @@ impl Chip {
     }
 }
 
+/// Phase steps derived from the registers and the LFO.
+struct Tuning {
+    freqs: [[u16; 4]; 6],
+    steps: [[u32; 4]; 6],
+    vibrato: u8,
+}
+
 #[derive(Default)]
 pub(crate) struct Ym2612 {
     chip: Chip,
+    // Cleared by any register write that could change it.
+    tuning: Option<Tuning>,
     pending: Vec<[i32; 2]>,
 }
 
@@ -427,6 +461,7 @@ impl Ym2612 {
     /// the audio that has already been delivered to the output buffer.
     pub(crate) fn reset(&mut self, at: u64) {
         self.advance(at);
+        self.tuning = None;
         self.chip = Chip {
             next: self.chip.next,
             address: self.chip.address,
@@ -442,6 +477,10 @@ impl Ym2612 {
             // GX rounds BUSY on the frame-local internal clock, not the sample
             // grid. An instruction overrunning the frame stays on its clock.
             self.chip.busy_until = frame + ((at - frame).div_ceil(CLOCK) + 32) * CLOCK;
+            // Drums arrive as thousands of DAC writes a second.
+            if self.chip.address != 0x2a {
+                self.tuning = None;
+            }
             self.chip.data(value);
         }
     }
@@ -460,14 +499,14 @@ impl Ym2612 {
             return;
         }
         // Key scaling latches at the next synthesis update, not on register write.
-        let freqs = self.chip.frequencies();
         count!(batches);
-        let steps = std::array::from_fn(|i| {
-            std::array::from_fn(|j| self.chip.channels[i].ops[j].refresh(freqs[i][j]))
-        });
+        let tuning = self.tuning.get_or_insert_with(|| self.chip.tune());
         while self.chip.next < at {
             count!(samples);
-            self.pending.push(self.chip.sample(&freqs, &steps));
+            if tuning.vibrato != self.chip.lfo >> 2 {
+                self.chip.modulate(tuning);
+            }
+            self.pending.push(self.chip.sample(&tuning.steps));
             self.chip.next += SAMPLE;
         }
     }
@@ -539,7 +578,11 @@ impl State for Ym2612 {
             pending.push(sample);
         }
         r.bytes((CAPACITY - count) * <[i32; 2]>::SIZE)?;
-        Ok(Self { chip, pending })
+        Ok(Self {
+            chip,
+            tuning: None,
+            pending,
+        })
     }
 }
 

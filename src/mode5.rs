@@ -73,23 +73,23 @@ const H40: &[u64] = &[
 ];
 
 // Heap allocation on both reset and restore: never materialize a frame on the stack.
-struct Words<const N: usize>(Box<[u16]>);
+struct Words<const N: usize>(Box<[u16; N]>);
 impl<const N: usize> Default for Words<N> {
     fn default() -> Self {
-        Self(vec![0; N].into_boxed_slice())
+        Self(crate::boxed())
     }
 }
 impl<const N: usize> State for Words<N> {
     const SIZE: usize = 2 * N;
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
-        for word in &self.0 {
+        for word in self.0.iter() {
             w.write(word)?;
         }
         Ok(())
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let mut words = Self::default();
-        for word in &mut words.0 {
+        for word in words.0.iter_mut() {
             *word = r.read()?;
         }
         Ok(words)
@@ -286,6 +286,15 @@ impl Vdp {
     }
     fn early(&self) -> bool {
         self.line() < self.rows && self.now % LINE <= 860
+    }
+
+    /// `advance` within a line that has no VINT ahead, which only has to
+    /// move the clock.
+    #[inline]
+    pub(crate) fn advance_quietly(&mut self, at: u64) {
+        count!(video_sync);
+        debug_assert!(self.flags & DUE == 0 && at / LINE <= self.now / LINE);
+        self.now = self.now.max(at);
     }
 
     pub(crate) fn advance(&mut self, at: u64) {

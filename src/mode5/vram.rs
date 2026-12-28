@@ -5,20 +5,20 @@ use super::{Reader, Result, State, Words, Writer};
 
 pub(super) struct Vram {
     words: Words<32768>,
-    patterns: Box<[u64]>,
+    patterns: Box<[u64; 16384]>,
 }
 
 impl Default for Vram {
     fn default() -> Self {
         Self {
             words: Words::default(),
-            patterns: vec![0; 16384].into_boxed_slice(),
+            patterns: crate::boxed(),
         }
     }
 }
 
 impl Vram {
-    pub(super) fn words(&self) -> &[u16] {
+    pub(super) fn words(&self) -> &[u16; 32768] {
         &self.words.0
     }
 
@@ -72,13 +72,10 @@ impl State for Vram {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let words = Words::<32768>::decode(r)?;
-        let patterns = words
-            .0
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[hi, lo]| expand(hi, lo))
-            .collect();
+        let mut patterns: Box<[u64; 16384]> = crate::boxed();
+        for (row, &[hi, lo]) in patterns.iter_mut().zip(words.0.as_chunks().0) {
+            *row = expand(hi, lo);
+        }
         Ok(Self { words, patterns })
     }
 }

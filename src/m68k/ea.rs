@@ -75,6 +75,7 @@ impl Ea {
 }
 
 impl M68k {
+    #[inline(always)]
     pub(super) fn fetch(&mut self, bus: &mut impl Bus) -> u16 {
         // GX enables prefetch but disables address traps for program fetches.
         let value = if self.pc == self.pref_addr {
@@ -88,6 +89,7 @@ impl M68k {
         value
     }
 
+    #[inline(always)]
     pub(super) fn immediate(&mut self, bus: &mut impl Bus, size: Size) -> u32 {
         let first = u32::from(self.fetch(bus));
         if size == Long {
@@ -97,6 +99,7 @@ impl M68k {
         }
     }
 
+    #[inline(always)]
     pub(super) fn read(&self, bus: &mut impl Bus, addr: u32, size: Size) -> Exec<u32> {
         if size == Byte {
             return Ok(bus.read8(self.ticks, addr & ADDRESS, self.pc).into());
@@ -112,6 +115,7 @@ impl M68k {
         })
     }
 
+    #[inline(always)]
     pub(super) fn write(&self, bus: &mut impl Bus, addr: u32, size: Size, value: u32) -> Exec {
         if size == Byte {
             bus.write8(self.ticks, addr & ADDRESS, value as u8);
@@ -135,11 +139,13 @@ impl M68k {
     }
 
     // Both updates commit before the data cycle, even if it traps.
+    #[inline(always)]
     pub(super) fn predecrement(&mut self, reg: usize, size: Size) -> u32 {
         self.r[reg] = self.r[reg].wrapping_sub(size.stride(reg));
         self.r[reg]
     }
 
+    #[inline(always)]
     pub(super) fn postincrement(&mut self, reg: usize, size: Size) -> u32 {
         let addr = self.r[reg];
         self.r[reg] = addr.wrapping_add(size.stride(reg));
@@ -207,6 +213,7 @@ impl M68k {
         }
     }
 
+    #[inline(always)]
     pub(super) fn load(&self, bus: &mut impl Bus, ea: Ea) -> Exec<u32> {
         match ea {
             Ea::Reg(r, size) => Ok(self.r[r] & size.mask()),
@@ -215,15 +222,18 @@ impl M68k {
         }
     }
 
+    #[inline(always)]
     pub(super) fn source(&mut self, bus: &mut impl Bus, code: u16, size: Size) -> Exec<u32> {
         let ea = self.ea(bus, code, size);
         self.load(bus, ea)
     }
 
+    #[inline(always)]
     pub(super) fn put(&mut self, r: usize, size: Size, value: u32) {
         self.r[r] = (self.r[r] & !size.mask()) | (value & size.mask());
     }
 
+    #[inline(always)]
     pub(super) fn store(&mut self, bus: &mut impl Bus, ea: Ea, value: u32) -> Exec {
         match ea {
             Ea::Reg(r, size) => {

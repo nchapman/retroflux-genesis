@@ -178,3 +178,55 @@ fn checkpoint_continues_pending_audio_and_envelopes() {
     bytes[Chip::SIZE..Chip::SIZE + 2].fill(255);
     assert!(retroflux_state::decode::<Ym2612>(&bytes).is_err());
 }
+
+#[test]
+fn cached_tuning_follows_every_register_write_and_the_lfo() {
+    let mut cached = Ym2612::default();
+    let mut fresh = Ym2612::default();
+    let mut seed = 1u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 16
+    };
+    for i in 0..20_000 {
+        let at = i * 700; // up to two writes a sample, leaving short batches
+        let port = random() as u8 & 2;
+        let reg = match random() % 4 {
+            0 => 0x20 + random() % 16,
+            1 => 0x28,
+            2 => 0x2a,
+            _ => 0x30 + random() % 0x88,
+        };
+        let value = random() as u8;
+        fresh.tuning = None;
+        for ym in [&mut cached, &mut fresh] {
+            ym.write(at, at - at % FRAME, port, reg as u8);
+            ym.write(at, at - at % FRAME, port | 1, value);
+        }
+        assert!(cached.drain().eq(fresh.drain()), "write {i}");
+        let phases = |ym: &Ym2612| {
+            let ops = ym.chip.channels.each_ref().map(|ch| ch.ops.each_ref());
+            ops.map(|ops| ops.map(|op| op.position()))
+        };
+        assert_eq!(phases(&cached), phases(&fresh), "write {i}");
+    }
+}
+
+#[test]
+fn a_silent_channel_renders_nothing_and_keeps_its_state() {
+    for algorithm in 0..8 {
+        let mut channel = Channel {
+            algorithm: 0x38 | algorithm,
+            pan_mod: 0xff,
+            ..Channel::default()
+        };
+        assert!(channel.silent());
+        assert_eq!(channel.render(63), 0);
+        assert_eq!((channel.feedback, channel.memory), ([0; 2], 0));
+        channel.memory = 32;
+        assert!(!channel.silent());
+        channel.memory = 0;
+        channel.feedback[1] = 32;
+        assert!(!channel.silent());
+    }
+}

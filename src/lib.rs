@@ -47,6 +47,14 @@ use sms::Sms;
 
 const CLOCK: f64 = 53_693_175.;
 const FRAME: u64 = 3420 * 262;
+
+/// Zeroed memory that never passes through the stack.
+fn boxed<T: Clone + Default, const N: usize>() -> Box<[T; N]> {
+    let cells = vec![T::default(); N].into_boxed_slice();
+    cells
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("the vector has N cells"))
+}
 // No-BIOS power-on releases /VRES in active line 159. Align the 68000
 // first, then the Z80 (GX gen_reset).
 const POWER_ON: u64 = ((262 - 192 + 159) * 3420 + 1004) / 7 * 7;
@@ -353,7 +361,7 @@ impl Emulator for Core {
         match &self.hardware {
             Hardware::Fixture(_) => &[],
             Hardware::Eight(m) => &m.bus.board.ram,
-            Hardware::Sixteen(m) => &m.bus.ram,
+            Hardware::Sixteen(m) => &m.bus.ram[..],
         }
     }
     fn save_ram_bytes(&self) -> usize {

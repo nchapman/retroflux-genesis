@@ -172,6 +172,15 @@ impl Operator {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn position(&self) -> (u32, u8, i32) {
+        (self.phase, self.key_scale, self.volume)
+    }
+
+    pub(super) fn off(&self) -> bool {
+        self.stage == OFF && self.volume == 1023
+    }
+
     fn silence(&mut self) {
         self.volume = 1023;
         self.stage = OFF;
