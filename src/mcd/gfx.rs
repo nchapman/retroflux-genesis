@@ -1,15 +1,10 @@
 //! Rotation and scaling, from GX gfx.c. See the parent module for its
 //! license.
-use super::{
-    Io, WORD_BYTES,
-    memory::{blend, word},
-};
+use super::{Io, WORD_BYTES, memory::word};
 use retroflux_state::{Reader, State, Writer};
 
 /// Fraction bits in a position on the stamp map.
 const FRACTION: u32 = 11;
-/// The priority mode's bits in the memory mode register.
-const PRIORITY: u8 = 0x18;
 /// The register's busy flag, in its high byte.
 const BUSY: u8 = 0x80;
 
@@ -115,14 +110,14 @@ struct Stamps {
 struct Line {
     stamps: Stamps,
     range: u32,
-    priority: u8,
     width: u32,
     to: u32,
     column: u32,
 }
 
 impl Line {
-    fn draw<const LARGE: bool, const BLEND: bool>(
+    /// `MODE` is the gate array's priority mode.
+    fn draw<const LARGE: bool, const MODE: u8>(
         self,
         memory: &mut [u8; WORD_BYTES],
         [mut x, mut y]: [u32; 2],
@@ -134,16 +129,16 @@ impl Line {
             y &= self.range;
             let pixel = self.stamps.pixel::<LARGE>(memory, x, y);
             let cell = &mut memory[(to >> 1) as usize & (WORD_BYTES - 1)];
-            let new = if to & 1 != 0 {
-                (*cell & 0xf0) | pixel
-            } else {
-                (pixel << 4) | (*cell & 15)
+            let shift = if to & 1 != 0 { 0 } else { 4 };
+            let keep = match MODE {
+                0 => false,
+                1 => (*cell >> shift) & 15 != 0,
+                2 => pixel == 0,
+                _ => true,
             };
-            *cell = if BLEND {
-                blend(self.priority, *cell, new)
-            } else {
-                new
-            };
+            if !keep {
+                *cell = (*cell & (0xf0 >> shift)) | (pixel << shift);
+            }
             to += if to & 7 == 7 { self.column } else { 1 };
             x = x.wrapping_add(dx);
             y = y.wrapping_add(dy);
@@ -251,26 +246,30 @@ impl Io {
         } else {
             0xff_ffff
         };
-        let priority = self.gate.get8(3);
         let line = Line {
             stamps: Stamps {
                 layout,
                 map: self.gfx.map,
             },
             range,
-            priority,
             width: self.width(),
             to: self.gfx.start,
             column: self.gfx.column,
         };
         // Choosing here rather than for each pixel is faster.
         let large = control & 2 != 0;
-        match (large, priority & PRIORITY != 0) {
-            (false, false) => line.draw::<false, false>(&mut self.word, [x, y], [dx, dy]),
-            (false, true) => line.draw::<false, true>(&mut self.word, [x, y], [dx, dy]),
-            (true, false) => line.draw::<true, false>(&mut self.word, [x, y], [dx, dy]),
-            (true, true) => line.draw::<true, true>(&mut self.word, [x, y], [dx, dy]),
-        }
+        let mode = (self.gate.get8(3) >> 3) & 3;
+        let draw = match (large, mode) {
+            (false, 0) => Line::draw::<false, 0>,
+            (false, 1) => Line::draw::<false, 1>,
+            (false, 2) => Line::draw::<false, 2>,
+            (true, 0) => Line::draw::<true, 0>,
+            (true, 1) => Line::draw::<true, 1>,
+            (true, 2) => Line::draw::<true, 2>,
+            // Mode 3 stores nothing.
+            _ => |_: Line, _: &mut _, _, _| (),
+        };
+        draw(line, &mut self.word, [x, y], [dx, dy]);
         self.gfx.start += 8;
     }
 }
@@ -300,7 +299,10 @@ impl State for Gfx {
 
 #[cfg(test)]
 mod tests {
-    use super::{LARGE_PLACES, SMALL_PLACES, turn};
+    use super::{
+        super::memory::blend, FRACTION, LARGE_PLACES, LAYOUTS, Line, SMALL_PLACES, Stamps,
+        WORD_BYTES, turn,
+    };
 
     #[test]
     fn tables_place_every_pixel_of_a_turned_stamp() {
@@ -323,6 +325,40 @@ mod tests {
             let mut seen = [false; 1024];
             places.iter().for_each(|&at| seen[usize::from(at)] = true);
             assert!(seen.iter().all(|&s| s));
+        }
+    }
+
+    #[test]
+    fn a_line_stores_pixels_under_the_priority_mode() {
+        let mut before = [0; WORD_BYTES];
+        // Stamp 1 has a solid pixel next to a clear one.
+        before[1] = 1;
+        before[128..256].fill(0x50);
+        // Both land on solid and clear pixels.
+        let picture = 0x100..0x104;
+        before[picture.clone()].copy_from_slice(&[0x00, 0x33, 0x30, 0x03]);
+        for mode in 0..4 {
+            let line = Line {
+                stamps: Stamps {
+                    layout: LAYOUTS[0],
+                    map: 0,
+                },
+                range: LAYOUTS[0].range,
+                width: 8,
+                to: 2 * picture.start as u32,
+                column: 1,
+            };
+            let draw = [
+                Line::draw::<false, 0>,
+                Line::draw::<false, 1>,
+                Line::draw::<false, 2>,
+                Line::draw::<false, 3>,
+            ][usize::from(mode)];
+            let mut memory = before;
+            draw(line, &mut memory, [0, 0], [1 << FRACTION, 0]);
+            for at in picture.clone() {
+                assert_eq!(memory[at], blend(mode << 3, before[at], 0x50), "{mode}");
+            }
         }
     }
 
