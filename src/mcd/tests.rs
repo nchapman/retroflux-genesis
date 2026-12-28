@@ -124,3 +124,10 @@ fn impossible_clocks_are_refused() {
     assert!(refused(now, |io| io.cdc.decoded = u64::MAX));
     assert!(refused(now, |io| io.gfx.at = u64::MAX));
 }
+
+#[test]
+fn each_region_reports_its_own_kind_of_console() {
+    // Overseas is bit 7 and PAL bit 6. The European BIOS stops without both.
+    let bits = [Region::Japan, Region::America, Region::Europe].map(|r| r.version() >> 6);
+    assert_eq!(bits, [0b00, 0b10, 0b11]);
+}

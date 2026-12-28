@@ -59,12 +59,13 @@ impl Region {
         }
     }
 
-    /// The console's version register. Only NTSC timing is implemented, so
-    /// European discs run on one that reports it.
+    /// The console's version register. The European BIOS stops unless this
+    /// says PAL, though only NTSC timing is implemented.
     pub fn version(self) -> u8 {
         match self {
             Self::Japan => 0,
-            Self::America | Self::Europe => 0x80,
+            Self::America => 0x80,
+            Self::Europe => 0xc0,
         }
     }
 }
