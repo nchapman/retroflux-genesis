@@ -162,6 +162,7 @@ fn last_cpu_cycle_misses_scroll_latch_and_vertical_scroll_waits_for_next_frame()
     v.advance(ACTIVE - 15);
     command(&mut v, 0x8801);
     v.advance(ACTIVE);
+    v.advance(ACTIVE + 1); // This instruction began after the latch.
     command(&mut v, 0x8908);
     v.advance(FRAME);
     assert_eq!(&v.pixels()[..2], &[0xffff, 0]);
@@ -461,4 +462,115 @@ fn converter_commands_keep_the_address_until_they_are_whole() {
     // A write leaves the byte that was read ahead.
     v.write_data(9);
     assert_eq!(v.read_data(), 3);
+}
+
+/// Write a register in an instruction that ends just after `line` starts.
+fn write_across(v: &mut Vdp, line: u64, word: u16) {
+    let [value, command] = word.to_le_bytes();
+    v.advance(line - 150);
+    v.write_control(value);
+    v.advance(line + 15);
+    v.write_control(command);
+}
+
+/// A picture whose first row of tiles is red and the rest black, with white
+/// for sprites.
+fn striped() -> Vdp {
+    let mut v = Vdp::new(Model::SmsTwo);
+    for word in [0x8004, 0x8140, 0x82ff, 0x85ff, 0x86fb, 0x8a40] {
+        command(&mut v, word);
+    }
+    write(&mut v, 0xc001, &[3]);
+    write(&mut v, 0xc011, &[0x3f]);
+    write(&mut v, 0x7800, &[1, 0].repeat(32));
+    write(&mut v, 0x4020, &[0xff, 0, 0, 0].repeat(8));
+    write(&mut v, 0x4060, &[0xff, 0, 0, 0].repeat(8));
+    v
+}
+
+#[test]
+fn a_vertical_scroll_written_as_the_picture_starts_applies_to_it() {
+    let mut v = striped();
+    write_across(&mut v, ACTIVE, 0x8908);
+    v.advance(ACTIVE + 2 * LINE);
+    assert_eq!([v.pixels()[0], v.pixels()[256]], [0; 2]);
+}
+
+#[test]
+fn a_sprite_table_moved_before_the_first_line_is_used_for_it() {
+    let mut v = striped();
+    // Only the table at $3e00 has a sprite on the first line.
+    write(&mut v, 0x7f00, &[208]);
+    write(&mut v, 0x7e00, &[255, 208]);
+    write(&mut v, 0x7e80, &[0, 3]);
+    let mut moved = striped();
+    moved.vram = v.vram.clone();
+    write_across(&mut moved, ACTIVE - LINE, 0x85fd);
+    v.advance(ACTIVE + LINE);
+    moved.advance(ACTIVE + LINE);
+    assert_eq!(v.pixels()[0], 0xf800);
+    assert_eq!(moved.pixels()[0], 0xffff);
+}
+
+#[test]
+fn sprite_settings_written_as_a_line_starts_apply_to_it() {
+    // Blank sprite tiles, then a shift to the left, which hides column 1.
+    for word in [0x86ff, 0x800c] {
+        let mut v = striped();
+        write(&mut v, 0x7f00, &[39, 208]);
+        write(&mut v, 0x7f80, &[1, 3]);
+        write(&mut v, 0x4060, &[0x80, 0, 0, 0].repeat(8));
+        write_across(&mut v, ACTIVE + 40 * LINE, word);
+        // The sprite is on the eight lines from the 40th.
+        assert_eq!(v.pixels()[40 * 256 + 1], 0, "{word:#x}");
+        write_across(&mut v, ACTIVE + 41 * LINE, 0x8004);
+        write_across(&mut v, ACTIVE + 42 * LINE, 0x86fb);
+        assert_eq!(v.pixels()[42 * 256 + 1], 0xffff, "{word:#x}");
+    }
+}
+
+#[test]
+fn text_colors_written_as_a_line_starts_apply_to_it() {
+    let mut v = Vdp::new(Model::Sms);
+    for word in [0x8000, 0x8150, 0x820e, 0x8400, 0x871f] {
+        command(&mut v, word);
+    }
+    write_across(&mut v, ACTIVE + 40 * LINE, 0x8714);
+    let mut written_before = Vdp::new(Model::Sms);
+    written_before.reg = v.reg;
+    written_before.advance(ACTIVE + 41 * LINE);
+    let row = 40 * 256..41 * 256;
+    assert_ne!(v.pixels()[39 * 256 + 20], v.pixels()[40 * 256 + 20]);
+    assert_eq!(v.pixels()[row.clone()], written_before.pixels()[row]);
+}
+
+#[test]
+fn reading_the_status_leaves_the_number_of_the_sprite_that_ended_the_search() {
+    let mut v = Vdp::new(Model::Sg);
+    for word in [0x8000, 0x81c0, 0x8576] {
+        command(&mut v, word);
+    }
+    write(&mut v, 0x7b00, &[100, 0, 0, 0, 100, 0, 0, 0, 208]);
+    v.advance(ACTIVE + 10 * LINE);
+    assert_eq!(v.read_status(), 0x82);
+    assert_eq!(v.read_status(), 2);
+}
+
+#[test]
+fn the_second_master_system_ignores_low_address_bits_in_the_older_modes() {
+    // With these tables, the first model draws every third of the picture
+    // from the first third's patterns and colors.
+    let pixel = |model| {
+        let mut v = Vdp::new(model);
+        for word in [0x8002, 0x8140, 0x820e, 0x839f, 0x8400, 0x8576, 0x8700] {
+            command(&mut v, word);
+        }
+        write(&mut v, 0x4800, &[0x80]);
+        write(&mut v, 0x6800, &[0xf0]);
+        write(&mut v, 0x7b00, &[208]);
+        v.render(64);
+        v.pixels()[64 * 256]
+    };
+    assert_eq!(pixel(Model::SmsTwo), 0xffff);
+    assert_ne!(pixel(Model::Sms), 0xffff);
 }

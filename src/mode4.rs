@@ -61,6 +61,10 @@ const SCREEN: usize = 256 * 192;
 /// Pixels below the usual picture, which only some models show.
 pub(crate) const TALL_ROWS: usize = 256 * 48;
 
+/// Status bits that a read clears: the frame interrupt, too many sprites on
+/// a line, and overlapping sprites.
+const FLAGS: u8 = 0xe0;
+
 pub(crate) struct Vdp {
     model: Model,
     /// Not in snapshots. See `Timing`.
@@ -313,7 +317,7 @@ impl Vdp {
     /// Whether reading the status would change nothing, and give the same for
     /// the rest of the line. The converter's also shows where the beam is.
     pub(crate) fn idle(&self) -> bool {
-        self.status == 0
+        self.status & FLAGS == 0
             && !self.converter()
             && !(self.pending || self.hint || self.hint_irq)
             && !(self.crossed_line || self.crossed_hint || self.delayed_hint)
@@ -380,7 +384,8 @@ impl Vdp {
             self.hint_at = self.now - self.now % LINE;
         }
         self.crossed_hint = false;
-        self.status = 0;
+        // The older modes keep a sprite's number below the flags.
+        self.status &= !FLAGS;
         if self.converter() {
             value |= self.converter_status();
         } else if self.reg[0] & 4 != 0 {
@@ -504,6 +509,11 @@ impl Vdp {
         }
         let y = self.line();
         if y >= self.height {
+            // The search for the first line's sprites has just begun.
+            let searching = y == self.timing.lines() - 1 && self.crossed_line;
+            if searching && matches!(index, 1 | 5) && !self.converter() {
+                self.parse_sprites(-1);
+            }
             return;
         }
         if offset > 860 {
@@ -513,15 +523,22 @@ impl Vdp {
             return;
         }
         let enabled = self.reg[1] & 0x40 != 0;
-        // The mode, sprite size and scroll locks otherwise wait for the next line.
-        let mode = match index {
-            0 => changed & 0xe6 != 0,
+        // An instruction that spans the line's start finishes before GX draws
+        // it. Anything else that these change waits for the next line.
+        let redraws = match index {
+            0 => changed & 0xee != 0,
             1 => changed & 0x1b != 0,
+            6 => changed != 0,
+            7 => changed != 0 && self.tms(),
+            9 => changed != 0 && y == 0,
             _ => false,
-        };
+        } && self.crossed_line;
+        if index == 9 && redraws {
+            self.vscroll = value;
+        }
         match index {
             1 if changed & 0x40 != 0 => self.render(y),
-            0 | 1 if mode && enabled && self.crossed_line && !self.hold => self.render(y),
+            0 | 1 | 6 | 7 | 9 if redraws && enabled && !self.hold => self.render(y),
             2..=4 if enabled => self.render(y),
             5 if enabled => self.parse_sprites(y as i16),
             7 if changed & 0x3f != 0 => self.remap(y),

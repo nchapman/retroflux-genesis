@@ -114,9 +114,9 @@ impl Vdp {
     }
 
     /// Whether low table address bits mask the extended modes, as they do
-    /// on every chip before the Game Gear's.
+    /// on every chip before the second Master System's.
     fn masked(&self) -> bool {
-        !self.model.handheld()
+        !self.model.handheld() && self.model != Model::SmsTwo
     }
 
     fn draw_graphics(&mut self, y: usize, extended: bool) {

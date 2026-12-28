@@ -57,6 +57,11 @@ run = [
     "cargo test --locked --lib",
 ]
 
+[tasks."fuzz:8bit"]
+description = "Compare random 8-bit programs with the trusted reference core; -- --count N --seed N"
+depends = ["build:export"]
+run = "python3 -B tools/fuzz_8bit.py"
+
 [tasks.audit]
 depends = ["lock"]
 description = "Check locked dependencies, advisory data, sources and licenses"

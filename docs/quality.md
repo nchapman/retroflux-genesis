@@ -26,6 +26,12 @@ window and at the first event that must stop it.
   unpublished packages, including this workspace and the pinned SDK. Review
   those manually and resolve distribution rights separately.
 
+- `mise run fuzz:8bit` compares random 8-bit programs with the trusted
+  reference core in `retroflux.local.toml`. It needs no ROMs. With the default
+  seed, 399 of 400 match. About one in 200 differs with other seeds, after a
+  status read or a video write within a few cycles of a line's start.
+  Investigate any more than that.
+
 ## Test the export without a ROM
 
 After `mise run build:export`, try the library with the Retroflux frontend on
