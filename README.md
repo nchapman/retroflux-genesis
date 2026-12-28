@@ -13,7 +13,9 @@ Play Sega Genesis (Mega Drive), Master System, Game Gear and SG-1000 cartridges 
    `.info` file in **Core Info**.
 3. Open your own cartridge image (`.md`, `.gen`, `.bin`, `.sms`, `.gg` or
    `.sg`), which runs as an NTSC console. **No BIOS is needed.** The file
-   extension selects the system. For `.bin`, `auto` reads the header; if that
+   extension selects the system, except on Windows or through a symbolic link
+   with another extension: rename the file or choose the system in
+   [Settings](#settings) there. For `.bin`, `auto` reads the header; if that
    is missing or lacks a region code, it checks for Z80 startup code and
    Master System Pause or Game Gear Start handling. If detection fails or picks the wrong
    system, choose the system in [Settings](#settings) and reload.
@@ -22,13 +24,17 @@ Without content, the core displays a moving bar and plays a stereo tone.
 Genesis FM is enabled. Master System FM, PAL, specialty boards and Sega CD
 are outside the [acceptance scope](ROADMAP.md).
 
+Save states only load on the console model that made them. For a Master System
+state from before the core had a second model, set the system to `sms`.
+Light gun, paddle and Sports Pad games can't load such states.
+
 ## Settings
 
 Set these core options before loading a cartridge:
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis` |
+| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
 | `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
 

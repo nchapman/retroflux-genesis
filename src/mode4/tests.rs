@@ -298,3 +298,24 @@ fn only_later_models_show_taller_pictures() {
         assert_eq!(v.pixels().len(), 256 * lines);
     }
 }
+
+#[test]
+fn a_held_picture_ignores_transfers_that_cross_a_line() {
+    // A palette write redraws its line, and a pattern write line zero.
+    for (line, target) in [(0, 0x4020), (51, 0xc000)] {
+        let mut v = Vdp::new(Model::Sms);
+        command(&mut v, 0x8004);
+        command(&mut v, 0x8140);
+        write(&mut v, 0xc001, &[3]);
+        write(&mut v, 0x7800, &[1, 0]);
+        write(&mut v, 0x4020, &[0x80, 0, 0, 0, 0x80]);
+        command(&mut v, 0x8908);
+        command(&mut v, target);
+        v.advance(ACTIVE + line * LINE - 150);
+        v.hold = true;
+        let held = v.pixels().to_vec();
+        v.advance(ACTIVE + line * LINE + 90);
+        v.write_data(0x3f);
+        assert!(v.pixels() == held, "line {line}");
+    }
+}

@@ -301,7 +301,11 @@ impl Vdp {
     // GX renders early for status reads and VRAM writes, before system_frame_sms
     // latches vertical scroll. Recompose the pixels, not the sprite pipeline.
     fn early_render(&mut self) {
-        if self.crossed_line && self.line() == 0 && self.previous_vscroll != self.vscroll {
+        if self.crossed_line
+            && !self.hold
+            && self.line() == 0
+            && self.previous_vscroll != self.vscroll
+        {
             self.compose(0, self.previous_vscroll);
             self.remap(0);
         }
@@ -371,7 +375,7 @@ impl Vdp {
             );
         }
         // CRAM transfers, unlike VRAM writes, complete before the line renders.
-        if self.code == 3 && self.crossed_line && self.line() < self.height {
+        if self.code == 3 && self.crossed_line && !self.hold && self.line() < self.height {
             self.remap(self.line());
         }
         self.addr = (self.addr + 1) & 0x3fff;

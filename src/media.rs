@@ -22,13 +22,13 @@ fn path(file: &File) -> Option<std::path::PathBuf> {
     Some(std::ffi::OsString::from_vec(path.into_bytes()).into())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn path(file: &File) -> Option<std::path::PathBuf> {
     use std::os::fd::AsRawFd;
     std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
 fn path(_: &File) -> Option<std::path::PathBuf> {
     None
 }

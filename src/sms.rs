@@ -195,10 +195,6 @@ impl Sms {
         }
         let reset_clock: ResetClock = r.read()?;
         let b = &mut self.bus;
-        // Images that now start as a Master System II were saved as the first model.
-        if (b.model, video.model()) == (Model::SmsTwo, Model::Sms) {
-            b.model = Model::Sms;
-        }
         // Before the first instruction after reset, video has not yet
         // advanced from the frame boundary to the new CPU phase.
         let awaiting_reset = video.time() == deadline
@@ -468,13 +464,17 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_from_before_the_second_model_keep_the_first() {
-        let old = snapshot(&Sms::new(&[0; 8192], Model::Sms));
+    fn a_refused_snapshot_leaves_the_model_alone() {
         let mut m = Sms::new(&[0; 8192], Model::SmsTwo);
-        m.restore(Reader::new(&old)).unwrap();
-        assert_eq!(snapshot(&m), old);
-        let mut other = Sms::new(&[0; 8192], Model::Gear);
-        assert!(other.restore(Reader::new(&old)).is_err());
+        let before = snapshot(&m);
+        for other in [Model::Sms, Model::Gear] {
+            let mut foreign = snapshot(&Sms::new(&[0; 8192], other));
+            assert!(m.restore(Reader::new(&foreign)).is_err());
+            foreign.resize(before.len(), 0);
+            assert!(m.restore(Reader::new(&foreign)).is_err());
+        }
+        assert_eq!(snapshot(&m), before);
+        m.restore(Reader::new(&before)).unwrap();
     }
 
     #[test]

@@ -48,8 +48,9 @@ pub(crate) struct Sega8 {
     map: [u32; 48],
 }
 
-/// Something other than ROM may answer here.
-const SLOW: u32 = u32::MAX;
+/// Something other than ROM may answer here. Past the end of any ROM, yet small
+/// enough that adding to it can't wrap a 32-bit index.
+const SLOW: u32 = 1 << 31;
 
 impl Sega8 {
     pub fn new(rom: &[u8], model: Model, expansion: Option<Expansion>) -> Self {
