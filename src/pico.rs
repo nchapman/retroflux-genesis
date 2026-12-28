@@ -89,6 +89,16 @@ pub fn region(rom: &[u8]) -> Region {
     }
 }
 
+/// What a console says of itself. GX gives the Genesis's region bits, which
+/// some games refuse: The Lion King's lock accepts one value for every NTSC
+/// Pico and one for PAL, and a Japanese game waits for the former.
+const fn version(region: Region) -> u8 {
+    match region {
+        Region::Japan | Region::America => 0x40,
+        Region::JapanPal | Region::Europe => 0x20,
+    }
+}
+
 impl Pico {
     pub const SIZE: usize = 4;
 
@@ -98,7 +108,7 @@ impl Pico {
             page: 0,
             held: [false; 2],
             queued: 0,
-            version: region.version() >> 1,
+            version: version(region),
         }
     }
 
@@ -184,12 +194,12 @@ mod tests {
     }
 
     #[test]
-    fn version_follows_the_cartridge_region() {
+    fn version_tells_only_the_video_standard() {
         for (region, version) in [
             (&b"U"[..], 0x40),
-            (b"J", 0),
-            (b"8", 0x60),
-            (b"EUR", 0x60),
+            (b"J", 0x40),
+            (b"8", 0x20),
+            (b"EUR", 0x20),
             (b"5", 0x40),
             (b"\xff\xff\xff\xff", 0x40),
         ] {
