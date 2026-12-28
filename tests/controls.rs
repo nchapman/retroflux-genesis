@@ -1,4 +1,6 @@
 //! Synthetic guests report port reads and interrupt delivery through work RAM.
+mod support;
+
 use native_retroflux_genesis::Core;
 use retroflux_sdk::{Button, Content, Control, Device};
 use retroflux_test_host::TestHost;
@@ -21,7 +23,7 @@ fn z80_probe(region: u8) -> TestHost<Core> {
         0x18, 0xf9, // JR back to IN
     ]);
     rom[0x66..0x69].copy_from_slice(&[0x34, 0xed, 0x45]); // INC (HL); RETN
-    TestHost::load(Content::Bytes(&rom)).unwrap()
+    support::host(Content::Bytes(&rom)).unwrap()
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn genesis_probe(peripherals: &[u8], pad: &str, timeout: bool) -> TestHost<Core>
     code.push(0x6000); // BRA.W scan
     code.push((-2 * (code.len() - scan) as i16) as u16);
     rom.extend(code.into_iter().flat_map(u16::to_be_bytes));
-    TestHost::load_with_options(Content::Bytes(&rom), &[(PAD, pad)]).unwrap()
+    support::host_with(Content::Bytes(&rom), &[(PAD, pad)]).unwrap()
 }
 
 #[test]
@@ -195,7 +197,7 @@ fn genesis_guest(field: usize, value: &[u8], code: &[u16]) -> TestHost<Core> {
     rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
     rom[field..field + value.len()].copy_from_slice(value);
     rom.extend(code.iter().flat_map(|word| word.to_be_bytes()));
-    TestHost::load(Content::Bytes(&rom)).unwrap()
+    support::host(Content::Bytes(&rom)).unwrap()
 }
 
 #[test]

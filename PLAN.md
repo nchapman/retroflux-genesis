@@ -4,8 +4,8 @@
 Read the pinned source alongside implementation. Use the reference binary to
 verify the Rust machine. See [port policy](AGENTS.md).
 
-Build one deterministic Rust core and one libretro export for Master System,
-Game Gear and Genesis. **Share devices where the hardware agrees, not an
+Build one deterministic Rust core and one libretro export for SG-1000, Master
+System, Game Gear and Genesis. **Share devices where the hardware agrees, not an
 entire motherboard because two systems contain a Z80.** The [roadmap](ROADMAP.md)
 defines acceptance; the [suite guide](suites/gameplay/README.md) owns replay
 commands. This document defines the design constraints, not a build order.
@@ -15,7 +15,7 @@ commands. This document defines the design constraints, not a build order.
 ```text
 native SDK ─┬─ core: load, options, input and output translation
 libretro ───┘    └─ selected machine (one active instance)
-                    ├─ SMS / GG: Z80 + 8-bit bus + Mode 4 + PSG
+                    ├─ SG / SMS / GG: Z80 + 8-bit bus + Mode 4 or TMS + PSG
                     └─ Genesis: 68000 + Z80 + two buses + Mode 5 + FM + PSG
 ```
 
@@ -26,8 +26,9 @@ validated profile at load, dispatch at the outer boundary and use concrete
 devices inside each machine. No global current system, per-access profile
 switch across all three machines or generic plugin bus is needed.
 
-The host extracts a cartridge; the core gets bytes, not a reliable filename.
-Use validated headers and explicit startup options for ambiguous cases. Bind
+The host supplies a path. An explicit startup option selects the system first,
+then the file extension, then a validated header. Library callers may pass
+bytes without a name. Bind
 region, clock divisors, pad wiring, memory layout and cartridge board to that
 instance. Keep immutable image bytes separate from mutable bank registers
 and save storage. As in NES `src/board`, the board translates addresses and

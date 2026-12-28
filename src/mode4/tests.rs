@@ -19,7 +19,7 @@ fn write(v: &mut Vdp, address: u16, bytes: &[u8]) {
 
 #[test]
 fn graphics_two_uses_each_screen_thirds_pattern_and_color_rows() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     for reg in [0x8002, 0x8140, 0x820e, 0x83ff, 0x8403, 0x8576, 0x870f] {
         command(&mut v, reg);
     }
@@ -35,7 +35,7 @@ fn graphics_two_uses_each_screen_thirds_pattern_and_color_rows() {
 
 #[test]
 fn graphics_two_latches_sprite_color_and_early_clock() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     for reg in [0x8002, 0x8142, 0x820e, 0x83ff, 0x8403, 0x8576, 0x8603] {
         command(&mut v, reg);
     }
@@ -49,7 +49,7 @@ fn graphics_two_latches_sprite_color_and_early_clock() {
 
 #[test]
 fn buffered_read_wrap_and_interrupted_command() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     write(&mut v, 0x7fff, &[0xba, 0xdc]);
     assert_eq!(v.read_data(), 0xdc);
     command(&mut v, 0x3fff);
@@ -63,7 +63,7 @@ fn buffered_read_wrap_and_interrupted_command() {
 
 #[test]
 fn counters_and_interrupt_edges() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     assert_eq!(v.v_counter(), 192);
     assert_eq!(v.h_counter(), 0xf4);
     v.advance(230);
@@ -96,7 +96,7 @@ fn counters_and_interrupt_edges() {
 
 #[test]
 fn gg_palette_pair_and_center_crop() {
-    let mut v = Vdp::new(true);
+    let mut v = Vdp::new(Model::Gear);
     command(&mut v, 0x8004);
     command(&mut v, 0x8140);
     write(&mut v, 0xc002, &[0x0f]);
@@ -112,7 +112,7 @@ fn gg_palette_pair_and_center_crop() {
 
 #[test]
 fn sms_priority_collision_and_overflow() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     command(&mut v, 0x8004);
     command(&mut v, 0x8140);
     write(&mut v, 0xc001, &[3]);
@@ -131,7 +131,7 @@ fn sms_priority_collision_and_overflow() {
 
 #[test]
 fn state_restores_partial_frame_and_command() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     write(&mut v, 0xc010, &[0x30, 3]);
     v.advance(ACTIVE + LINE + 900);
     v.write_control(1);
@@ -152,7 +152,7 @@ fn state_restores_partial_frame_and_command() {
 
 #[test]
 fn last_cpu_cycle_misses_scroll_latch_and_vertical_scroll_waits_for_next_frame() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     command(&mut v, 0x8004);
     command(&mut v, 0x8140);
     write(&mut v, 0xc001, &[0x3f]);
@@ -171,7 +171,7 @@ fn last_cpu_cycle_misses_scroll_latch_and_vertical_scroll_waits_for_next_frame()
 
 #[test]
 fn extended_height_is_applied_at_frame_boundary() {
-    let mut v = Vdp::new(true);
+    let mut v = Vdp::new(Model::Gear);
     command(&mut v, 0x8006);
     command(&mut v, 0x8110);
     assert_eq!(v.v_counter(), 192);
@@ -190,7 +190,7 @@ fn extended_height_is_applied_at_frame_boundary() {
 
 #[test]
 fn vram_transfer_crossing_line_zero_draws_before_vertical_scroll_latch() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     command(&mut v, 0x8004);
     command(&mut v, 0x8140);
     write(&mut v, 0xc001, &[3]);
@@ -208,7 +208,7 @@ fn vram_transfer_crossing_line_zero_draws_before_vertical_scroll_latch() {
 
 #[test]
 fn gg_cram_transfer_crossing_line_commits_before_pixel_mapping() {
-    let mut v = Vdp::new(true);
+    let mut v = Vdp::new(Model::Gear);
     command(&mut v, 0x8004);
     command(&mut v, 0x8140);
     let first = ACTIVE + 24 * LINE;
@@ -227,7 +227,7 @@ fn gg_cram_transfer_crossing_line_commits_before_pixel_mapping() {
 
 #[test]
 fn hint_asserts_after_boundary_instruction_even_if_it_disables_line_interrupts() {
-    let mut v = Vdp::new(false);
+    let mut v = Vdp::new(Model::Sms);
     command(&mut v, 0x8a00);
     v.write_control(0x06);
     v.advance(ACTIVE);
@@ -238,4 +238,63 @@ fn hint_asserts_after_boundary_instruction_even_if_it_disables_line_interrupts()
     assert!(v.irq());
     v.read_status();
     assert!(!v.irq());
+}
+
+#[test]
+fn text_and_multicolor_draw_from_the_first_kilobyte_tables() {
+    let mut v = Vdp::new(Model::Sg);
+    for reg in [0x8000, 0x81d0, 0x8201, 0x8400, 0x87f4] {
+        command(&mut v, reg);
+    }
+    write(&mut v, 0x4400, &[1]);
+    write(&mut v, 0x4008, &[0x80]);
+    v.render(0);
+    // Text starts 8 pixels in: colour 15 on 4.
+    let row = &v.pixels()[..10];
+    assert_ne!(row[8], row[9]);
+    assert_eq!(row[0], row[9]);
+
+    command(&mut v, 0x81c8);
+    write(&mut v, 0x4008, &[0xf4]);
+    v.render(0);
+    let row = &v.pixels()[..8];
+    assert_eq!(row[..4], [row[0]; 4]);
+    assert_eq!(row[4..], [row[4]; 4]);
+    assert_ne!(row[0], row[4]);
+}
+
+#[test]
+fn first_model_masks_tables_that_the_second_ignores() {
+    // Tile 1 with table register 3 clearing its low planes' index bits.
+    let pixel = |model| {
+        let mut v = Vdp::new(model);
+        for reg in [0x8004, 0x8140, 0x82ff, 0x8300, 0x84ff] {
+            command(&mut v, reg);
+        }
+        v.palette[1] = 0x1234;
+        write(&mut v, 0x7800, &[2, 0]);
+        write(&mut v, 0x4040, &[0x80, 0, 0, 0]);
+        v.render(0);
+        v.pixels()[0]
+    };
+    assert_eq!(pixel(Model::SmsTwo), 0x1234);
+    assert_eq!(pixel(Model::Sms), 0);
+}
+
+#[test]
+fn only_later_models_show_taller_pictures() {
+    for (model, lines) in [
+        (Model::Sms, 192),
+        (Model::SmsTwo, 224),
+        (Model::GearSms, 224),
+    ] {
+        let mut v = Vdp::new(model);
+        command(&mut v, 0x8006);
+        command(&mut v, 0x8150);
+        v.advance(FRAME + LINE);
+        // The settled height belongs to the next picture, not the last one.
+        assert_eq!(v.pixels().len(), 256 * 192);
+        v.advance(FRAME + ACTIVE);
+        assert_eq!(v.pixels().len(), 256 * lines);
+    }
 }

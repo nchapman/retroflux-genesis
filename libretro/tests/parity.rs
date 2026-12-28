@@ -1,8 +1,11 @@
 //! Link the actual export into this test binary: no stale cdylib or ROM files.
 #[path = "../src/lib.rs"]
 mod export;
+#[path = "../../tests/support/mod.rs"]
+mod files;
 mod support;
 
+use files::{host, host_with};
 use native_core::Core;
 use retroflux_libretro_export::sys;
 use retroflux_sdk::{Content, Step};
@@ -261,8 +264,8 @@ fn branch(native: &mut Native, witness: &mut Native) {
 }
 
 fn exercise(content: Content<'_>, save_len: usize) -> (Vec<u8>, Vec<u8>) {
-    let mut native = Native::load(content).unwrap();
-    let mut witness = Native::load(content).unwrap();
+    let mut native = host::<Core>(content).unwrap();
+    let mut witness = host::<Core>(content).unwrap();
     support::load(content);
     let cold = check_boundary(&mut native);
     let initial = native.save_ram().unwrap();
@@ -372,7 +375,7 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     ];
     let baselines = cases.map(|(content, save_len)| exercise(content, save_len));
     for ((content, _), (cold, save)) in cases.into_iter().zip(baselines) {
-        let mut native = Native::load(content).unwrap();
+        let mut native = host::<Core>(content).unwrap();
         support::load(content);
         assert!(
             check_boundary(&mut native) == cold,
@@ -394,10 +397,12 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
         support::unload();
     }
 
-    // Both 8-bit systems use the same state size; length alone cannot guard them.
-    let mut source = Native::load(Content::Bytes(&sms)).unwrap();
+    // The first Master System and the Game Gear share a state size; length
+    // alone cannot guard them.
+    let first = [("retroflux_genesis_system", "sms")];
+    let mut source = host_with::<Core>(Content::Bytes(&sms), &first).unwrap();
     let foreign = source.capture_state().unwrap();
-    let mut target = Native::load(Content::Bytes(&gg)).unwrap();
+    let mut target = host::<Core>(Content::Bytes(&gg)).unwrap();
     support::load(Content::Bytes(&gg));
     assert_eq!(target.session().state_bytes(), foreign.len());
     assert!(target.restore_state(&foreign).is_err());
@@ -410,14 +415,13 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
 }
 
 fn filter_overrides(content: Content<'_>) {
-    let mut default = Native::load(content).unwrap();
+    let mut default = host::<Core>(content).unwrap();
     default.run_frames(1).unwrap();
     for (setting, value) in [(c"disabled", "disabled"), (c"low-pass", "low-pass")] {
         support::filter(Some(setting));
         support::load(content);
         let mut native =
-            Native::load_with_options(content, &[("retroflux_genesis_audio_filter", value)])
-                .unwrap();
+            host_with::<Core>(content, &[("retroflux_genesis_audio_filter", value)]).unwrap();
         step(&mut native);
         assert_eq!(
             native.audio.samples() == default.audio.samples(),
@@ -458,7 +462,7 @@ fn pad_probe() -> Vec<u8> {
 fn mixed_pads() {
     let rom = pad_probe();
     let content = Content::Bytes(&rom);
-    let mut native = Native::load(content).unwrap();
+    let mut native = host::<Core>(content).unwrap();
     support::load(content);
     let select = |native: &mut Native, port, choice| {
         native.session().set_joypad_subclass(port, choice).unwrap();
@@ -501,7 +505,7 @@ fn mixed_pads() {
 
     // The export remembers host selections, not the previous guest's TH phase.
     support::load(content);
-    let mut native = Native::load(content).unwrap();
+    let mut native = host::<Core>(content).unwrap();
     native.session().set_joypad_subclass(1, Some(0)).unwrap();
     read(&mut native, [0x30, 0x33]);
     select(&mut native, 0, None);

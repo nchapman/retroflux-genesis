@@ -67,7 +67,7 @@ impl Fixture {
                 "reference_options":{}, "candidate_options":[],
             }],
         });
-        let digest = bench::run::<Core>(
+        let digest = bench::run::<workload::Filtered>(
             &format!("{mode}/pad"),
             Content::Bytes(rom),
             bench::Inputs::Replay(&frames),

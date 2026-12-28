@@ -2,7 +2,6 @@
 #[path = "profile/workload.rs"]
 mod workload;
 
-use native_retroflux_genesis::Core;
 use retroflux_sdk::{Content, CoreError};
 use retroflux_test_host::{
     bench::{self, Inputs},
@@ -99,7 +98,7 @@ fn replay() -> Result<(), CoreError> {
         let content = Content::Bytes(&image);
         let inputs = Inputs::Replay(&frames);
         if route.candidate_options.is_empty() {
-            bench::run::<Core>(&name, content, inputs)?
+            bench::run::<workload::Filtered>(&name, content, inputs)?
         } else {
             bench::run::<workload::Unfiltered>(&name, content, inputs)?
         }
@@ -112,7 +111,7 @@ fn replay() -> Result<(), CoreError> {
 fn probes_run_guest_code_on_the_expected_machine() {
     use retroflux_test_host::TestHost;
     for (rom, width) in [(eight_bit(4), 256), (eight_bit(6), 160), (genesis(), 320)] {
-        let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+        let mut host = TestHost::<workload::Filtered>::load(Content::Bytes(&rom)).unwrap();
         host.run_frames(3).unwrap();
         assert_eq!(host.video.last_frame().unwrap().width, width);
         assert_ne!(&host.session().system_ram()[..2], &[0, 0]);
@@ -122,8 +121,8 @@ fn probes_run_guest_code_on_the_expected_machine() {
 #[test]
 fn cpu_probes_keep_processing_ram() {
     use retroflux_test_host::TestHost;
-    let mut sms = TestHost::<Core>::load(Content::Bytes(&z80_prefix())).unwrap();
-    let mut md = TestHost::<Core>::load(Content::Bytes(&m68k_ea())).unwrap();
+    let mut sms = TestHost::<workload::Filtered>::load(Content::Bytes(&z80_prefix())).unwrap();
+    let mut md = TestHost::<workload::Filtered>::load(Content::Bytes(&m68k_ea())).unwrap();
     let mut iterations = 0;
     let mut pair = [0; 2];
     let mut table = [0; 32];
@@ -160,7 +159,7 @@ fn main() -> Result<(), CoreError> {
         warmup: 30,
         frames: 600,
     };
-    bench::run::<Core>("bar", Content::None, inputs)?.print()?;
+    bench::run::<workload::Filtered>("bar", Content::None, inputs)?.print()?;
     for (name, rom) in [
         ("sms", eight_bit(4)),
         ("gg", eight_bit(6)),
@@ -173,7 +172,7 @@ fn main() -> Result<(), CoreError> {
         if matches!(name, "genesis" | "m68k-ea") {
             bench::run::<workload::Unfiltered>(name, content, inputs)?
         } else {
-            bench::run::<Core>(name, content, inputs)?
+            bench::run::<workload::Filtered>(name, content, inputs)?
         }
         .print()?;
     }

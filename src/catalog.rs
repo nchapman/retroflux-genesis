@@ -1,0 +1,152 @@
+//! 8-bit boards that can't be told apart by their contents alone, from the game
+//! list in Genesis Plus GX 51348f6 core/cart_hw/sms_cart.c.
+//! Copyright (C) 1998-2007 Charles MacDonald, 2007-2026 Eke-Eke (Genesis Plus GX).
+//! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
+//!
+//! These are properties of the hardware sold with an image: which console it
+//! needs, RAM on its board and the controller in its box. Images are named by CRC-32.
+use crate::model::Model;
+
+/// A console, its cartridge board and what is plugged into it.
+#[derive(Clone, Copy)]
+pub(crate) struct Kit {
+    pub model: Model,
+    pub expansion: Option<Expansion>,
+    pub controller: Option<Controller>,
+    /// Whether the game alternates left and right pictures for shutter glasses.
+    pub glasses: bool,
+}
+
+impl From<Model> for Kit {
+    fn from(model: Model) -> Self {
+        Self {
+            model,
+            expansion: None,
+            controller: None,
+            glasses: false,
+        }
+    }
+}
+
+impl Kit {
+    /// Look up what an image needs. `fixed` keeps the requested console, except
+    /// that a Game Gear always follows its cartridge into Master System mode.
+    pub fn for_image(rom: &[u8], requested: Model, fixed: bool) -> Self {
+        let crc = crc32fast::hash(rom);
+        let listed = model(crc)
+            .filter(|&found| !fixed || (requested, found) == (Model::Gear, Model::GearSms));
+        Self {
+            model: listed.unwrap_or(requested),
+            expansion: expansion(crc),
+            controller: controller(crc),
+            glasses: glasses(crc),
+        }
+    }
+}
+
+/// RAM on an SG-1000 cartridge or adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Expansion {
+    /// 2 KiB at $8000.
+    Small,
+    /// 8 KiB at $8000.
+    Large,
+    /// 8 KiB at $2000, over the ROM.
+    Low,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Controller {
+    /// Light gun, with the distance from the beam to the latched counter.
+    Phaser(u8),
+    /// The paddle was only sold in Japan, where it drives its own nibble clock.
+    Paddle,
+    SportsPad,
+}
+
+fn model(crc: u32) -> Option<Model> {
+    Some(match crc {
+        // Made for the first model. Some need the address masks that the
+        // second dropped.
+        0x01d6_7c0b | 0x05ea_5353 | 0x0c6f_ac4e | 0x0ca9_5637 | 0x0cb7_e21f | 0x0e33_3b6e
+        | 0x1164_5549 | 0x1890_f407 | 0x1a39_0b93 | 0x1c95_1f8e | 0x205c_aae8 | 0x21a2_1352
+        | 0x22cc_a9bb | 0x2328_3f37 | 0x276a_a542 | 0x29bc_7fad | 0x2bcd_b8fa | 0x2f2e_3bc9
+        | 0x301a_59aa | 0x3084_cf11 | 0x3159_17d4 | 0x31b8_040b | 0x3275_9751 | 0x3cff_6e80
+        | 0x4077_efd9 | 0x41c9_48bf | 0x42fc_47ee | 0x43de_f05d | 0x4752_cae7 | 0x4847_bc91
+        | 0x4865_1325 | 0x48d4_4a13 | 0x4b05_1022 | 0x4cc1_1df9 | 0x4e68_4ec0 | 0x516e_d32e
+        | 0x51bd_14be | 0x5359_762d | 0x5589_d8d2 | 0x56bd_2455 | 0x56dc_b2d4 | 0x58d5_fc48
+        | 0x5b5f_9106 | 0x5cbf_e997 | 0x5dab_fdc3 | 0x5fc7_4d2a | 0x6586_bd1f | 0x6605_d36a
+        | 0x679e_1676 | 0x6bd5_c2bf | 0x6c82_7520 | 0x6d30_9ac5 | 0x70e8_9681 | 0x79ac_8e7f
+        | 0x7abc_70e9 | 0x7e0e_f8cb | 0x8132_ab2c | 0x861b_6e79 | 0x8cbe_f0c1 | 0x8ecd_201c
+        | 0x908e_7524 | 0x91a0_fc4e | 0x91e9_3385 | 0x955a_009e | 0x98e4_ae4a | 0x9a8b_28ec
+        | 0x9afa_b511 | 0x9e9d_eb18 | 0xa04c_f71a | 0xa3ef_13cb | 0xa485_2757 | 0xa4ac_35d8
+        | 0xa513_76fe | 0xa55d_89f3 | 0xa6fa_42d0 | 0xa908_cff5 | 0xaa7d_6f45 | 0xaab6_7ec3
+        | 0xabd4_8ad2 | 0xac60_09a7 | 0xae92_0e4b | 0xb1da_6a30 | 0xb52d_60c8 | 0xb746_a6f5
+        | 0xb81f_6fa5 | 0xb8b1_41f9 | 0xb9fd_f6d9 | 0xbb54_b6b0 | 0xbba2_fe98 | 0xbba7_4147
+        | 0xbd1c_c7df | 0xbea2_7d5c | 0xbf04_11ad | 0xc0ce_19b1 | 0xc138_96d5 | 0xc547_eb1b
+        | 0xc722_fb42 | 0xc9dd_4e5f | 0xd11d_32e4 | 0xd298_89ad | 0xd6f4_3dda | 0xd8c4_165b
+        | 0xda5a_7013 | 0xde9f_8517 | 0xdfb0_b161 | 0xe030_e66c | 0xe167_a561 | 0xe1ff_f1bb
+        | 0xe421_e466 | 0xe42e_4998 | 0xe79b_b689 | 0xe7f6_2e6d | 0xe821_5c2e | 0xe851_1b08
+        | 0xe8b8_2066 | 0xe8ea_842c | 0xf97e_9875 | 0xf9db_b533 | 0xfbe5_cfbb | 0xfbf9_6c81
+        | 0xff61_4eb3 => Model::Sms,
+        0x01a2_d595 | 0x01ea_b89d | 0x10db_bef4 | 0x1d93_246e | 0x311d_2863 | 0x3382_d73f
+        | 0x354b_ee78 | 0x4413_6a72 | 0x45f0_58d6 | 0x4762_e022 | 0x55f9_29ce | 0x5620_1996
+        | 0x5984_0fd6 | 0x5e4b_454e | 0x5e7b_18c8 | 0x63a7_f906 | 0x6630_e5fd | 0x6f8e_46cf
+        | 0x6fe4_48a5 | 0x76c5_bdfb | 0x7bb8_1e3d | 0x7d59_283b | 0x7eae_d675 | 0x89ef_cc22
+        | 0x96e1_6fe4 | 0x98cf_1254 | 0x98f6_4975 | 0x9942_b69b | 0x9c76_fb3a | 0x9fa7_27a0
+        | 0xa2f9_c7af | 0xaa14_0c9c | 0xab67_c6bd | 0xac2e_a669 | 0xad9f_f469 | 0xb620_7f0d
+        | 0xb948_752e | 0xc838_1def | 0xc888_222b | 0xcacd_f759 | 0xcafd_2d83 | 0xcc52_1975
+        | 0xd026_3024 | 0xd282_ef71 | 0xda8e_95a9 | 0xe532_716f | 0xe5f7_89b9 | 0xf037_ec00
+        | 0xf4f8_48c2 | 0xfb16_3003 | 0xfb48_1971 => Model::GearSms,
+        0x16f2_40d3 | 0x1d1a_0ca3 | 0x2233_97a1 | 0x281d_2888 | 0x29e0_47cc | 0x2e71_66d5
+        | 0x306d_5f78 | 0x4041_4556 | 0x5cbd_1163 | 0x77db_4704 | 0x7c55_057c | 0x7f7f_009d
+        | 0xc550_b4f0 | 0xc5a6_7b95 | 0xce56_48c3 | 0xdf7c_bfa5 | 0xe081_6bb7 | 0xfc87_463c => {
+            Model::SgTwo
+        }
+        0x2e36_6ccf | 0x69fc_1494 | 0xaaac_12cf | 0xd2ed_d329 | 0xffc4_ee3f => Model::SgExpanded,
+        _ => return None,
+    })
+}
+
+fn expansion(crc: u32) -> Option<Expansion> {
+    Some(match crc {
+        0x1d1a_0ca3 | 0xaf4f_14bc => Expansion::Small,
+        0x092f_29d6 => Expansion::Large,
+        0x16f2_40d3 | 0x2233_97a1 | 0x281d_2888 | 0x29e0_47cc | 0x2e71_66d5 | 0x306d_5f78
+        | 0x4041_4556 | 0x5cbd_1163 | 0x7c55_057c | 0xc550_b4f0 | 0xce56_48c3 | 0xdf7c_bfa5
+        | 0xe081_6bb7 | 0xfc87_463c => Expansion::Low,
+        _ => return None,
+    })
+}
+
+fn controller(crc: u32) -> Option<Controller> {
+    Some(match crc {
+        0x5359_762d | 0x5fc7_4d2a => Controller::Phaser(16),
+        0x0ca9_5637 | 0x205c_aae8 | 0x2328_3f37 | 0x43de_f05d | 0x4b05_1022 | 0x56dc_b2d4
+        | 0x79ac_8e7f | 0x861b_6e79 | 0x91e9_3385 | 0xa908_cff5 | 0xda5a_7013 | 0xe167_a561
+        | 0xe79b_b689 | 0xe821_5c2e | 0xe8ea_842c | 0xfbe5_cfbb => Controller::Phaser(20),
+        0x29bc_7fad | 0x3159_17d4 | 0xa6fa_42d0 | 0xf9db_b533 => Controller::Paddle,
+        0x0cb7_e21f | 0x41c9_48bf | 0xe42e_4998 => Controller::SportsPad,
+        _ => return None,
+    })
+}
+
+fn glasses(crc: u32) -> bool {
+    matches!(
+        crc,
+        0x31b8_040b
+            | 0x43de_f05d
+            | 0x4e68_4ec0
+            | 0x56dc_b2d4
+            | 0x58d5_fc48
+            | 0x6bd5_c2bf
+            | 0x8ecd_201c
+            | 0xa3ef_13cb
+            | 0xabd4_8ad2
+            | 0xbba7_4147
+            | 0xd6f4_3dda
+            | 0xe79b_b689
+            | 0xfbe5_cfbb
+            | 0xfbf9_6c81
+    )
+}

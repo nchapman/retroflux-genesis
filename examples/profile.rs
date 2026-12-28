@@ -10,7 +10,6 @@ use std::time::Instant;
 #[path = "profile/workload.rs"]
 mod workload;
 
-use native_retroflux_genesis::Core;
 use retroflux_core::{Host, Session};
 use retroflux_sdk::{Content, CoreError, NativeSession, Step};
 use retroflux_test_host::{
@@ -131,7 +130,7 @@ impl Options {
 }
 
 struct Replay {
-    core: NativeSession<Core>,
+    core: NativeSession<workload::Filtered>,
     video: VideoCount,
     audio: AudioCount,
     av: LatestAv,
@@ -260,7 +259,7 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
         }
         drop(replay);
         row["digest"] = if choices.is_empty() {
-            bench::replay_digest::<Core>(&name, content, &script)?
+            bench::replay_digest::<workload::Filtered>(&name, content, &script)?
         } else {
             bench::replay_digest::<workload::Unfiltered>(&name, content, &script)?
         }

@@ -1,10 +1,12 @@
 #![cfg(feature = "diagnostics")]
+mod support;
+
 use native_retroflux_genesis::{
     Core,
     diagnostics::{Action, Address, Owner, Trace, Value},
 };
 use retroflux_core::{Host, Session};
-use retroflux_sdk::{Content, Location, NativeSession};
+use retroflux_sdk::{Content, Location};
 use retroflux_test_host::TestHost;
 use retroflux_trace::watch::Watch;
 
@@ -34,7 +36,7 @@ fn genesis(code: &[u16]) -> Vec<u8> {
 }
 
 fn observe(rom: &[u8], offset: u64) -> Watch {
-    let mut session = NativeSession::<Core>::load(Content::Bytes(rom)).unwrap();
+    let mut session = support::session::<Core>(Content::Bytes(rom), &[]).unwrap();
     let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
     let mut watch = Watch::new(Location {
         region: "system",
@@ -93,7 +95,7 @@ fn impossible_capture_size_does_not_panic() {
 }
 
 fn trace(rom: &[u8], limit: usize) -> Trace {
-    let mut session = NativeSession::<Core>::load(Content::Bytes(rom)).unwrap();
+    let mut session = support::session::<Core>(Content::Bytes(rom), &[]).unwrap();
     let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
     let mut trace = Trace::new(limit).unwrap();
     session
@@ -244,8 +246,8 @@ fn observers_preserve_outputs_storage_and_continuation() {
         ]),
         banked_guest(),
     ] {
-        let mut plain = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
-        let mut session = NativeSession::<Core>::load(Content::Bytes(&rom)).unwrap();
+        let mut plain = support::host::<Core>(Content::Bytes(&rom)).unwrap();
+        let mut session = support::session::<Core>(Content::Bytes(&rom), &[]).unwrap();
         let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
         let mut state = vec![0; session.state_bytes()];
         let mut watch = Watch::new(Location {
@@ -289,7 +291,7 @@ fn invalid_watch_is_rejected_before_collecting_evidence() {
             offset: 8192,
         },
     ] {
-        let mut session = NativeSession::<Core>::load(Content::Bytes(&sms(&[0x76]))).unwrap();
+        let mut session = support::session::<Core>(Content::Bytes(&sms(&[0x76])), &[]).unwrap();
         let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
         let mut watch = Watch::new(target);
         assert!(
@@ -336,7 +338,7 @@ fn dma_source_and_wait_are_not_cpu_reads() {
 fn genesis_interrupts_report_changes_not_repeated_samples() {
     // Enable VINT, then STOP with interrupts masked so the line stays high.
     let rom = genesis(&[0x33fc, 0x8120, 0xc0, 4, 0x4e72, 0x2700]);
-    let mut session = NativeSession::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let mut session = support::session::<Core>(Content::Bytes(&rom), &[]).unwrap();
     let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
     let mut capture = Trace::new(16).unwrap();
     session.step(&mut host(&mut sinks)).unwrap();

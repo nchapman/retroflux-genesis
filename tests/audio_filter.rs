@@ -1,7 +1,8 @@
 //! Model 1 output stage, driven by a synthetic PSG tone.
+mod support;
+
 use native_retroflux_genesis::Core;
 use retroflux_sdk::{Content, Emulator};
-use retroflux_test_host::TestHost;
 
 const FILTER: &str = "retroflux_genesis_audio_filter";
 
@@ -22,7 +23,7 @@ fn tone() -> Vec<u8> {
 fn disabled_keeps_the_unfiltered_v2_snapshot() {
     let rom = tone();
     let mut original =
-        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
+        support::host_with::<Core>(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
     original.run_frames(1).unwrap();
     let checkpoint = original.capture_state().unwrap();
     assert_eq!(
@@ -30,7 +31,7 @@ fn disabled_keeps_the_unfiltered_v2_snapshot() {
         "bbe874ac95aaa6858394493ecaf3e8797e30bc63684e1e4a0540144622714dd2"
     );
     let mut disabled =
-        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
+        support::host_with::<Core>(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
     disabled.restore_state(&checkpoint).unwrap();
     let start = original.audio.samples().len();
     original.run_frames(1).unwrap();
@@ -49,7 +50,7 @@ fn low_pass_is_startup_only() {
     let direct = Core::load(Content::Bytes(&rom)).unwrap();
     let explicit = Core::load_configured(Content::Bytes(&rom), &[(FILTER, "low-pass")]).unwrap();
     assert_eq!(direct.state_bytes(), explicit.state_bytes());
-    let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let mut host = support::host::<Core>(Content::Bytes(&rom)).unwrap();
     assert!(host.session().set_option(FILTER, "disabled").is_err());
 }
 
@@ -57,11 +58,10 @@ fn low_pass_is_startup_only() {
 fn stereo_history_continues_across_frames_and_restore() {
     let rom = tone();
     let mut raw =
-        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
-    let filtered = || {
-        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(FILTER, "low-pass")]).unwrap()
-    };
-    let mut wet = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+        support::host_with::<Core>(Content::Bytes(&rom), &[(FILTER, "disabled")]).unwrap();
+    let filtered =
+        || support::host_with::<Core>(Content::Bytes(&rom), &[(FILTER, "low-pass")]).unwrap();
+    let mut wet = support::host::<Core>(Content::Bytes(&rom)).unwrap();
     raw.run_frames(2).unwrap();
     wet.run_frames(1).unwrap();
     let start = wet.audio.samples().len();
@@ -104,9 +104,8 @@ fn other_hardware_ignores_the_filter() {
         } else {
             Content::None
         };
-        let mut raw =
-            TestHost::<Core>::load_with_options(content, &[(FILTER, "disabled")]).unwrap();
-        let mut wet = TestHost::<Core>::load(content).unwrap();
+        let mut raw = support::host_with::<Core>(content, &[(FILTER, "disabled")]).unwrap();
+        let mut wet = support::host::<Core>(content).unwrap();
         raw.run_frames(1).unwrap();
         wet.run_frames(1).unwrap();
         assert!(raw.audio.samples().iter().any(|s| s.left != 0));

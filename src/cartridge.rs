@@ -1,46 +1,27 @@
 //! Cartridge headers and physical board wiring. See NOTICE-Genesis-Plus-GX.md.
 use crate::{
     i2c::{Model, Port, Wiring},
+    model::Model as Console,
     svp::{self, Svp},
 };
 use retroflux_state::Reader;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum System {
-    Sms,
-    Gear,
+    Eight(Console),
     Genesis,
-}
-
-// GX 51348f6 core/loadrom.c: some 16-bit dumps store each word low byte first.
-pub(crate) fn cartridge_bytes<'a>(rom: &'a [u8], requested: &str) -> std::borrow::Cow<'a, [u8]> {
-    if matches!(requested, "auto" | "genesis")
-        && valid_genesis_size(rom.len())
-        && [0x100, 0x80100].into_iter().any(|offset| {
-            rom.get(offset..offset + 16).is_some_and(|header| {
-                header == b"ESAGM GE ARDVI E" || header.starts_with(b"ESAGG NESESI")
-            })
-        })
-    {
-        let mut decoded = rom.to_vec();
-        for word in decoded.as_chunks_mut::<2>().0 {
-            word.swap(0, 1);
-        }
-        return decoded.into();
-    }
-    rom.into()
 }
 
 const SSF_SIZE: usize = 0x500000;
 
-fn valid_genesis_size(len: usize) -> bool {
+pub(crate) fn valid_genesis_size(len: usize) -> bool {
     len.is_multiple_of(2) && matches!(len, 512..=0x400000 | SSF_SIZE)
 }
 
-// GX 51348f6 loadrom.c can inspect a filename. Our SDK receives only bytes.
+// Used for names that don't say which console an image is for.
 // For missing region information require Z80 startup, VDP control writes
 // and evidence of which physical Start/Pause circuit the program uses.
-fn eight_bit_startup(rom: &[u8]) -> Option<System> {
+fn eight_bit_startup(rom: &[u8]) -> Option<Console> {
     let bank = &rom[..rom.len().min(0x4000)];
     let reset = vector(bank, 0)?;
     let im1 = matches!(
@@ -61,8 +42,8 @@ fn eight_bit_startup(rom: &[u8]) -> Option<System> {
             .any(|op| matches!(op, [0xed, 0x45] | [0xfb, 0xc9]))
     });
     match (start, pause) {
-        (true, false) => Some(System::Gear),
-        (false, true) => Some(System::Sms),
+        (true, false) => Some(Console::Gear),
+        (false, true) => Some(Console::SmsTwo),
         _ => None,
     }
 }
@@ -89,7 +70,41 @@ fn unnamed_genesis(rom: &[u8]) -> bool {
 }
 
 impl System {
-    pub fn resolve(rom: &[u8], requested: &str) -> Result<Self, &'static str> {
+    /// An explicit request wins, then the file extension, then the contents.
+    pub fn resolve(rom: &[u8], requested: &str, extension: &str) -> Result<Self, &'static str> {
+        let console = match requested {
+            "auto" => match extension {
+                "sms" | "bms" => Some(Console::SmsTwo),
+                "gg" => Some(Console::Gear),
+                "sg" => Some(Console::Sg),
+                "md" | "gen" | "smd" | "mdx" | "68k" | "sgd" => None,
+                _ => Self::identify(rom)?,
+            },
+            "sms" => Some(Console::Sms),
+            "sms-ii" => Some(Console::SmsTwo),
+            "gg" => Some(Console::Gear),
+            "gg-sms" => Some(Console::GearSms),
+            "sg-1000" => Some(Console::Sg),
+            "sg-1000-ii" => Some(Console::SgTwo),
+            "sg-1000-ii-ram" => Some(Console::SgExpanded),
+            "genesis" => None,
+            _ => return Err("unknown Sega system"),
+        };
+        let Some(console) = console else {
+            return if valid_genesis_size(rom.len()) {
+                Ok(Self::Genesis)
+            } else {
+                Err("invalid Genesis cartridge length")
+            };
+        };
+        let unit = if console.is_sg() { 0x400 } else { 0x2000 };
+        if !(unit..=0x400000).contains(&rom.len()) || !rom.len().is_multiple_of(unit) {
+            return Err("invalid 8-bit cartridge length");
+        }
+        Ok(Self::Eight(console))
+    }
+
+    fn identify(rom: &[u8]) -> Result<Option<Console>, &'static str> {
         let md = rom
             .get(0x100..0x110)
             .is_some_and(|s| s.trim_ascii_start().starts_with(b"SEGA"))
@@ -98,212 +113,17 @@ impl System {
             .into_iter()
             .filter_map(|end| rom.get(end - 16..end))
             .find(|h| h.starts_with(b"TMR SEGA"));
-        let system = match requested {
-            "sms" => Self::Sms,
-            "gg" => Self::Gear,
-            "genesis" => Self::Genesis,
-            "auto" => match (md, header.map(|h| h[15] >> 4)) {
-                (true, None) => Self::Genesis,
-                (false, Some(3 | 4)) => Self::Sms,
-                (false, Some(5..=7)) => Self::Gear,
-                (false, None | Some(0)) => eight_bit_startup(rom)
-                    .ok_or("ambiguous or missing Sega header; select the cartridge system")?,
-                _ => return Err("ambiguous or missing Sega header; select the cartridge system"),
-            },
-            _ => return Err("unknown Sega system"),
-        };
-        match system {
-            Self::Genesis if !valid_genesis_size(rom.len()) => {
-                Err("invalid Genesis cartridge length")
-            }
-            Self::Sms | Self::Gear
-                if !(0x2000..=0x400000).contains(&rom.len())
-                    || !rom.len().is_multiple_of(0x2000) =>
-            {
-                Err("invalid 8-bit cartridge length")
-            }
-            _ => Ok(system),
+        match (md, header.map(|h| h[15] >> 4)) {
+            (true, None) => Ok(None),
+            (false, Some(3 | 4)) => Ok(Some(Console::SmsTwo)),
+            (false, Some(5..=7)) => Ok(Some(Console::Gear)),
+            (false, None | Some(0)) => eight_bit_startup(rom).map(Some).ok_or(AMBIGUOUS),
+            _ => Err(AMBIGUOUS),
         }
     }
 }
 
-// GX 51348f6 core/cart_hw/sms_cart.c selects Codemasters via a board
-// database. Identify the board from its extended header instead: page
-// count and a little-endian word sum paired with its additive inverse.
-fn codemasters_header(rom: &[u8]) -> bool {
-    let Some(header) = rom.get(0x7fe0..0x8000) else {
-        return false;
-    };
-    let expected = u16::from_le_bytes([header[6], header[7]]);
-    let inverse = u16::from_le_bytes([header[8], header[9]]);
-    if rom.len() <= 0xc000
-        || usize::from(header[0]) * 0x4000 != rom.len()
-        || &header[16..24] != b"TMR SEGA"
-        || expected.wrapping_add(inverse) != 0
-    {
-        return false;
-    }
-    rom[..0x7ff0]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .chain(rom[0x8000..].as_chunks::<2>().0)
-        .fold(0u16, |sum, &pair| {
-            sum.wrapping_add(u16::from_le_bytes(pair))
-        })
-        == expected
-}
-
-/// Sega 16 KiB mapper. The page increment takes effect on a bank write;
-/// changing control alone only remaps the two upper windows.
-pub(crate) struct Sega8 {
-    pub codemasters: bool,
-    pub serial: Option<crate::microwire::Microwire>,
-    rom: Box<[u8]>,
-    pub registers: [u8; 4],
-    pub pages: [u8; 3],
-    pub ram: Box<[u8]>,
-    pub save: Box<[u8]>,
-}
-
-impl Sega8 {
-    pub fn new(rom: &[u8], gear: bool) -> Self {
-        let mut ram = vec![0; 8192].into_boxed_slice();
-        if !gear {
-            ram[0] = 0xa8;
-        }
-        let mut board = Self {
-            codemasters: codemasters_header(rom),
-            serial: (gear && rom.len() > 0xc000 && crate::microwire::installed(rom))
-                .then_some(crate::microwire::Microwire::NEW),
-            rom: rom.into(),
-            registers: [0; 4],
-            pages: [0; 3],
-            ram,
-            save: vec![0xff; if rom.len() > 0xc000 { 32768 } else { 0 }].into_boxed_slice(),
-        };
-        board.reset_paging();
-        board
-    }
-
-    pub fn reset_paging(&mut self) {
-        let last = if self.codemasters || self.serial.is_some() {
-            0
-        } else {
-            2
-        };
-        self.registers = [0, 0, 1, last];
-        self.pages = [0, 1, last];
-    }
-
-    fn save_offset(&self, addr: usize) -> Option<usize> {
-        if self.codemasters {
-            return ((0xa000..0xc000).contains(&addr) && self.registers[2] & 0x80 != 0)
-                .then_some(addr & 0x3fff);
-        }
-        let ctrl = self.registers[0];
-        match addr {
-            0x8000..=0xbfff if ctrl & 8 != 0 => {
-                Some((addr & 0x3fff) | (usize::from(ctrl & 4) << 12))
-            }
-            0xc000.. if ctrl & 16 != 0 => Some(addr & 0x3fff),
-            _ => None,
-        }
-    }
-
-    pub fn read(&self, address: u16) -> u8 {
-        if address == 0x8000
-            && let Some(chip) = self.serial
-            && chip.enabled
-        {
-            return chip.read();
-        }
-        let addr = usize::from(address);
-        if let Some(i) = self.save_offset(addr) {
-            return self.save[i];
-        }
-        if addr >= 0xc000 {
-            return self.ram[addr & 8191];
-        }
-        self.rom.get(self.rom_offset(addr)).copied().unwrap_or(0xff)
-    }
-
-    fn rom_offset(&self, addr: usize) -> usize {
-        match addr {
-            0..1024 if !self.codemasters => addr,
-            _ if self.save.is_empty() => addr % self.rom.len(),
-            _ => {
-                let page = usize::from(self.pages[addr >> 14]) % self.rom.len().div_ceil(16384);
-                page * 16384 + (addr & 16383)
-            }
-        }
-    }
-
-    #[cfg(feature = "diagnostics")]
-    pub fn location(&self, address: u16) -> retroflux_sdk::Location {
-        use crate::diagnostics::location;
-        if address == 0x8000 && self.serial.is_some_and(|chip| chip.enabled) {
-            return location("microwire", 0);
-        }
-        let addr = usize::from(address);
-        if let Some(i) = self.save_offset(addr) {
-            location("save", i)
-        } else if addr >= 0xc000 {
-            location("system", addr & 8191)
-        } else {
-            location("rom", self.rom_offset(addr))
-        }
-    }
-
-    #[cfg(test)]
-    pub fn write(&mut self, address: u16, value: u8) {
-        if let Some(cell) = self.write_cell(address, value) {
-            *cell = value;
-        }
-    }
-
-    // Mapper writes take effect before selecting the backing byte, even
-    // when the write itself changes the upper window at FFFC.
-    pub fn write_cell(&mut self, address: u16, value: u8) -> Option<&mut u8> {
-        let addr = usize::from(address);
-        if let Some(chip) = &mut self.serial {
-            match addr {
-                0xfffc => chip.control(value),
-                0x8000 if chip.enabled => {
-                    chip.drive(value, &mut self.save);
-                    return None;
-                }
-                0xfffd..=0xffff => {
-                    let window = addr - 0xfffd;
-                    self.registers[window + 1] = value;
-                    self.pages[window] = value;
-                }
-                _ => {}
-            }
-        } else if self.codemasters {
-            if matches!(addr, 0 | 0x4000 | 0x8000) {
-                let window = addr >> 14;
-                self.registers[window + 1] = value;
-                self.pages[window] = value;
-            }
-        } else if addr >= 0xfffc && !self.save.is_empty() {
-            let reg = addr & 3;
-            self.registers[reg] = value;
-            let window = if reg == 0 { 2 } else { reg - 1 };
-            let increment = ((4 - (self.registers[0] & 3)) & 3) * 8;
-            self.pages[window] = ((usize::from(self.registers[window + 1])
-                + usize::from(increment))
-                % self.rom.len().div_ceil(16384)) as u8;
-        }
-        if let Some(i) = self.save_offset(addr) {
-            Some(&mut self.save[i])
-        } else if addr >= 0xc000 {
-            Some(&mut self.ram[addr & 8191])
-        } else {
-            None
-        }
-    }
-}
+const AMBIGUOUS: &str = "ambiguous or missing Sega header; select the cartridge system";
 
 // GX 51348f6 md_cart.c: VA20 selects one of two 256 KiB halves. Identify
 // compact dumps by the declared CPU span and checksum of both packed halves,
@@ -747,13 +567,39 @@ mod tests {
         let mut rom = vec![0; 32768];
         rom[..3].copy_from_slice(&[0xc3, 0x80, 0x01]);
         rom[0x180..0x185].copy_from_slice(&[0xf3, 0xed, 0x56, 0xd3, 0xbf]);
-        assert!(System::resolve(&rom, "auto").is_err());
+        assert!(System::resolve(&rom, "auto", "").is_err());
         rom[0x66..0x69].copy_from_slice(&[0xc3, 0, 2]);
         rom[0x200..0x204].copy_from_slice(&[0xf5, 0xf1, 0xed, 0x45]);
-        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Sms));
-        assert_eq!(System::resolve(&rom, "gg"), Ok(System::Gear));
+        assert_eq!(
+            System::resolve(&rom, "auto", ""),
+            Ok(System::Eight(Console::SmsTwo))
+        );
+        assert_eq!(
+            System::resolve(&rom, "gg", ""),
+            Ok(System::Eight(Console::Gear))
+        );
         rom[0x67..0x69].fill(0xff);
-        assert!(System::resolve(&rom, "auto").is_err());
+        assert!(System::resolve(&rom, "auto", "").is_err());
+    }
+
+    #[test]
+    fn file_names_choose_between_consoles_with_similar_cartridges() {
+        let rom = vec![0; 32768];
+        for (extension, console) in [
+            ("sg", Console::Sg),
+            ("sms", Console::SmsTwo),
+            ("gg", Console::Gear),
+        ] {
+            assert_eq!(
+                System::resolve(&rom, "auto", extension),
+                Ok(System::Eight(console))
+            );
+        }
+        assert_eq!(System::resolve(&rom, "auto", "md"), Ok(System::Genesis));
+        assert_eq!(
+            System::resolve(&rom, "sg-1000", "sms"),
+            Ok(System::Eight(Console::Sg))
+        );
     }
 
     #[test]
@@ -761,11 +607,17 @@ mod tests {
         let mut rom = vec![0; 32768];
         rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
         rom[..5].copy_from_slice(&[0xed, 0x56, 0xf3, 0xd3, 0xbf]);
-        assert!(System::resolve(&rom, "auto").is_err());
+        assert!(System::resolve(&rom, "auto", "").is_err());
         rom[0x210..0x215].copy_from_slice(&[0xdb, 0, 0xe6, 0x80, 0x20]);
-        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Gear));
+        assert_eq!(
+            System::resolve(&rom, "auto", ""),
+            Ok(System::Eight(Console::Gear))
+        );
         rom[0x7fff] = 0x40;
-        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Sms));
+        assert_eq!(
+            System::resolve(&rom, "auto", ""),
+            Ok(System::Eight(Console::SmsTwo))
+        );
     }
 
     #[test]
@@ -773,11 +625,17 @@ mod tests {
         let mut rom = vec![0; 32768];
         rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
         rom[0x7fff] = 0x60;
-        assert!(System::resolve(&rom[..32767], "auto").is_err());
-        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Gear));
+        assert!(System::resolve(&rom[..32767], "auto", "").is_err());
+        assert_eq!(
+            System::resolve(&rom, "auto", ""),
+            Ok(System::Eight(Console::Gear))
+        );
         rom[256..260].copy_from_slice(b"SEGA");
-        assert!(System::resolve(&rom, "auto").is_err());
-        assert_eq!(System::resolve(&rom, "sms"), Ok(System::Sms));
+        assert!(System::resolve(&rom, "auto", "").is_err());
+        assert_eq!(
+            System::resolve(&rom, "sms", ""),
+            Ok(System::Eight(Console::Sms))
+        );
     }
 
     #[test]
@@ -788,104 +646,20 @@ mod tests {
         rom[0x180..0x183].copy_from_slice(b"GM ");
         rom[0x1a4..0x1a8].copy_from_slice(&0x7fffu32.to_be_bytes());
         rom[0x1a8..0x1b0].copy_from_slice(&[0, 255, 0, 0, 0, 255, 255, 255]);
-        assert_eq!(System::resolve(&rom, "auto"), Ok(System::Genesis));
-        assert!(System::resolve(&rom[..0x1a5], "auto").is_err());
+        assert_eq!(System::resolve(&rom, "auto", ""), Ok(System::Genesis));
+        assert!(System::resolve(&rom[..0x1a5], "auto", "").is_err());
         rom[0x1a7] = 0;
-        assert!(System::resolve(&rom, "auto").is_err());
+        assert!(System::resolve(&rom, "auto", "").is_err());
         rom[0x1a7] = 255;
         rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
         rom[0x7fff] = 0x40;
-        assert!(System::resolve(&rom, "auto").is_err());
-        assert_eq!(System::resolve(&rom, "sms"), Ok(System::Sms));
-    }
-
-    #[test]
-    fn microwire_uses_serial_io_instead_of_parallel_ram() {
-        let mut board = Sega8::new(&vec![0x55; 65536], true);
-        board.serial = Some(crate::microwire::Microwire::NEW);
-        board.reset_paging();
-        board.write(0xfffc, 8);
-        assert_eq!(board.read(0x8000), 3);
-        assert_eq!(board.read(0x8001), 0x55);
-        board.write(0x8000, 4);
-        assert_eq!(board.read(0x8000), 7);
-        board.write(0xfffc, 0x88);
-        assert_eq!(board.read(0x8000), 0x55);
-    }
-
-    fn codemasters_rom() -> Vec<u8> {
-        let mut rom: Vec<_> = (0..65536).map(|i| (i >> 14) as u8).collect();
-        rom[0x7fe0..0x7ff0].fill(0);
-        rom[0x7fe0] = 4;
-        rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
-        let sum = rom[..0x7ff0]
-            .iter()
-            .chain(&rom[0x8000..])
-            .enumerate()
-            .fold(0u16, |acc, (i, &v)| {
-                acc.wrapping_add(u16::from(v) << (8 * (i % 2)))
-            });
-        rom[0x7fe6..0x7fe8].copy_from_slice(&sum.to_le_bytes());
-        rom[0x7fe8..0x7fea].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
-        rom
-    }
-
-    #[test]
-    fn invalid_codemasters_checksum_keeps_sega_paging() {
-        let mut rom = codemasters_rom();
-        rom[0x9000] ^= 1;
-        let board = Sega8::new(&rom, false);
-        assert_eq!(board.read(0x8000), 2);
-    }
-
-    #[test]
-    fn codemasters_pages_include_vectors_and_leave_work_ram_alone() {
-        let mut board = Sega8::new(&codemasters_rom(), true);
-        assert_eq!(board.read(0x8000), 0);
-        board.write(0, 3);
-        board.write(0xfffd, 2);
-        assert_eq!((board.read(0), board.read(0xdffd)), (3, 2));
-        board.write(0x4000, 2);
-        board.write(0x8000, 5);
-        board.write(0x8001, 0);
-        assert_eq!((board.read(0x4000), board.read(0x8000)), (2, 1));
-        board.reset_paging();
-        assert_eq!(board.pages, [0, 1, 0]);
-    }
-
-    #[test]
-    fn codemasters_ram_overlays_only_the_upper_half_of_bank_two() {
-        let mut board = Sega8::new(&codemasters_rom(), false);
-        board.write(0x4000, 0x81);
-        board.write(0xa000, 42);
-        board.write(0x8000, 3);
-        assert_eq!((board.read(0x9fff), board.read(0xa000)), (3, 42));
-        board.write(0x4000, 1);
-        assert_eq!(board.read(0xa000), 3);
-        board.write(0x4000, 0x80);
-        assert_eq!(board.read(0xa000), 42);
-    }
-
-    #[test]
-    fn switching_banks_preserves_vectors_ram_and_both_save_pages() {
-        let rom: Vec<_> = (0..65536).map(|i| (i >> 14) as u8).collect();
-        let mut board = Sega8::new(&rom, false);
-        board.write(0xfffd, 3);
+        assert!(System::resolve(&rom, "auto", "").is_err());
         assert_eq!(
-            (board.read(1023), board.read(1024), board.read(0xdffd)),
-            (0, 3, 3)
+            System::resolve(&rom, "sms", ""),
+            Ok(System::Eight(Console::Sms))
         );
-        board.write(0xfffc, 8);
-        board.write(0x8000, 12);
-        board.write(0xfffc, 12);
-        board.write(0x8000, 34);
-        board.write(0xffff, 1);
-        assert_eq!(board.read(0x8000), 34);
-        board.write(0xfffc, 8);
-        assert_eq!(board.read(0x8000), 12);
-        board.write(0xfffc, 0);
-        assert_eq!(board.read(0x8000), 1);
     }
+
     #[test]
     fn sega_serial_board_catalog_supplies_missing_wiring_but_preserves_sram_conversions() {
         let mut rom = vec![0; 512];

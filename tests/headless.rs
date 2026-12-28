@@ -1,3 +1,5 @@
+mod support;
+
 use native_retroflux_genesis::{Core, REVERSE};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
@@ -130,5 +132,5 @@ fn observed_step_reports_the_display_store_without_changing_output() {
 
 #[test]
 fn synthetic_core_rejects_files() {
-    assert!(TestHost::<Core>::load(Content::Bytes(&[0])).is_err());
+    assert!(support::host::<Core>(Content::Bytes(&[0])).is_err());
 }

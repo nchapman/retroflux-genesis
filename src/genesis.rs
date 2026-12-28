@@ -411,7 +411,7 @@ impl Genesis {
             || deadline > u64::MAX / 2
             || video.time() != deadline
             || !video.dma_can_finish()
-            || !sound.at_boundary(deadline, false)
+            || !sound.at_boundary(deadline, crate::model::Model::Sms)
             || !fm.at_boundary(deadline)
             || !(deadline..=deadline + 32 * FRAME).contains(&main.ticks)
             || bank & !0xff8000 != 0
@@ -1562,7 +1562,7 @@ mod tests {
         }
         rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
         assert_eq!(
-            crate::cartridge::System::resolve(&rom, "auto"),
+            crate::cartridge::System::resolve(&rom, "auto", ""),
             Ok(crate::cartridge::System::Genesis)
         );
         let mut md = Genesis::new(&rom, false);

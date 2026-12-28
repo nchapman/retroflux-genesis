@@ -7,7 +7,7 @@ impl State for Vdp {
     const SIZE: usize = 28 + VRAM + 32 * 2 + 21 + 2 * (8 * 3 + 1) + 256 + 2 * SCREEN;
 
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
-        w.write(&self.gg)?;
+        w.write(&self.model)?;
         w.write(&self.now)?;
         w.write(&self.height)?;
         w.write(&self.reg)?;
@@ -15,7 +15,7 @@ impl State for Vdp {
         w.write(&self.code)?;
         w.write(&self.pending)?;
         w.write(&self.buffer)?;
-        w.write(&self.cram_low)?;
+        w.write(&self.low)?;
         w.bytes(&self.vram)?;
         w.write(&self.palette)?;
         w.write(&self.status)?;
@@ -34,7 +34,7 @@ impl State for Vdp {
         w.write(&self.sprites)?;
         w.write(&self.counts)?;
         w.bytes(&self.row)?;
-        for pixel in &self.screen {
+        for pixel in &self.screen[..SCREEN] {
             w.write(pixel)?;
         }
         Ok(())
@@ -49,7 +49,7 @@ impl State for Vdp {
         vdp.code = r.read()?;
         vdp.pending = r.read()?;
         vdp.buffer = r.read()?;
-        vdp.cram_low = r.read()?;
+        vdp.low = r.read()?;
         r.bytes_into(&mut vdp.vram)?;
         vdp.palette = r.read()?;
         vdp.status = r.read()?;
@@ -67,7 +67,8 @@ impl State for Vdp {
         vdp.collision = r.read()?;
         vdp.sprites = r.read()?;
         vdp.counts = r.read()?;
-        if !(vdp.height == 192 || vdp.gg && matches!(vdp.height, 224 | 240))
+        if !(vdp.height == 192
+            || (vdp.model.handheld() || vdp.model.tall()) && matches!(vdp.height, 224 | 240))
             || vdp.addr >= 0x4000
             || vdp.code > 3
             || vdp.counts.iter().any(|&count| count > 8)
@@ -79,7 +80,7 @@ impl State for Vdp {
             ));
         }
         r.bytes_into(&mut vdp.row)?;
-        for pixel in &mut vdp.screen {
+        for pixel in &mut vdp.screen[..SCREEN] {
             *pixel = r.read()?;
         }
         Ok(vdp)

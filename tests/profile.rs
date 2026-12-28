@@ -1,5 +1,7 @@
 #![cfg(feature = "profile")]
 
+mod support;
+
 use native_retroflux_genesis::{Core, profile};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
@@ -18,7 +20,7 @@ fn halt_cycles_are_not_dispatches_and_mapping_counts_only_visible_pixels() {
         rom[0x7fff] = region;
         // LD A,90; OUT (7f),A; HALT
         rom[..5].copy_from_slice(&[0x3e, 0x90, 0xd3, 0x7f, 0x76]);
-        let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+        let mut host = support::host::<Core>(Content::Bytes(&rom)).unwrap();
         profile::reset();
         let first = step(&mut host);
         assert_eq!(first["z80.dispatch"], 3);
@@ -40,7 +42,7 @@ fn genesis_measures_cpu_bus_raster_and_sound_work_across_a_restore() {
     rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
     // Enable Mode 5 display, then loop on BRA.S.
     rom[0x200..0x20a].copy_from_slice(&[0x33, 0xfc, 0x81, 0x44, 0, 0xc0, 0, 4, 0x60, 0xfe]);
-    let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let mut host = support::host::<Core>(Content::Bytes(&rom)).unwrap();
     profile::reset();
     let cold = host.capture_state().unwrap();
     let first = step(&mut host);
@@ -68,6 +70,6 @@ fn genesis_measures_cpu_bus_raster_and_sound_work_across_a_restore() {
     let mut sms = vec![0; 0x8000];
     sms[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
     sms[0x7fff] = 0x4c;
-    let mut eight = TestHost::<Core>::load(Content::Bytes(&sms)).unwrap();
+    let mut eight = support::host::<Core>(Content::Bytes(&sms)).unwrap();
     assert!(!step(&mut eight).contains_key("m68k.dispatch"));
 }

@@ -1,4 +1,4 @@
-//! NTSC SMS II / Game Gear Mode 4. Ported from Genesis Plus GX
+//! NTSC SG-1000, Master System and Game Gear video. Ported from Genesis Plus GX
 //! 51348f65738b0c75f4b8b4488fbc67645e3769af, core/{vdp_ctrl.c,vdp_render.c,system.c,hvc.h}.
 
 /***************************************************************************************
@@ -46,27 +46,35 @@
  *
  ****************************************************************************************/
 
-mod graphics_two;
 mod render;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tms;
+
+use crate::model::Model;
 
 const LINE: u64 = 3420;
 const LINES: u16 = 262;
 const VRAM: usize = 0x4000;
 const SCREEN: usize = 256 * 192;
+/// Pixels below the usual picture, which only some models show.
+pub(crate) const TALL_ROWS: usize = 256 * 48;
 
 pub(crate) struct Vdp {
-    gg: bool,
+    model: Model,
+    /// The picture shows through closed shutter glasses, so keep the last one.
+    pub(crate) hold: bool,
     now: u64,
     height: u16,
+    pub(crate) output_rows: u16,
     reg: [u8; 11],
     addr: u16,
     code: u8,
     pending: bool,
     buffer: u8,
-    cram_low: u8,
+    // The first byte of an SG-1000 command or a Game Gear color.
+    low: u8,
     vram: Box<[u8]>,
     palette: [u16; 32],
     status: u8,
@@ -91,29 +99,27 @@ pub(crate) struct Vdp {
 }
 
 impl Vdp {
-    pub(crate) fn new(gg: bool) -> Self {
+    pub(crate) fn new(model: Model) -> Self {
+        let mut reg = [255; 11];
+        reg[7..10].fill(0);
+        match model {
+            // The boot ROM's settings, since no boot ROM runs.
+            Model::Sms | Model::SmsTwo => reg[..2].copy_from_slice(&[0x36, 0x80]),
+            Model::Gear | Model::GearSms => reg[..2].fill(0),
+            Model::Sg | Model::SgTwo | Model::SgExpanded => reg[..10].fill(0),
+        }
         Self {
-            gg,
+            model,
+            hold: false,
             now: 0,
             height: 192,
-            reg: [
-                if gg { 0 } else { 0x36 },
-                if gg { 0 } else { 0x80 },
-                255,
-                255,
-                255,
-                255,
-                255,
-                0,
-                0,
-                0,
-                255,
-            ],
+            output_rows: 192,
+            reg,
             addr: 0,
             code: 0,
             pending: false,
             buffer: 0,
-            cram_low: 0,
+            low: 0,
             vram: vec![0; VRAM].into_boxed_slice(),
             palette: [0; 32],
             status: 0,
@@ -132,7 +138,7 @@ impl Vdp {
             sprites: [[[0; 3]; 8]; 2],
             counts: [0; 2],
             row: [0; 256],
-            screen: vec![0; SCREEN].into_boxed_slice(),
+            screen: vec![0; SCREEN + TALL_ROWS].into_boxed_slice(),
         }
     }
 
@@ -147,21 +153,38 @@ impl Vdp {
     }
 
     pub(crate) fn pixels(&self) -> &[u16] {
-        if self.gg {
+        if self.model.is_gear() {
             &self.screen[..160 * 144]
         } else {
-            &self.screen
+            &self.screen[..256 * self.output_height()]
         }
     }
 
-    pub(crate) fn is_gear(&self) -> bool {
-        self.gg
+    pub(crate) fn height(&self) -> usize {
+        usize::from(self.height)
+    }
+
+    /// Height of the last picture. The next one's is settled before it is shown.
+    pub(crate) fn output_height(&self) -> usize {
+        usize::from(self.output_rows)
+    }
+
+    pub(crate) fn tall_rows(&self) -> &[u16] {
+        &self.screen[SCREEN..]
+    }
+
+    pub(crate) fn tall_rows_mut(&mut self) -> &mut [u16] {
+        &mut self.screen[SCREEN..]
+    }
+
+    pub(crate) fn model(&self) -> Model {
+        self.model
     }
 
     fn mode_height(&self) -> u16 {
         // GX vdp_sms_ctrl_w gates extended modes on VDP revisions
-        // newer than the original Master System selected for this core.
-        if !self.gg {
+        // newer than the original Master System.
+        if !(self.model.handheld() || self.model.tall()) {
             return 192;
         }
         match (self.reg[0] & 6) | (self.reg[1] & 0x18) {
@@ -175,13 +198,18 @@ impl Vdp {
         ((self.now / LINE + u64::from(self.height)) % u64::from(LINES)) as u16
     }
 
+    /// Whether a scanline starts between the last access and this one.
+    pub(crate) fn crosses(&self, at: u64) -> bool {
+        self.now / LINE != at / LINE
+    }
+
     pub(crate) fn advance(&mut self, at: u64) {
         count!(video_sync);
         debug_assert!(at >= self.now);
         // The bus advances at instruction start and again at I/O completion.
         // Only a transfer spanning the boundary can precede GX's line loop.
         self.delayed_hint = self.hint && self.now == self.hint_at && self.reg[0] & 0x10 != 0;
-        self.crossed_line = self.now / LINE != at / LINE;
+        self.crossed_line = self.crosses(at);
         self.crossed_hint = false;
         while self.now / LINE < at / LINE {
             self.now += LINE - self.now % LINE;
@@ -206,10 +234,13 @@ impl Vdp {
         } else if y <= self.height {
             if y < self.height {
                 if y == 0 {
+                    self.output_rows = self.height;
                     self.previous_vscroll = self.vscroll;
                     self.vscroll = self.reg[9];
                 }
-                self.render(y);
+                if !self.hold {
+                    self.render(y);
+                }
             }
             if self.remaining == 0 {
                 if !self.hint {
@@ -229,6 +260,13 @@ impl Vdp {
         // A Z80 instruction ending exactly at HINT has already sampled IRQ.
         (self.hint_irq && self.now > self.hint_at)
             || (self.status & 0x80 != 0 && self.reg[1] & 0x20 != 0)
+    }
+
+    /// Counter and line under the beam. An instruction that spans a line
+    /// boundary still sees the line it started on.
+    pub(crate) fn beam(&self) -> [i32; 2] {
+        let line = i32::from(self.line()) - i32::from(self.crossed_line);
+        [i32::from(self.h_counter()), line]
     }
 
     pub(crate) fn v_counter(&self) -> u8 {
@@ -306,24 +344,29 @@ impl Vdp {
     pub(crate) fn write_data(&mut self, value: u8) {
         count!(data);
         self.pending = false;
+        if self.model.is_sg() {
+            self.vram[usize::from(self.addr)] = value;
+            self.addr = (self.addr + 1) & 0x3fff;
+            return;
+        }
         self.buffer = value;
         let index = usize::from(self.addr);
         if self.code != 3 {
             self.early_render();
             self.vram[index] = value;
-        } else if !self.gg {
+        } else if !self.model.is_gear() {
             self.palette[index & 31] = rgb565(
                 u16::from(value & 3) * 5,
                 u16::from((value >> 2) & 3) * 5,
                 u16::from((value >> 4) & 3) * 5,
             );
         } else if index & 1 == 0 {
-            self.cram_low = value;
+            self.low = value;
         } else {
-            self.buffer = self.cram_low;
+            self.buffer = self.low;
             self.palette[(index >> 1) & 31] = rgb565(
-                u16::from(self.cram_low & 15),
-                u16::from(self.cram_low >> 4),
+                u16::from(self.low & 15),
+                u16::from(self.low >> 4),
                 u16::from(value & 15),
             );
         }
@@ -337,6 +380,10 @@ impl Vdp {
     pub(crate) fn write_control(&mut self, value: u8) {
         count!(control);
         self.pending = !self.pending;
+        if self.model.is_sg() {
+            self.write_tms_control(value);
+            return;
+        }
         if self.pending {
             self.addr = (self.addr & 0x3f00) | u16::from(value);
             return;
@@ -360,6 +407,9 @@ impl Vdp {
         let value = if index == 1 { value & !4 } else { value };
         let changed = self.reg[index] ^ value;
         self.reg[index] = value;
+        if index == 1 && changed & 0x80 != 0 && self.model == Model::Sg {
+            self.rewire_memory(value & 0x80 != 0);
+        }
         // system_frame_sms runs the boundary instruction before asserting IRQ.
         if index == 0 && changed & 0x10 != 0 && self.hint {
             self.hint_irq = self.delayed_hint || value & 0x10 != 0;

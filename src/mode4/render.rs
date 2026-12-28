@@ -1,8 +1,9 @@
 //! Mode 4 scanline pipeline. See the Genesis Plus GX notices in mode4.rs.
 
 use super::Vdp;
+use crate::model::Model;
 
-const BACKDROP: u8 = 0x40;
+pub(super) const BACKDROP: u8 = 0x40;
 const PRIORITY: u8 = 0x20;
 const SPRITE: u8 = 0x80;
 
@@ -21,13 +22,18 @@ impl Vdp {
 
     pub(super) fn compose(&mut self, y: u16, vscroll: u8) {
         if self.reg[1] & 0x40 != 0 {
-            if self.graphics_two() {
-                self.draw_graphics_two(usize::from(y));
+            if self.tms() {
+                self.draw_tms(usize::from(y));
                 return;
             }
-            self.background(usize::from(y), vscroll);
+            if self.model == Model::Sms {
+                self.background::<true>(usize::from(y), vscroll);
+                self.objects::<true>(y);
+            } else {
+                self.background::<false>(usize::from(y), vscroll);
+                self.objects::<false>(y);
+            }
             count!(active);
-            self.objects(y);
             if self.reg[0] & 0x20 != 0 {
                 self.row[..8].fill(BACKDROP);
             }
@@ -38,7 +44,11 @@ impl Vdp {
     }
 
     pub(super) fn remap(&mut self, y: u16) {
-        let (width, height) = if self.gg { (160, 144) } else { (256, 192) };
+        let (width, height) = if self.model.is_gear() {
+            (160, 144)
+        } else {
+            (256, usize::from(self.height))
+        };
         let top = (usize::from(self.height) - height) / 2;
         let left = (256 - width) / 2;
         let y = usize::from(y);
@@ -47,8 +57,8 @@ impl Vdp {
         }
         let start = (y - top) * width;
         count!(mapped, width as u64);
-        if self.graphics_two() {
-            self.map_graphics_two(start);
+        if self.tms() {
+            self.map_tms(start, left, width);
             return;
         }
         let dst = &mut self.screen[start..start + width];
@@ -63,7 +73,8 @@ impl Vdp {
         }
     }
 
-    fn background(&mut self, y: usize, vscroll: u8) {
+    /// `FIRST` is the first model, which uses spare base address bits as masks.
+    fn background<const FIRST: bool>(&mut self, y: usize, vscroll: u8) {
         let scroll = if y < 16 && self.reg[0] & 0x40 != 0 {
             0
         } else {
@@ -76,13 +87,20 @@ impl Vdp {
         } else {
             ((usize::from(self.reg[2] & 12) << 10) | 0x700, 256)
         };
+        let name_mask = if FIRST && self.reg[2] & 1 == 0 {
+            !0x400
+        } else {
+            !0
+        };
+        let low_mask = 1 | (usize::from(self.reg[3]) << 1);
+        let high_mask = 0x3f | (usize::from(self.reg[4] & 7) << 6);
         let mut sy = (y + usize::from(vscroll)) % period;
         for column in 0..32 {
             if column == 24 && self.reg[0] & 0x80 != 0 {
                 sy = y;
             }
             let tile_x = (column + 32 - (scroll >> 3)) & 31;
-            let name = base + (sy >> 3) * 64 + tile_x * 2;
+            let name = (base + (sy >> 3) * 64 + tile_x * 2) & name_mask;
             let attr = usize::from(u16::from_le_bytes([self.vram[name], self.vram[name + 1]]));
             let row = if attr & 0x400 != 0 {
                 7 - (sy & 7)
@@ -90,7 +108,16 @@ impl Vdp {
                 sy & 7
             };
             let address = (attr & 511) * 32 + row * 4;
-            let planes = &self.vram[address..address + 4];
+            let mut masked = [0; 4];
+            let planes = if FIRST {
+                let at = |mask| (attr & 511 & mask) * 32 + row * 4;
+                let (low, high) = (at(low_mask), at(high_mask) + 2);
+                masked[..2].copy_from_slice(&self.vram[low..low + 2]);
+                masked[2..].copy_from_slice(&self.vram[high..high + 2]);
+                &masked[..]
+            } else {
+                &self.vram[address..address + 4]
+            };
             let flags = ((attr >> 7) & 0x30) as u8;
             let start = shift + 8 * column;
             for (i, pixel) in self.row[start..].iter_mut().take(8).enumerate() {
@@ -101,12 +128,17 @@ impl Vdp {
     }
 
     pub(super) fn parse_sprites(&mut self, y: i16) {
-        if self.graphics_two() {
+        if self.tms() {
             self.parse_tms_sprites(y);
             return;
         }
         let bank = ((y + 1) & 1) as usize;
         let table = usize::from(self.reg[5] & 0x7e) << 7;
+        let mask = if self.model == Model::Sms && self.reg[5] & 1 == 0 {
+            0x7f
+        } else {
+            0xff
+        };
         let tall = self.reg[1] & 2 != 0;
         let height = if tall { 16 } else { 8 };
         let mut count = 0;
@@ -128,7 +160,7 @@ impl Vdp {
                 }
                 break;
             }
-            let address = table + 128 + 2 * i;
+            let address = table + ((128 + 2 * i) & mask);
             let tile = self.vram[address + 1] & if tall { 0xfe } else { 0xff };
             self.sprites[bank][count] = [self.vram[address], tile, row as u8];
             count += 1;
@@ -136,13 +168,21 @@ impl Vdp {
         self.counts[bank] = count as u8;
     }
 
-    fn objects(&mut self, y: u16) {
+    fn objects<const FIRST: bool>(&mut self, y: u16) {
         let bank = usize::from(y & 1);
         let zoom = self.reg[1] & 1;
-        let width = 8 << zoom;
-        for &[x, tile, row] in &self.sprites[bank][..usize::from(self.counts[bank])] {
+        let count = usize::from(self.counts[bank]);
+        let mask = if FIRST {
+            0x3f | (usize::from(self.reg[6] & 7) << 6)
+        } else {
+            0xff | (usize::from(self.reg[6] & 4) << 6)
+        };
+        for (i, &[x, tile, row]) in self.sprites[bank][..count].iter().enumerate() {
+            // The first model cannot double the last four sprites on a line.
+            let zoom = if FIRST && count - i <= 4 { 0 } else { zoom };
+            let width = 8 << zoom;
             count!(sprites);
-            let tile = usize::from(tile) | (usize::from(self.reg[6] & 4) << 6);
+            let tile = (usize::from(tile) | 0x100) & mask;
             let pattern = tile * 8 + usize::from(row);
             let x = i16::from(x) - i16::from(self.reg[0] & 8);
             let skip = (-x).max(0) as usize;

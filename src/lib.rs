@@ -1,4 +1,4 @@
-//! Sega Master System, Game Gear and Genesis native SDK adapter.
+//! SG-1000, Master System, Game Gear and Genesis native SDK adapter.
 #![forbid(unsafe_code)]
 // The entire expression (including any work needed to compute the amount)
 // disappears from normal and timing builds.
@@ -11,7 +11,9 @@ macro_rules! count {
         crate::profile::WORK.with(|work| work.$field.set(work.$field.get() + $amount))
     };
 }
+mod accessory;
 mod cartridge;
+mod catalog;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod genesis;
@@ -19,13 +21,16 @@ mod gun;
 mod i2c;
 mod m68k;
 mod machine;
+mod media;
 mod microwire;
 mod mode4;
 mod mode5;
+mod model;
 mod pad;
 #[cfg(feature = "profile")]
 pub mod profile;
 mod reset;
+mod sega8;
 mod sms;
 mod sound;
 mod svp;
@@ -34,13 +39,15 @@ mod tests;
 mod ym2612;
 mod z80;
 
+use accessory::Host;
 use cartridge::System;
+use catalog::Kit;
 use genesis::Genesis;
 use gun::Aim;
 use machine::{HEIGHT, Machine, WIDTH};
 use retroflux_sdk::{
-    AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator,
-    FrameContext, Geometry, InputDescriptor, Joypad, Pixels, Step, StereoSample,
+    AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
+    FrameContext, Geometry, InputDescriptor, Joypad, PathContent, Pixels, Step, StereoSample,
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
@@ -117,6 +124,18 @@ const GUN_BUTTONS: [(u32, &str); 4] = [
 const GUN_X: u32 = 13;
 const GUN_Y: u32 = 14;
 const GUN_OFF_SCREEN: u32 = 15;
+const STICK: [Control; 2] = [
+    Control {
+        device: Device::Analog,
+        index: 0,
+        id: 0,
+    },
+    Control {
+        device: Device::Analog,
+        index: 0,
+        id: 1,
+    },
+];
 const PORTS: usize = 4;
 
 const fn gun(id: u32) -> Control {
@@ -155,8 +174,10 @@ impl Hardware {
             Self::Fixture(_) => 0,
             // Old snapshots of these images encoded different board wiring.
             Self::Eight(m) if m.bus.board.serial.is_some() => 9,
-            Self::Eight(m) if m.bus.board.codemasters => 7 + u8::from(m.bus.video.is_gear()),
-            Self::Eight(m) if m.bus.video.is_gear() => 2,
+            Self::Eight(m) if m.bus.board.codemasters => {
+                7 + u8::from(m.bus.video.model().is_gear())
+            }
+            Self::Eight(m) if m.bus.video.model().is_gear() => 2,
             Self::Eight(_) => 1,
             // Retain v2 tags for uniform wiring; bind mixed profiles to port order.
             Self::Sixteen(m) => {
@@ -196,11 +217,12 @@ impl Hardware {
                     sample_rate_hz: 48000.,
                 };
             }
-            Hardware::Eight(m) if m.bus.video.is_gear() => (160, 144),
-            Hardware::Eight(_) => (256, 192),
+            Hardware::Eight(m) if m.bus.video.model().is_gear() => (160, 144),
+            Hardware::Eight(m) => (256, m.bus.video.output_height()),
             Hardware::Sixteen(md) => (md.bus.video.width(), md.bus.video.height()),
         };
-        let ratio = if w == 160 {
+        let handheld = matches!(self, Hardware::Eight(m) if m.bus.video.model().handheld());
+        let ratio = if handheld {
             1.2 * w as f64 / h as f64
         } else {
             let dots = CLOCK / if w == 320 { 8. } else { 10. };
@@ -218,98 +240,13 @@ impl Hardware {
     }
 }
 
-impl Emulator for Core {
-    const INFO: CoreInfo = CoreInfo {
-        name: env!("CARGO_PKG_NAME"),
-        version: env!("CARGO_PKG_VERSION"),
-        extensions: &["sms", "gg", "md", "gen", "bin"],
-        supports_no_content: true,
-    };
-    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &{
-        const AIM: [(u32, &str); 3] = [
-            (GUN_X, "Gun X"),
-            (GUN_Y, "Gun Y"),
-            (GUN_OFF_SCREEN, "Gun off screen"),
-        ];
-        const GUN: usize = GUN_BUTTONS.len() + AIM.len();
-        let mut labels = [InputDescriptor {
-            port: 0,
-            control: REVERSE,
-            description: "",
-        }; PORTS * BUTTONS.len() + 2 * GUN];
-        let mut i = 0;
-        while i < 2 * GUN {
-            let n = i % GUN;
-            let (id, description) = if n < AIM.len() {
-                AIM[n]
-            } else {
-                GUN_BUTTONS[n - AIM.len()]
-            };
-            labels[PORTS * BUTTONS.len() + i] = InputDescriptor {
-                port: (1 + i / GUN) as u32,
-                control: gun(id),
-                description,
-            };
-            i += 1;
-        }
-        i = 0;
-        while i < PORTS * BUTTONS.len() {
-            let (button, description) = BUTTONS[i % BUTTONS.len()];
-            labels[i] = InputDescriptor {
-                port: (i / BUTTONS.len()) as u32,
-                control: button.control(),
-                description,
-            };
-            i += 1;
-        }
-        labels
-    };
-    fn joypad_subclasses(&self) -> &'static [&'static str] {
-        match self.hardware {
-            Hardware::Sixteen(_) => &["MD Joypad 3 Button", "MD Joypad 6 Button"],
-            _ => &[],
-        }
-    }
-    fn set_joypad_subclass(&mut self, port: u32, subclass: Option<u8>) {
-        if let Hardware::Sixteen(m) = &mut self.hardware {
-            let six = match subclass {
-                None => None,
-                Some(0) => Some(false),
-                Some(1) => Some(true),
-                _ => return,
-            };
-            m.select_pad(port as usize, six);
-        }
-    }
-    const OPTIONS: &'static [CoreOption] = &[
-        CoreOption {
-            key: SYSTEM,
-            description: "Cartridge system",
-            default: "auto",
-            values: &["auto", "sms", "gg", "genesis"],
-        },
-        CoreOption {
-            key: PAD,
-            description: "Genesis controller",
-            default: "auto",
-            values: &["auto", "3-button", "6-button"],
-        },
-        CoreOption {
-            key: AUDIO_FILTER,
-            description: "Genesis audio filter (Model 1)",
-            default: "low-pass",
-            values: &["low-pass", "disabled"],
-        },
-    ];
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD, AUDIO_FILTER];
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        Self::load_configured(content, &[])
-    }
-    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+impl Core {
+    /// `image` pairs a dump with its lowercase file extension, if known.
+    fn build(image: Option<(&[u8], &str)>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
         let (mut system, mut pad) = ("auto", "auto");
         let mut low_pass = true;
         for &(key, value) in options {
-            if !Self::OPTIONS
+            if !<Self as Emulator>::OPTIONS
                 .iter()
                 .any(|opt| opt.key == key && opt.values.contains(&value))
             {
@@ -322,14 +259,16 @@ impl Emulator for Core {
                 _ => return Err("unknown Sega option".into()),
             }
         }
-        let (hardware, image) = match content {
-            Content::None => (Hardware::Fixture(Machine::default()), [0; 32]),
-            Content::Bytes(bytes) => {
-                let decoded = cartridge::cartridge_bytes(bytes, system);
+        let (hardware, image) = match image {
+            None => (Hardware::Fixture(Machine::default()), [0; 32]),
+            Some((bytes, extension)) => {
+                let decoded = media::decode(bytes, system, extension);
                 let rom = decoded.as_ref();
-                let hw = match System::resolve(rom, system)? {
-                    System::Sms => Hardware::Eight(Box::new(Sms::new(rom, false))),
-                    System::Gear => Hardware::Eight(Box::new(Sms::new(rom, true))),
+                let hw = match System::resolve(rom, system, extension)? {
+                    System::Eight(model) => {
+                        let kit = Kit::for_image(rom, model, system != "auto");
+                        Hardware::Eight(Box::new(Sms::new(rom, kit)))
+                    }
                     System::Genesis => {
                         let six = match pad {
                             "auto" => rom[0x190..0x1a0].contains(&b'6'),
@@ -354,13 +293,148 @@ impl Emulator for Core {
             audio: Vec::with_capacity(800),
         })
     }
+}
+
+impl Emulator for Core {
+    const INFO: CoreInfo = CoreInfo {
+        name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        extensions: &[
+            "sg", "sms", "bms", "gg", "md", "gen", "bin", "smd", "mdx", "68k", "sgd",
+        ],
+        supports_no_content: true,
+    };
+    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &{
+        const AIM: [(u32, &str); 3] = [
+            (GUN_X, "Gun X"),
+            (GUN_Y, "Gun Y"),
+            (GUN_OFF_SCREEN, "Gun off screen"),
+        ];
+        const GUN: usize = GUN_BUTTONS.len() + AIM.len();
+        let mut labels = [InputDescriptor {
+            port: 0,
+            control: REVERSE,
+            description: "",
+        }; PORTS * BUTTONS.len() + 3 * GUN + STICK.len()];
+        let mut i = 0;
+        // The Light Phaser is in port 1; the Genesis guns are in port 2.
+        while i < 3 * GUN {
+            let n = i % GUN;
+            let (id, description) = if n < AIM.len() {
+                AIM[n]
+            } else {
+                GUN_BUTTONS[n - AIM.len()]
+            };
+            labels[PORTS * BUTTONS.len() + i] = InputDescriptor {
+                port: (i / GUN) as u32,
+                control: gun(id),
+                description,
+            };
+            i += 1;
+        }
+        i = 0;
+        while i < STICK.len() {
+            labels[PORTS * BUTTONS.len() + 3 * GUN + i] = InputDescriptor {
+                port: 0,
+                control: STICK[i],
+                description: ["Paddle or trackball X", "Trackball Y"][i],
+            };
+            i += 1;
+        }
+        i = 0;
+        while i < PORTS * BUTTONS.len() {
+            let (button, description) = BUTTONS[i % BUTTONS.len()];
+            labels[i] = InputDescriptor {
+                port: (i / BUTTONS.len()) as u32,
+                control: button.control(),
+                description,
+            };
+            i += 1;
+        }
+        labels
+    };
+    fn joypad_subclasses(&self) -> &'static [&'static str] {
+        match self.hardware {
+            Hardware::Sixteen(_) => &["MD Joypad 3 Button", "MD Joypad 6 Button"],
+            Hardware::Eight(ref m) if m.bus.accessory.is_some() => &["Control Pad"],
+            _ => &[],
+        }
+    }
+    fn set_joypad_subclass(&mut self, port: u32, subclass: Option<u8>) {
+        if let Hardware::Sixteen(m) = &mut self.hardware {
+            let six = match subclass {
+                None => None,
+                Some(0) => Some(false),
+                Some(1) => Some(true),
+                _ => return,
+            };
+            m.select_pad(port as usize, six);
+        }
+        if let Hardware::Eight(m) = &mut self.hardware
+            && port == 0
+            && let Some(accessory) = &mut m.bus.accessory
+        {
+            // The game's controller is the default; asking for a pad replaces it.
+            accessory.attached = subclass.is_none();
+        }
+    }
+    const OPTIONS: &'static [CoreOption] = &[
+        CoreOption {
+            key: SYSTEM,
+            description: "Cartridge system",
+            default: "auto",
+            values: &[
+                "auto",
+                "sms",
+                "gg",
+                "genesis",
+                "sg-1000",
+                "sg-1000-ii",
+                "sg-1000-ii-ram",
+                "gg-sms",
+                "sms-ii",
+            ],
+        },
+        CoreOption {
+            key: PAD,
+            description: "Genesis controller",
+            default: "auto",
+            values: &["auto", "3-button", "6-button"],
+        },
+        CoreOption {
+            key: AUDIO_FILTER,
+            description: "Genesis audio filter (Model 1)",
+            default: "low-pass",
+            values: &["low-pass", "disabled"],
+        },
+    ];
+    // Consoles are told apart by file name, and discs refer to other files.
+    const NEED_FULLPATH: bool = true;
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[SYSTEM, PAD, AUDIO_FILTER];
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        Self::load_configured(content, &[])
+    }
+    fn load_path(
+        content: PathContent,
+        options: &[(&str, &str)],
+        _firmware: Firmware<'_>,
+    ) -> Result<Self, CoreError> {
+        let (bytes, extension) = media::read(content)?;
+        Self::build(Some((&bytes, &extension)), options)
+    }
+    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+        match content {
+            Content::None => Self::build(None, options),
+            Content::Bytes(bytes) => Self::build(Some((bytes, "")), options),
+        }
+    }
     fn av_info(&self) -> AvInfo {
         self.configured
     }
     fn system_ram(&self) -> &[u8] {
         match &self.hardware {
             Hardware::Fixture(_) => &[],
-            Hardware::Eight(m) => &m.bus.board.ram,
+            Hardware::Eight(m) => &m.bus.board.ram[..m.bus.video.model().work_ram()],
             Hardware::Sixteen(m) => &m.bus.ram[..],
         }
     }
@@ -451,7 +525,11 @@ impl Emulator for Core {
         match &mut self.hardware {
             Hardware::Eight(m) => {
                 frame.copy_save_ram_into(&mut m.bus.board.save)?;
-                m.frame([pads[0], pads[1]], &mut self.audio);
+                let host = Host {
+                    aim: aim(frame, 0),
+                    stick: STICK.map(|axis| frame.input(0, axis)),
+                };
+                m.frame([pads[0], pads[1]], host, &mut self.audio);
                 frame.copy_save_ram_from(&m.bus.board.save)?;
             }
             Hardware::Sixteen(m) => {

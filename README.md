@@ -1,6 +1,6 @@
 # Retroflux Genesis
 
-Play Sega Genesis (Mega Drive), Master System and Game Gear cartridges with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
+Play Sega Genesis (Mega Drive), Master System, Game Gear and SG-1000 cartridges with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
 
 [Releases](https://github.com/nchapman/retroflux-genesis/releases) · Technical preview · Non-commercial use only
 
@@ -11,10 +11,11 @@ Play Sega Genesis (Mega Drive), Master System and Game Gear cartridges with this
 2. Load `retroflux_genesis_libretro` (`.dll`, `.dylib` or `.so`) in a matching
    libretro frontend. In RetroArch, put the library in **Cores** and the
    `.info` file in **Core Info**.
-3. Open your own NTSC-U cartridge image (`.md`, `.gen`, `.bin`, `.sms` or
-   `.gg`). **No BIOS is needed.** If the header is missing or lacks a
-   region code, `auto` also checks for Z80 startup code and Master System
-   Pause or Game Gear Start handling. If detection fails or picks the wrong
+3. Open your own cartridge image (`.md`, `.gen`, `.bin`, `.sms`, `.gg` or
+   `.sg`), which runs as an NTSC console. **No BIOS is needed.** The file
+   extension selects the system. For `.bin`, `auto` reads the header; if that
+   is missing or lacks a region code, it checks for Z80 startup code and
+   Master System Pause or Game Gear Start handling. If detection fails or picks the wrong
    system, choose the system in [Settings](#settings) and reload.
 
 Without content, the core displays a moving bar and plays a stereo tone.
@@ -27,7 +28,7 @@ Set these core options before loading a cartridge:
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default, checks header then startup code), `sms`, `gg`, `genesis` |
+| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `gg`, `gg-sms` (Game Gear in Master System mode), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
 | `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
 
@@ -40,6 +41,11 @@ Games made for the Menacer or Konami Justifier find that gun on port 2 (and
 the second Justifier on port 3). Guns use the libretro light gun coordinates,
 trigger, Aux A, Aux B and Start. Selecting a pad on port 2 unplugs the gun;
 RetroPad (1) restores it.
+
+Master System games made for the Light Phaser, Paddle or Sports Pad find that
+controller on port 1. Aim with the libretro light gun, and turn the paddle or
+ball with the left analog stick. Select Control Pad (257) to use a pad instead.
+Games for the 3-D glasses show only one eye's picture.
 
 **v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
 Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis

@@ -8,7 +8,7 @@ use retroflux_libretro_export::sys;
 use retroflux_sdk::{AvInfo, Content, StereoSample};
 use std::{
     cell::{Cell, RefCell},
-    ffi::{CStr, c_void},
+    ffi::{CStr, CString, c_void},
     mem::MaybeUninit,
     ptr, slice,
 };
@@ -124,16 +124,20 @@ pub fn controller(port: u32, device: u32) {
 }
 
 pub fn load(content: Content<'_>) {
-    let game = match content {
+    let file = match content {
         Content::None => None,
-        Content::Bytes(bytes) => Some(sys::retro_game_info {
-            path: ptr::null(),
-            data: bytes.as_ptr().cast(),
-            size: bytes.len(),
-            meta: ptr::null(),
-        }),
+        Content::Bytes(rom) => Some(crate::files::file(rom)),
     };
-    // SAFETY: game and borrowed bytes remain live until the load returns.
+    let path = file
+        .as_ref()
+        .map(|file| CString::new(file.path().to_str().unwrap()).unwrap());
+    let game = path.as_ref().map(|path| sys::retro_game_info {
+        path: path.as_ptr(),
+        data: ptr::null(),
+        size: 0,
+        meta: ptr::null(),
+    });
+    // SAFETY: game and its path remain live until the load returns.
     assert!(unsafe { retro_load_game(game.as_ref().map_or(ptr::null(), ptr::from_ref)) });
 }
 

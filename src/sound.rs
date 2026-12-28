@@ -50,6 +50,7 @@
 
 mod blip;
 
+use crate::model::Model;
 use blip::Blip;
 use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
 
@@ -72,8 +73,18 @@ pub(crate) fn model_one_low_pass(history: &mut [i16; 2], audio: &mut [[i16; 2]])
     }
 }
 
+/// The first SG-1000 has a separate TI chip. Later consoles integrate a clone
+/// whose noise register is a bit longer and whose zero period means one.
+fn discrete(model: Model) -> bool {
+    model == Model::Sg
+}
+
+fn noise_width(model: Model) -> u32 {
+    if discrete(model) { 14 } else { 15 }
+}
+
 pub(crate) struct Sound {
-    gg: bool,
+    model: Model,
     pan: u8,
     latch: u8,
     tone: [u16; 3],
@@ -90,17 +101,17 @@ pub(crate) struct Sound {
 }
 
 impl Sound {
-    pub(crate) fn at_boundary(&self, deadline: u64, gear: bool) -> bool {
-        self.gg == gear && self.start == deadline && self.clock <= deadline + 1024
+    pub(crate) fn at_boundary(&self, deadline: u64, model: Model) -> bool {
+        self.model == model && self.start == deadline && self.clock <= deadline + 1024
     }
-    pub(crate) fn new(gg: bool) -> Self {
+    pub(crate) fn new(model: Model) -> Self {
         Self {
-            gg,
+            model,
             pan: 0xff,
             latch: 3,
             tone: [0; 3],
             noise: 0,
-            shift: 0x8000,
+            shift: 1 << noise_width(model),
             volume: [0; 4],
             pending: [[0; 2]; 4],
             positive: [false; 4],
@@ -115,7 +126,7 @@ impl Sound {
     pub(crate) fn genesis() -> Self {
         // GX uses the integrated PSG (zero period = 1, 16-bit noise with
         // taps 0 and 3) on Genesis too. Only the Game Gear has stereo writes.
-        Self::new(false)
+        Self::new(Model::Sms)
     }
 
     /// Submit a raw YM2612 stereo level at an absolute master tick in this frame.
@@ -154,7 +165,7 @@ impl Sound {
     }
 
     pub(crate) fn stereo(&mut self, at: u64, value: u8) {
-        if !self.gg {
+        if !self.model.is_gear() {
             return;
         }
         self.advance(at);
@@ -193,7 +204,7 @@ impl Sound {
                     *delta -= level;
                 }
             }
-            self.shift = 0x8000;
+            self.shift = 1 << noise_width(self.model);
         } else {
             self.tone[ch] = if latch {
                 (self.tone[ch] & 0x3f0) | u16::from(low)
@@ -208,7 +219,12 @@ impl Sound {
         if ch == 3 && rate != 3 {
             (16 << rate) * DIVIDER
         } else {
-            u64::from(self.tone[ch.min(2)].max(1)) * DIVIDER
+            let period = match self.tone[ch.min(2)] {
+                0 if discrete(self.model) => 0x400,
+                0 => 1,
+                period => period,
+            };
+            u64::from(period) * DIVIDER
         }
     }
 
@@ -224,10 +240,12 @@ impl Sound {
         let old = self.shift & 1;
         let feedback = if self.noise & 4 == 0 {
             old
+        } else if discrete(self.model) {
+            ((self.shift >> 1) ^ (self.shift >> 2)) & 1
         } else {
-            old ^ ((self.shift >> 3) & 1)
+            (self.shift ^ (self.shift >> 3)) & 1
         };
-        self.shift = (self.shift >> 1) | (feedback << 15);
+        self.shift = (self.shift >> 1) | (feedback << noise_width(self.model));
         i32::from(self.shift & 1) - i32::from(old)
     }
 
@@ -271,7 +289,7 @@ impl State for Sound {
     const SIZE: usize =
         3 * u8::SIZE + 4 * u16::SIZE + 14 * i32::SIZE + 5 * bool::SIZE + 6 * u64::SIZE + Blip::SIZE;
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
-        w.write(&self.gg)?;
+        w.write(&self.model)?;
         w.write(&self.pan)?;
         w.write(&self.latch)?;
         w.write(&self.tone)?;
@@ -288,7 +306,7 @@ impl State for Sound {
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let s = Self {
-            gg: r.read()?,
+            model: r.read()?,
             pan: r.read()?,
             latch: r.read()?,
             tone: r.read()?,
@@ -356,8 +374,9 @@ mod tests {
         let expected = [
             0, 5, -10, 35, -27, 118, 1, 751, 3444, 4190, 4064, 4202, 4131, 4168, 4145, 4142,
         ];
-        for gg in [false, true] {
-            let mut s = Sound::new(gg);
+        for model in [Model::Sms, Model::Gear] {
+            let gg = model.is_gear();
+            let mut s = Sound::new(model);
             for v in [0x85, 0x08, 0x90] {
                 s.write(0, v);
             }
@@ -437,7 +456,7 @@ mod tests {
 
     #[test]
     fn snapshot_preserves_noise_pending_pan_and_filter_tail() {
-        let mut s = Sound::new(true);
+        let mut s = Sound::new(Model::Gear);
         for v in [0xc5, 0xe7, 0xf0, 0x82, 0x90] {
             s.write(0, v);
         }

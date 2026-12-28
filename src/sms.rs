@@ -1,11 +1,14 @@
-//! Master System and Game Gear wiring. See NOTICE-Genesis-Plus-GX.md.
+//! SG-1000, Master System and Game Gear wiring. See NOTICE-Genesis-Plus-GX.md.
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics::{Action, Address, Owner, Probe, Value::Byte};
 use crate::{
     FRAME, POWER_ON,
-    cartridge::Sega8,
-    mode4::Vdp,
+    accessory::{Accessory, Host},
+    catalog::Kit,
+    mode4::{TALL_ROWS, Vdp},
+    model::Model,
     reset::ResetClock,
+    sega8::Sega8,
     sound::Sound,
     z80::{self, Z80},
 };
@@ -25,7 +28,11 @@ pub(crate) struct Bus {
     pub board: Sega8,
     pub video: Vdp,
     sound: Sound,
-    gear: bool,
+    model: Model,
+    glasses: bool,
+    pub accessory: Option<Accessory>,
+    /// Cycles the sound chip holds the CPU at the end of this instruction.
+    stall: u64,
     pads: [u16; 2],
     serial: [u8; 6],
     memory: u8,
@@ -35,10 +42,18 @@ pub(crate) struct Bus {
 }
 
 impl Sms {
-    pub fn new(rom: &[u8], gear: bool) -> Self {
+    pub fn new(rom: &[u8], kit: impl Into<Kit>) -> Self {
+        let Kit {
+            model,
+            expansion,
+            controller,
+            glasses,
+        } = kit.into();
         let mut cpu = Z80::default();
         cpu.ticks = POWER_ON / 15 * 15;
-        cpu.set_stack(0xdff0);
+        if !model.is_sg() {
+            cpu.set_stack(0xdff0);
+        }
         Self {
             cpu,
             deadline: 0,
@@ -47,40 +62,53 @@ impl Sms {
             bus: Bus {
                 #[cfg(feature = "diagnostics")]
                 probe: Probe::default(),
-                board: Sega8::new(rom, gear),
-                video: Vdp::new(gear),
-                sound: Sound::new(gear),
-                gear,
+                board: Sega8::new(rom, model, expansion),
+                video: Vdp::new(model),
+                sound: Sound::new(model),
+                model,
+                glasses,
+                accessory: controller.map(Accessory::new),
+                stall: 0,
                 pads: [0; 2],
                 serial: [0xc0, 0, 0xff, 0, 0xff, 0],
-                memory: if gear { 0 } else { 0xa8 },
-                control: 0xff,
+                memory: if model.is_master() { 0xa8 } else { 0 },
+                control: if model.is_sg() { 0xf5 } else { 0xff },
                 h_latch: 0,
                 fetched: 0,
             },
         }
     }
 
+    /// The one busy loop, kept out of line so that the CPU can be inlined in it.
+    #[inline(never)]
     fn run_until(&mut self, end: u64) {
         while self.cpu.ticks < end {
             self.bus.advance(self.cpu.ticks);
             self.cpu.step(&mut self.bus);
+            self.cpu.ticks += std::mem::take(&mut self.bus.stall);
         }
     }
 
-    pub fn frame(&mut self, pads: [u16; 2], audio: &mut Vec<[i16; 2]>) {
+    pub fn frame(&mut self, mut pads: [u16; 2], host: Host, audio: &mut Vec<[i16; 2]>) {
         #[cfg(feature = "profile")]
         crate::profile::select(crate::profile::Family::Eight);
+        if let Some(accessory) = self.bus.plugged() {
+            pads[0] = accessory.update(host, pads[0]);
+        }
         self.bus.pads = pads;
         // Pause is sampled at the beginning of the last line before active display.
-        if !self.bus.gear {
-            self.run_until(self.deadline + 69 * 3420);
+        if !self.bus.model.is_gear() {
+            // The first line boundary settles this picture's height.
+            self.run_until(self.deadline + 3420);
+            self.run_until(self.deadline + (261 - self.bus.video.height() as u64) * 3420);
             let down = pads[0] & 128 != 0;
             if down && !self.pause {
                 self.cpu.nmi();
             }
             self.pause = down;
         }
+        // The game says here which lens is open. Show only the left picture.
+        self.bus.video.hold = self.bus.glasses && self.bus.board.ram[0x1ffb] & 1 != 0;
         self.deadline += FRAME;
         self.run_until(self.deadline);
         self.bus.advance(self.cpu.ticks);
@@ -96,7 +124,7 @@ impl Sms {
         // not the I/O registers, pause edge detector or audiovisual devices.
         let board = &mut self.bus.board;
         board.reset_paging();
-        if !self.bus.gear {
+        if self.bus.model.is_master() {
             board.ram[0] = 0xa8;
         }
     }
@@ -107,6 +135,13 @@ impl Sms {
         Self::SIZE
             + if self.bus.board.serial.is_some() {
                 crate::microwire::Microwire::SIZE
+            } else {
+                0
+            }
+            + self.bus.board.extra.len()
+            + if self.bus.accessory.is_some() { 2 } else { 0 }
+            + if self.bus.model.tall() {
+                2 * TALL_ROWS + 2
             } else {
                 0
             }
@@ -126,11 +161,21 @@ impl Sms {
         if let Some(chip) = &b.board.serial {
             w.write(chip)?;
         }
+        w.bytes(&b.board.extra)?;
+        if let Some(accessory) = &b.accessory {
+            w.bytes(&accessory.phase)?;
+        }
+        if b.model.tall() {
+            w.write(&b.video.output_rows)?;
+            for pixel in b.video.tall_rows() {
+                w.write(pixel)?;
+            }
+        }
         w.write(&self.reset_clock)
     }
     pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let cpu: Z80 = r.read()?;
-        let video: Vdp = r.read()?;
+        let mut video: Vdp = r.read()?;
         let sound: Sound = r.read()?;
         let deadline: u64 = r.read()?;
         let pause = r.read()?;
@@ -140,8 +185,20 @@ impl Sms {
         let serial = r.read()?;
         let [memory, control, h_latch]: [u8; 3] = r.read()?;
         let serial_chip = self.bus.board.serial.map(|_| r.read()).transpose()?;
+        let extra = r.bytes(self.bus.board.extra.len())?;
+        let phase: Option<[u8; 2]> = self.bus.accessory.as_ref().map(|_| r.read()).transpose()?;
+        if video.model().tall() {
+            video.output_rows = r.read()?;
+            for pixel in video.tall_rows_mut() {
+                *pixel = r.read()?;
+            }
+        }
         let reset_clock: ResetClock = r.read()?;
         let b = &mut self.bus;
+        // Images that now start as a Master System II were saved as the first model.
+        if (b.model, video.model()) == (Model::SmsTwo, Model::Sms) {
+            b.model = Model::Sms;
+        }
         // Before the first instruction after reset, video has not yet
         // advanced from the frame boundary to the new CPU phase.
         let awaiting_reset = video.time() == deadline
@@ -149,10 +206,11 @@ impl Sms {
         if !deadline.is_multiple_of(FRAME)
             || deadline > u64::MAX / 2
             || (!awaiting_reset && video.time() != if deadline == 0 { 0 } else { cpu.ticks })
-            || !sound.at_boundary(deadline, b.gear)
+            || !sound.at_boundary(deadline, b.model)
             || !(deadline..=deadline + FRAME).contains(&cpu.ticks)
             || (b.board.save.is_empty() && registers != [0, 0, 1, 2])
-            || video.is_gear() != b.gear
+            || video.model() != b.model
+            || !matches!(video.output_rows, 192 | 224 | 240)
         {
             return Err("inconsistent Sega 8-bit state".into());
         }
@@ -164,7 +222,12 @@ impl Sms {
         b.board.serial = serial_chip;
         b.board.registers = registers;
         b.board.pages = pages;
+        b.board.map_all();
         b.board.ram.copy_from_slice(ram);
+        b.board.extra.copy_from_slice(extra);
+        if let (Some(accessory), Some(phase)) = (&mut b.accessory, phase) {
+            accessory.phase = phase;
+        }
         b.video = video;
         b.sound = sound;
         b.serial = serial;
@@ -184,9 +247,23 @@ impl Bus {
         self.probe
             .irq(at, Owner::Z80, irq.into(), self.video.irq().into());
     }
-    fn pad(&self, second: bool) -> u8 {
-        let [a, b] = self.pads.map(|p| !(p as u8) & 63);
-        let mut data = if second { 0xf0 | b >> 2 } else { a | (b << 6) };
+    fn plugged(&mut self) -> Option<&mut Accessory> {
+        self.accessory.as_mut().filter(|a| a.attached)
+    }
+    fn pad(&mut self, second: bool) -> u8 {
+        let [mut a, b] = self.pads.map(|p| !(p as u8) & 63 | 64);
+        let beam = (self.control & 2 != 0).then(|| self.video.beam());
+        if let Some(accessory) = self.plugged() {
+            // Both registers sample both ports, so even port 2 clocks these.
+            let lines = accessory.read(beam);
+            a = lines.level;
+            self.h_latch = lines.latch.unwrap_or(self.h_latch);
+        }
+        let mut data = if second {
+            0x30 | (b << 1 & 0x80) | (a & 0x40) | (b >> 2 & 15)
+        } else {
+            (a & 63) | (b << 6)
+        };
         for (pin, bit) in [(0, 5), (1, 6), (2, 3), (3, 7)] {
             if (pin != 0) == second && self.control & (1 << pin) == 0 {
                 data = (data & !(1 << bit)) | (((self.control >> (pin + 4)) & 1) << bit);
@@ -242,24 +319,24 @@ impl z80::Bus for Bus {
         let irq = self.video.irq();
         let p = port as u8;
         let value = match p & 0xc1 {
-            0 | 1 if self.gear && p < 6 => match p {
+            0 | 1 if self.model.is_gear() && p < 6 => match p {
                 0 => self.serial[0] & !(self.pads[0] as u8 & 128),
                 1 => self.serial[1] | (self.serial[2] & 127),
                 _ => self.serial[p as usize],
             },
-            // GX z80_unused_port_r: the reference is pinned to SYSTEM_SMS, not
-            // SYSTEM_SMS2 (which reads 0xff). Nothing drives its bus, so
+            // GX z80_unused_port_r: nothing drives the first model's bus, so
             // the port operand (or the opcode's second byte) lingers.
-            0 | 1 if !self.gear => self.fetched,
+            0 | 1 if self.model == Model::Sms => self.fetched,
+            0x40 | 0x41 if self.model.is_sg() => 0xff,
             0x40 => self.video.v_counter(),
             0x41 => self.h_latch,
             0x80 => self.video.read_data(),
             0x81 => self.video.read_status(),
             0xc0 | 0xc1
-                if if self.gear {
-                    matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd)
-                } else {
-                    self.memory & 4 == 0
+                if match self.model {
+                    Model::Gear | Model::GearSms => matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd),
+                    Model::Sms | Model::SmsTwo => self.memory & 4 == 0,
+                    _ => true,
                 } =>
             {
                 self.pad(p & 1 != 0)
@@ -276,31 +353,49 @@ impl z80::Bus for Bus {
         value
     }
     fn output(&mut self, at: u64, port: u16, value: u8) {
-        self.advance(at);
+        let p = port as u8;
+        // The SG-1000's writes beat the line that starts during them, where
+        // later chips draw that line first.
+        let early = self.model.is_sg() && p & 0xc0 == 0x80 && self.video.crosses(at);
+        if !early {
+            self.advance(at);
+        }
         #[cfg(feature = "diagnostics")]
         let irq = self.video.irq();
         #[cfg(feature = "diagnostics")]
         self.probe
             .event(at, Action::Write(Address::port(port), Byte(value)));
-        let p = port as u8;
         match p & 0xc1 {
-            0 | 1 if self.gear && p < 7 => match p {
+            0 | 1 if self.model.is_sg() => (),
+            0 | 1 if self.model.is_gear() && p < 7 => match p {
                 1..=3 => self.serial[p as usize] = value,
                 5 => self.serial[5] = value & 0xf8,
                 6 => self.sound.stereo(at, value),
                 _ => (),
             },
-            0 if !self.gear || p == 0x3e => self.memory = value,
-            1 if !self.gear || p == 0x3f => {
+            0 if self.model.is_master() || p == 0x3e => self.memory = value,
+            1 if self.model.is_master() || p == 0x3f => {
                 if !self.control & value & 0xa0 != 0 {
                     self.h_latch = self.video.h_counter();
                 }
                 self.control = value;
+                if let Some(accessory) = self.plugged() {
+                    accessory.drive(value);
+                }
             }
-            0x40 | 0x41 => self.sound.write(at, value),
+            0x40 | 0x41 => {
+                self.sound.write(at, value);
+                // The separate sound chip's READY line holds the CPU.
+                if self.model.is_sg() {
+                    self.stall += 32 * 15;
+                }
+            }
             0x80 => self.video.write_data(value),
             0x81 => self.video.write_control(value),
             _ => (),
+        }
+        if early {
+            self.advance(at);
         }
         #[cfg(feature = "diagnostics")]
         self.probe
@@ -322,12 +417,12 @@ mod tests {
 
     #[test]
     fn unmapped_ports_return_the_last_fetched_byte_on_the_master_system_only() {
-        for (gear, expected) in [(false, 0x01), (true, 0xff)] {
+        for (model, expected) in [(Model::Sms, 0x01), (Model::Gear, 0xff)] {
             let mut rom = vec![0; 32768];
             // IN A,($01); LD ($c000),A. The Game Gear maps $00-$06 only.
-            let port = if gear { 0x07 } else { 0x01 };
+            let port = if model.is_gear() { 0x07 } else { 0x01 };
             rom[..5].copy_from_slice(&[0xdb, port, 0x32, 0x00, 0xc0]);
-            let mut m = Sms::new(&rom, gear);
+            let mut m = Sms::new(&rom, model);
             m.cpu.step(&mut m.bus);
             m.cpu.step(&mut m.bus);
             assert_eq!(m.bus.board.read(0xc000), expected);
@@ -335,8 +430,56 @@ mod tests {
     }
 
     #[test]
+    fn sg_1000_sound_writes_hold_the_cpu() {
+        let mut rom = vec![0; 8192];
+        rom[..2].copy_from_slice(&[0xd3, 0x7f]); // OUT ($7F),A
+        let elapsed = |model| {
+            let mut m = Sms::new(&rom, model);
+            let start = m.cpu.ticks;
+            m.run_until(start + 1);
+            m.cpu.ticks - start
+        };
+        assert_eq!(elapsed(Model::Sg), elapsed(Model::Sms) + 32 * 15);
+    }
+
+    #[test]
+    fn snapshots_carry_model_specific_memory() {
+        for model in [Model::SgTwo, Model::SmsTwo, Model::GearSms] {
+            let kit = || Kit {
+                expansion: model.is_sg().then_some(crate::catalog::Expansion::Low),
+                controller: Some(crate::catalog::Controller::Paddle),
+                ..Kit::from(model)
+            };
+            let mut m = Sms::new(&[0; 8192], kit());
+            if let Some(last) = m.bus.board.extra.last_mut() {
+                *last = 0x5a;
+            }
+            m.bus.video.tall_rows_mut()[7] = if model.tall() { 0x1234 } else { 0 };
+            m.bus.accessory.as_mut().unwrap().phase = [1, 0];
+            let state = snapshot(&m);
+            let mut restored = Sms::new(&[0; 8192], kit());
+            restored.restore(Reader::new(&state)).unwrap();
+            assert_eq!(snapshot(&restored), state);
+            assert_eq!(
+                restored.bus.video.tall_rows()[7],
+                m.bus.video.tall_rows()[7]
+            );
+        }
+    }
+
+    #[test]
+    fn snapshots_from_before_the_second_model_keep_the_first() {
+        let old = snapshot(&Sms::new(&[0; 8192], Model::Sms));
+        let mut m = Sms::new(&[0; 8192], Model::SmsTwo);
+        m.restore(Reader::new(&old)).unwrap();
+        assert_eq!(snapshot(&m), old);
+        let mut other = Sms::new(&[0; 8192], Model::Gear);
+        assert!(other.restore(Reader::new(&old)).is_err());
+    }
+
+    #[test]
     fn checkpoint_restores_serial_phase_without_rolling_back_the_save() {
-        let mut m = Sms::new(&vec![0; 65536], true);
+        let mut m = Sms::new(&vec![0; 65536], Model::Gear);
         m.bus.board.serial = Some(crate::microwire::Microwire::NEW);
         m.bus.board.reset_paging();
         m.bus.board.write(0xfffc, 8);
@@ -365,18 +508,18 @@ mod tests {
             0x18, 0xef,
         ];
         rom[..program.len()].copy_from_slice(&program);
-        for gear in [false, true] {
-            let mut batched = Sms::new(&rom, gear);
-            batched.frame([0; 2], &mut Vec::new());
+        for model in [Model::Sms, Model::Gear] {
+            let mut batched = Sms::new(&rom, model);
+            batched.frame([0; 2], Host::default(), &mut Vec::new());
             let checkpoint = snapshot(&batched);
-            let mut stepped = Sms::new(&rom, gear);
+            let mut stepped = Sms::new(&rom, model);
             let mut previous = None;
             for pad in [0, 1, 8] {
                 for machine in [&mut batched, &mut stepped] {
                     machine.restore(Reader::new(&checkpoint)).unwrap();
                 }
                 let mut expected = Vec::new();
-                batched.frame([pad, 0], &mut expected);
+                batched.frame([pad, 0], Host::default(), &mut expected);
                 stepped.bus.pads = [pad, 0];
                 stepped.deadline += FRAME;
                 while stepped.cpu.ticks < stepped.deadline {
@@ -397,18 +540,18 @@ mod tests {
 
     #[test]
     fn soft_reset_restarts_execution_without_power_cycling_devices() {
-        for gear in [false, true] {
+        for model in [Model::Sms, Model::Gear] {
             let mut rom = vec![0; 65536];
             // Store the incoming SP and A before changing them and halting.
             rom[..13].copy_from_slice(&[
                 0xed, 0x73, 1, 0xc0, 0x32, 3, 0xc0, 0x31, 0x23, 0xd1, 0x3e, 0x56, 0x76,
             ]);
-            let mut m = Sms::new(&rom, gear);
+            let mut m = Sms::new(&rom, model);
             m.bus.output(0, 0x7f, 0x90);
             m.bus.output(0, 0xbf, 0x34);
             m.bus.output(0, 0xbf, 0x40);
             m.bus.output(0, 0xbe, 0xab);
-            m.frame([0; 2], &mut Vec::new());
+            m.frame([0; 2], Host::default(), &mut Vec::new());
             m.bus.board.write(0xfffe, 3);
             m.bus.board.write(0xfffc, 8);
             m.bus.board.write(0x8000, 0x44);
@@ -427,14 +570,14 @@ mod tests {
             assert_eq!(b.board.registers, [0, 0, 1, 2]);
             assert_eq!(b.board.pages, [0, 1, 2]);
             assert_eq!(b.board.save[0], 0x44);
-            assert_eq!(b.board.ram[0], if gear { 0x55 } else { 0xa8 });
+            assert_eq!(b.board.ram[0], if model.is_gear() { 0x55 } else { 0xa8 });
             assert_eq!([b.memory, b.control, b.h_latch, b.serial[3]], [1, 2, 3, 4]);
             let sound = Z80::SIZE + Vdp::SIZE;
             assert_eq!(
                 snapshot(&m)[sound..sound + Sound::SIZE],
                 before[sound..sound + Sound::SIZE]
             );
-            m.frame([0; 2], &mut Vec::new());
+            m.frame([0; 2], Host::default(), &mut Vec::new());
             assert_eq!(m.bus.board.ram[1..4], [0x23, 0xd1, 0x56]);
             let at = m.cpu.ticks;
             m.bus.output(at, 0xbf, 0x34);
@@ -445,9 +588,9 @@ mod tests {
 
     #[test]
     fn soft_reset_phase_is_local_and_survives_restore() {
-        let mut a = Sms::new(&[0x76; 8192], true);
-        let mut b = Sms::new(&[0x76; 8192], true);
-        a.frame([0; 2], &mut Vec::new());
+        let mut a = Sms::new(&[0x76; 8192], Model::Gear);
+        let mut b = Sms::new(&[0x76; 8192], Model::Gear);
+        a.frame([0; 2], Host::default(), &mut Vec::new());
         // Z80 cycles read immediately after retro_reset in the pinned macOS GX.
         for phase in [0, 117855, 677040, 410955, 477375, 196185, 42135] {
             b.reset();
@@ -467,7 +610,7 @@ mod tests {
     #[test]
     fn status_read_crossing_a_scanline_acknowledges_only_the_old_line_interrupt() {
         const LINE: u64 = 3420;
-        let mut bus = Sms::new(&[], false).bus;
+        let mut bus = Sms::new(&[], Model::Sms).bus;
         // Request HINT on every active line. Line zero's request is still
         // pending when IN A,($BF) begins just before the line-one boundary.
         bus.output(0, 0xbf, 0);
@@ -485,7 +628,7 @@ mod tests {
     #[test]
     fn counter_reload_uses_control_write_finishing_on_the_line_boundary() {
         const LINE: u64 = 3420;
-        let mut bus = Sms::new(&[], true).bus;
+        let mut bus = Sms::new(&[], Model::Gear).bus;
         for byte in [0x14, 0x80, 0, 0x8a] {
             bus.output(0, 0xbf, byte);
         }

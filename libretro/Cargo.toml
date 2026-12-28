@@ -16,6 +16,7 @@ retroflux-libretro-export.workspace = true
 blake3 = "1.8"
 retroflux-sdk.workspace = true
 retroflux-test-host.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true
