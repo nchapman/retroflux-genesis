@@ -33,6 +33,11 @@ window and at the first event that must stop it.
   Investigate any more than that.
 - `mise run fuzz:boards` does the same with random programs on every special
   Genesis cartridge board. All of them match.
+- `mise run fuzz:controllers` does the same with random reads and writes to the
+  controller ports, for random pairs of controllers. It skips a few cases where
+  the reference core confuses two controllers. Recordings cannot hold mouse,
+  pointer or gun movement, so those stay still. Differences on the 8-bit
+  consoles have the same rate and causes as `fuzz:8bit`.
 
 ## Test the export without a ROM
 

@@ -208,14 +208,18 @@ class Program:
             },
         )
 
+    def inputs(self, path):
+        """Lab's options for what the player does while `path` runs."""
+        return ["--frames", str(FRAMES), "--press", "5-8:start", "--press", "7-9:b"]
+
 
 def compare(program, folder, cores):
     path = folder / f"{program.name}.{program.extension}"
     path.write_bytes(program.rom)
-    lab = ["sh", str(ROOT / "tools/lab.sh"), "diff", "--frames", str(FRAMES)]
+    lab = ["sh", str(ROOT / "tools/lab.sh"), "diff"]
     for side, core in cores.items():
         lab += [f"--{side}", str(core)]
-    lab += ["--press", "5-8:start", "--press", "7-9:b", *program.options(), str(path)]
+    lab += [*program.options(), *program.inputs(path), str(path)]
     run = subprocess.run(lab, capture_output=True, text=True, cwd=ROOT, timeout=120)
     text = run.stdout + run.stderr
     if run.returncode == 0:

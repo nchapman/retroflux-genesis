@@ -67,6 +67,11 @@ description = "Compare random programs on special cartridge boards; -- --count N
 depends = ["build:export"]
 run = "python3 -B tools/fuzz_boards.py"
 
+[tasks."fuzz:controllers"]
+description = "Compare random use of the controller ports by each device; -- --count N --seed N"
+depends = ["build:export"]
+run = "python3 -B tools/fuzz_controllers.py"
+
 [tasks.audit]
 depends = ["lock"]
 description = "Check locked dependencies, advisory data, sources and licenses"
@@ -120,5 +125,5 @@ run = [
     { task = "test" },
     "cargo test --locked --example profile",
     "cargo test --locked --features profile --example profile",
-    "python3 -B -m unittest discover -s tools -p 'test_profile_*.py'",
+    "python3 -B -m unittest discover -s tools -p 'test_*.py'",
 ]

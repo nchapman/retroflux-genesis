@@ -75,15 +75,41 @@ On Genesis, switch either port during play to MD Joypad 3 Button (257) or
 6 Button (513). RetroPad (1) returns that port to the startup choice.
 Soft reset keeps the selection.
 
+On `main`, Genesis, Sega CD and Master System offer these controllers:
+
+| Controller | 3-button or only choice | 6-button |
+| --- | --- | --- |
+| Genesis pad | 257 | 513 |
+| Master System pad | 769 | |
+| 4-Way Play (Genesis; takes both ports) | 1025 | 1281 |
+| Team Player | 1537 | 1793 |
+| Master Tap | 2049 | |
+| Mouse | 2305 | |
+| XE-1AP | 2561 | |
+| Menacer (Genesis port 2) | 2817 | |
+| Justifiers (Genesis port 2) | 3073 | |
+| Light Phaser | 3329 | |
+| Paddle | 3585 | |
+| Sports Pad | 3841 | |
+| Graphic Board | 4097 | |
+| Nothing connected | 4353 | |
+
+A choice that does not fit the console or port leaves the default there.
+Players are counted in port order: a tap takes four, a pair of Justifiers two
+and anything else one. A J-Cart's own two ports come last.
+
+Load a save state with the same controllers connected as when it was made.
+States that earlier `main` builds made in Sega CD gun games no longer load.
+
 On `main`, Codemasters J-Cart games read players 3 and 4 from ports 3 and 4.
-Games made for the Menacer or Konami Justifier find that gun on port 2 (and
+Games made for the Menacer or Konami Justifier, on cartridge or disc, find that gun on port 2 (and
 the second Justifier on port 3). Guns use the libretro light gun coordinates,
 trigger, Aux A, Aux B and Start. Selecting a pad on port 2 unplugs the gun;
 RetroPad (1) restores it.
 
 Master System games made for the Light Phaser, Paddle or Sports Pad find that
 controller on port 1. Aim with the libretro light gun, and turn the paddle or
-ball with the left analog stick. Select Control Pad (257) to use a pad instead.
+ball with the left analog stick. Select MS Joypad 2 Button (769) to use a pad instead.
 Games for the 3-D glasses show only one eye's picture.
 
 Sega Pico cartridges are recognized by their header. The pen follows the

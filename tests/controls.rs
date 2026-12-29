@@ -13,12 +13,17 @@ fn frame<'a>(host: &'a mut TestHost<Core>, held: &[Button]) -> &'a [u8] {
 }
 
 fn z80_probe(region: u8) -> TestHost<Core> {
+    port_probe(region, 0)
+}
+
+/// Copy an input port to $C002 for ever.
+fn port_probe(region: u8, port: u8) -> TestHost<Core> {
     let mut rom = vec![0; 0x8000];
     rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
     rom[0x7fff] = region << 4 | 0xc;
     rom[..10].copy_from_slice(&[
         0x21, 0x01, 0xc0, // LD HL,$c001 (NMI counter)
-        0xdb, 0x00, // IN A,($00)
+        0xdb, port, // IN A,(port)
         0x32, 0x02, 0xc0, // LD ($c002),A
         0x18, 0xf9, // JR back to IN
     ]);
@@ -151,22 +156,48 @@ fn genesis_six_button_timeout_restores_directions_without_a_th_edge() {
 }
 
 #[test]
-fn only_loaded_genesis_offers_extra_pad_types() {
-    for mut host in [
-        z80_probe(4),
-        z80_probe(6),
-        TestHost::load(Content::None).unwrap(),
-    ] {
+fn only_consoles_with_ports_offer_other_controllers() {
+    for mut host in [z80_probe(6), TestHost::load(Content::None).unwrap()] {
         assert!(host.session().joypad_subclasses().is_empty());
         assert!(host.session().set_joypad_subclass(0, Some(0)).is_err());
     }
-    let mut host = genesis_probe(b"J6", "auto", false);
-    assert_eq!(
-        host.session().joypad_subclasses(),
-        ["MD Joypad 3 Button", "MD Joypad 6 Button"]
-    );
-    assert!(host.session().set_joypad_subclass(4, Some(0)).is_err());
-    assert!(host.session().set_joypad_subclass(0, Some(2)).is_err());
+    for mut host in [genesis_probe(b"J6", "auto", false), z80_probe(4)] {
+        let session = host.session();
+        let names = session.joypad_subclasses();
+        assert_eq!(names.len(), 17);
+        assert_eq!(names[..2], ["MD Joypad 3 Button", "MD Joypad 6 Button"]);
+        assert!(session.set_joypad_subclass(0, Some(16)).is_ok());
+        assert!(session.set_joypad_subclass(0, Some(17)).is_err());
+        assert!(session.set_joypad_subclass(8, Some(0)).is_err());
+    }
+}
+
+/// The exporter offers controllers only if nothing else is described.
+#[test]
+fn descriptions_are_of_joypads_on_ports_in_order() {
+    let described = <Core as retroflux_sdk::Emulator>::INPUT_DESCRIPTORS;
+    assert!(described.iter().all(|d| d.control.device == Device::Joypad));
+    assert!(described.is_sorted_by_key(|d| d.port));
+    assert_eq!(described[0].port, 0);
+}
+
+/// Port $DC as each player in turn holds Up.
+fn up_from(host: &mut TestHost<Core>, players: [u32; 3]) -> [u8; 3] {
+    players.map(|player| {
+        host.input
+            .push([((player, Button::Up.control()), 1)].into_iter().collect());
+        host.run_frames(1).unwrap();
+        host.session().system_ram()[2]
+    })
+}
+
+#[test]
+fn each_player_reaches_their_own_master_system_port() {
+    let mut host = port_probe(4, 0xdc);
+    assert_eq!(up_from(&mut host, [0, 1, 2]), [0xfe, 0xbf, 0xff]);
+    // A tap on the first port holds four players.
+    host.session().set_joypad_subclass(0, Some(7)).unwrap();
+    assert_eq!(up_from(&mut host, [0, 1, 4]), [0xfe, 0xff, 0xbf]);
 }
 
 #[test]
@@ -273,4 +304,32 @@ fn light_gun_reports_its_buttons_and_latches_the_beam_position() {
     host.session().set_joypad_subclass(1, None).unwrap();
     host.run_frames(2).unwrap();
     assert_eq!(host.session().system_ram()[2..4], [112, 64]);
+}
+
+#[test]
+fn states_keep_their_size_and_refuse_other_controllers() {
+    let save = |host: &mut TestHost<Core>| {
+        let mut state = vec![0; host.session().state_bytes()];
+        host.session().serialize(&mut state).unwrap();
+        state
+    };
+    let with = |choice: Option<u8>| {
+        let mut host = port_probe(4, 0xdc);
+        host.session().set_joypad_subclass(0, choice).unwrap();
+        host.run_frames(2).unwrap();
+        host
+    };
+    let choices = [None, Some(7), Some(8)]; // pad, Master Tap, mouse
+    let states = choices.map(|choice| save(&mut with(choice)));
+    assert!(states.iter().all(|state| state.len() == states[0].len()));
+    for (i, choice) in choices.into_iter().enumerate() {
+        for (j, state) in states.iter().enumerate() {
+            let mut host = with(choice);
+            host.run_frames(1).unwrap();
+            let before = save(&mut host);
+            let loaded = host.session().unserialize(state).is_ok();
+            assert_eq!(loaded, i == j, "{choice:?} from {:?}", choices[j]);
+            assert!(save(&mut host) == *if loaded { state } else { &before });
+        }
+    }
 }

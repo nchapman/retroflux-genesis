@@ -2,8 +2,10 @@
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics::{Action, Address, Owner, Probe, Value::Byte};
 use crate::{
-    accessory::{Accessory, Host},
-    catalog::Kit,
+    accessory::Accessory,
+    catalog::{Controller, Kit},
+    controller::{Device, Plugs},
+    host::Host,
     mode4::{TALL_ROWS, Vdp},
     model::Model,
     region::Region,
@@ -56,6 +58,8 @@ pub(crate) struct Bus {
     outputs_low: bool,
     glasses: bool,
     pub accessory: Option<Accessory>,
+    /// Controllers that a player chose instead.
+    pub plugs: Plugs,
     /// Cycles the sound chip holds the CPU at the end of this instruction.
     stall: u64,
     /// Set by an access that changes anything, or may.
@@ -116,6 +120,7 @@ impl Sms {
                 outputs_low: region == Region::Japan,
                 glasses,
                 accessory: controller.map(|kind| Accessory::new(kind, region)),
+                plugs: Plugs::new(region, true),
                 stall: 0,
                 touched: false,
                 looked: false,
@@ -127,6 +132,9 @@ impl Sms {
                 fetched: 0,
             },
         };
+        if let Some(Controller::Phaser(offset)) = controller {
+            console.bus.plugs.phaser = offset;
+        }
         console.fill_ram();
         console
     }
@@ -258,7 +266,11 @@ impl Sms {
         crate::profile::select(crate::profile::Family::Eight);
         let timing = self.bus.video.timing;
         if let Some(accessory) = self.bus.plugged() {
-            pads[0] = accessory.update(host, pads[0]);
+            let pad = pads[0];
+            pads[0] = accessory.update(&Host { pad, ..host });
+        }
+        if self.bus.plugs.has(0) {
+            pads[0] = if self.bus.plugs.pause() { 0x80 } else { 0 };
         }
         if let Some(tablet) = &mut self.bus.board.tablet {
             // It takes the place of the first pad, except for Pause.
@@ -287,6 +299,23 @@ impl Sms {
             fm.run(self.deadline, &mut self.bus.sound);
         }
         self.bus.sound.end_frame(self.deadline, audio);
+    }
+
+    /// Whether anything but the built-in or usual controller can be used.
+    pub fn has_ports(&self) -> bool {
+        !self.bus.model.handheld() && self.bus.board.tablet.is_none()
+    }
+
+    /// Plug something into a port, or put back what was there at first.
+    pub fn connect(&mut self, port: usize, device: Option<Device>) {
+        if port > 1 || !self.has_ports() {
+            return;
+        }
+        let b = &mut self.bus;
+        b.plugs.choose(port, device, |_| None);
+        if let Some(accessory) = &mut b.accessory {
+            accessory.attached = b.plugs.keeps_default(0);
+        }
     }
 
     pub fn reset(&mut self) {
@@ -322,6 +351,11 @@ impl Sms {
             + self.bus.fm.as_ref().map_or(0, |_| Ym2413::SIZE)
             + usize::from(self.bus.japanese)
             + if self.bus.accessory.is_some() { 2 } else { 0 }
+            + if self.bus.plugs.any() {
+                2 * Plugs::SMALL
+            } else {
+                0
+            }
             + if self.bus.model.tall() {
                 2 * TALL_ROWS + 2
             } else {
@@ -362,7 +396,15 @@ impl Sms {
                 w.write(pixel)?;
             }
         }
-        w.write(&self.reset_clock)
+        w.write(&self.reset_clock)?;
+        if b.plugs.any() {
+            for port in 0..2 {
+                let mut bytes = [0; Plugs::SMALL];
+                b.plugs.encode(port, self.deadline, &mut bytes);
+                w.bytes(&bytes)?;
+            }
+        }
+        Ok(())
     }
     pub fn restore(&mut self, mut r: Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
         let cpu: Z80 = r.read()?;
@@ -399,6 +441,20 @@ impl Sms {
             }
         }
         let reset_clock: ResetClock = r.read()?;
+        let mut plugs = self.bus.plugs.clone();
+        if plugs.any() {
+            for port in 0..2 {
+                let bytes = r.bytes(Plugs::SMALL)?;
+                let known = if plugs.has(port) {
+                    plugs.decode(port, deadline, bytes)
+                } else {
+                    bytes == [0; Plugs::SMALL]
+                };
+                if !known {
+                    return Err("different device on a controller port".into());
+                }
+            }
+        }
         let b = &mut self.bus;
         // Before the first instruction after reset, video has not yet
         // advanced from the frame boundary to the new CPU phase.
@@ -442,6 +498,7 @@ impl Sms {
         b.memory = memory;
         b.control = control;
         b.h_latch = h_latch;
+        b.plugs = plugs;
         Ok(())
     }
 }
@@ -456,7 +513,7 @@ impl Bus {
             .irq(at, Owner::Z80, irq.into(), self.video.irq().into());
     }
     /// Reads of the sound and control ports from $C0 up.
-    fn high_port(&mut self, p: u8) -> u8 {
+    fn high_port(&mut self, at: u64, p: u8) -> u8 {
         let fm = self
             .fm
             .as_ref()
@@ -476,14 +533,14 @@ impl Bus {
                 if !matches!(p, 0xc0 | 0xc1 | 0xdc | 0xdd) || self.memory & 4 != 0 {
                     return self.undriven();
                 }
-                return self.pad(p & 1 != 0);
+                return self.pad(at, p & 1 != 0);
             }
             Model::Sms | Model::SmsTwo => self.memory & 4 == 0,
             // The add-on takes the controllers off the bus.
             Model::MarkThree => fm.is_none(),
             _ => true,
         };
-        fm.unwrap_or(0xff) & if pads { self.pad(p & 1 != 0) } else { 0xff }
+        fm.unwrap_or(0xff) & if pads { self.pad(at, p & 1 != 0) } else { 0xff }
     }
 
     /// Nothing drives the first model's bus, so the port operand (or the
@@ -533,15 +590,21 @@ impl Bus {
     fn plugged(&mut self) -> Option<&mut Accessory> {
         self.accessory.as_mut().filter(|a| a.attached)
     }
-    fn pad(&mut self, second: bool) -> u8 {
-        let [mut a, b] = self.pads.map(|p| !(p as u8) & 63 | 64);
-        let beam = (self.control & 2 != 0).then(|| self.video.beam());
-        if let Some(accessory) = self.plugged() {
-            // Both registers sample both ports, so even port 2 clocks these.
-            let lines = accessory.read(beam);
-            a = lines.level;
-            self.h_latch = lines.latch.unwrap_or(self.h_latch);
+    fn pad(&mut self, at: u64, second: bool) -> u8 {
+        let mut levels = self.pads.map(|p| !(p as u8) & 63 | 64);
+        // Both registers sample both ports, so even port 2 clocks these.
+        for (port, level) in levels.iter_mut().enumerate() {
+            let beam = (self.control & 2 << (2 * port) != 0).then(|| self.video.beam());
+            let lines = match self.plugged().filter(|_| port == 0) {
+                Some(accessory) => Some(accessory.read(beam)),
+                None => self.plugs.read(port, at, beam),
+            };
+            if let Some(lines) = lines {
+                *level = lines.level;
+                self.h_latch = lines.latch.unwrap_or(self.h_latch);
+            }
         }
+        let [a, b] = levels;
         let mut data = if second {
             // Pin 5 is how a program tells a Genesis from a Master System.
             let console = if self.model == Model::Converter {
@@ -621,8 +684,8 @@ impl z80::Bus for Bus {
                 self.looked = true;
                 self.touched |= !self.video.idle();
             }
-            // Accessories count reads.
-            _ => self.touched |= self.accessory.is_some(),
+            // Some controllers count reads.
+            _ => self.touched |= self.accessory.is_some() || self.plugs.any(),
         }
         let value = match p & 0xc1 {
             0 | 1 if self.model.is_gear() && p < 6 => match p {
@@ -636,7 +699,7 @@ impl z80::Bus for Bus {
             0x41 => self.h_latch,
             0x80 => self.video.read_data(),
             0x81 => self.video.read_status(),
-            _ => self.high_port(p),
+            _ => self.high_port(at, p),
         };
         #[cfg(feature = "diagnostics")]
         {
@@ -681,8 +744,15 @@ impl z80::Bus for Bus {
                     self.h_latch = self.video.h_counter();
                 }
                 self.control = if self.outputs_low { value & 15 } else { value };
+                let ports = [
+                    (value << 1 & 0x60, !value << 5 & 0x60),
+                    (value >> 1 & 0x60, !value << 3 & 0x60),
+                ];
                 if let Some(accessory) = self.plugged() {
-                    accessory.drive(value);
+                    accessory.drive(ports[0].0, ports[0].1);
+                }
+                for (port, (lines, mask)) in ports.into_iter().enumerate() {
+                    self.plugs.drive(port, at, lines, mask);
                 }
             }
             0x40 | 0x41 => {
@@ -1094,6 +1164,83 @@ mod tests {
         }
         assert_eq!(snapshot(&m), before);
         m.restore(Reader::new(&before)).unwrap();
+    }
+
+    #[test]
+    fn a_plug_adds_its_place_to_a_state() {
+        let console = || Sms::new(&[0; 8192], Model::Sms);
+        let mut m = console();
+        let plain = snapshot(&m);
+        m.connect(1, Some(Device::TwoButton)); // the usual pad
+        assert_eq!(snapshot(&m).len(), plain.len());
+        m.connect(1, Some(Device::MasterTap));
+        m.bus.output(0, 0x3f, 0xff);
+        m.bus.output(0, 0x3f, 0x77); // port 2's TH falls
+        let state = snapshot(&m);
+        assert_eq!(state.len(), plain.len() + 2 * Plugs::SMALL);
+
+        for wrong in [None, Some(Device::Mouse)] {
+            let mut other = console();
+            other.connect(1, wrong);
+            let before = snapshot(&other);
+            assert!(other.restore(Reader::new(&state)).is_err(), "{wrong:?}");
+            assert_eq!(snapshot(&other), before, "{wrong:?}");
+        }
+        let mut other = console();
+        other.connect(1, Some(Device::MasterTap));
+        other.restore(Reader::new(&state)).unwrap();
+        assert_eq!(snapshot(&other), state);
+    }
+
+    #[test]
+    fn a_light_phaser_on_port_two_latches_the_counter() {
+        let centre = Host {
+            aim: crate::gun::Aim {
+                at: Some([0, 0]),
+                ..Default::default()
+            },
+            ..Host::default()
+        };
+        let lit = |control| {
+            let mut m = Sms::new(&[0; 8192], Model::Sms);
+            m.connect(1, Some(Device::Phaser));
+            m.bus.plugs.update(|_| centre);
+            m.bus.output(0, 0x3f, control);
+            let mut frame = (0..262 * LINE).step_by(12);
+            frame.any(|at| m.bus.input(at, 0xdd) & 0x80 == 0)
+        };
+        assert!(!lit(0xf7), "the console drives TH");
+        assert!(lit(0xff));
+    }
+
+    #[test]
+    fn a_light_phaser_sees_the_same_beam_on_every_console() {
+        let lit = |model| {
+            let mut m = Sms::new(&[0; 8192], model);
+            m.connect(1, Some(Device::Phaser));
+            let centre = Host {
+                aim: crate::gun::Aim {
+                    at: Some([0, 0]),
+                    ..Default::default()
+                },
+                ..Host::default()
+            };
+            m.bus.plugs.update(|_| centre);
+            m.bus.output(0, 0x3f, 0xff);
+            let mut reads = (0..262 * LINE).step_by(15);
+            reads.find(|&at| m.bus.input(at, 0xdd) & 0x80 == 0)
+        };
+        assert!(lit(Model::Sms).is_some());
+        assert_eq!(lit(Model::Converter), lit(Model::Sms));
+    }
+
+    #[test]
+    fn only_the_master_system_has_ports() {
+        for (model, ports) in [(Model::Sms, true), (Model::Gear, false)] {
+            let mut m = Sms::new(&[0; 8192], model);
+            m.connect(0, Some(Device::Mouse));
+            assert_eq!((m.has_ports(), m.bus.plugs.any()), (ports, ports));
+        }
     }
 
     #[test]

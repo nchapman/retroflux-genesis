@@ -2,18 +2,7 @@
 //! core/input_hw/{lightgun,paddle,sportspad}.c.
 //! Copyright (C) 2007-2026 Eke-Eke (Genesis Plus GX).
 //! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
-use crate::{catalog::Controller, gun::Aim, region::Region};
-
-/// Host controls for one frame, whichever of them the accessory uses.
-#[derive(Clone, Copy, Default)]
-pub struct Host {
-    pub aim: Aim,
-    /// Signed analog stick axes.
-    pub stick: [i16; 2],
-    /// Pointer axes, and whether its button is down.
-    pub pointer: [i16; 2],
-    pub pen: bool,
-}
+use crate::{catalog::Controller, host::Host, region::Region};
 
 /// What a port read sees: the seven input lines, and a counter value if the
 /// light gun just caught the beam.
@@ -22,6 +11,7 @@ pub struct Lines {
     pub latch: Option<u8>,
 }
 
+#[derive(Clone)]
 pub struct Accessory {
     kind: Controller,
     /// Whether it changes nibbles by itself, as sold in Japan.
@@ -50,7 +40,7 @@ impl Accessory {
 
     /// Take this frame's controls and return the pad bits the console still
     /// reads from this player, which is only Pause.
-    pub fn update(&mut self, host: Host, pad: u16) -> u16 {
+    pub fn update(&mut self, host: &Host) -> u16 {
         const PAUSE: u16 = 0x80;
         if let Controller::Phaser(_) = self.kind {
             let scale = |at: i16, size: i32| (i32::from(at) + 0x7fff) * size / 0xfffe;
@@ -62,12 +52,12 @@ impl Accessory {
             return u16::from(host.aim.buttons & 8) << 4;
         }
         self.at = host.stick.map(|axis| (i32::from(axis) + 0x8000) >> 8);
-        self.held = pad as u8
+        self.held = host.pad as u8
             & match self.kind {
                 Controller::Paddle => 0x10,
                 _ => 0x30,
             };
-        pad & PAUSE
+        host.pad & PAUSE
     }
 
     /// Whether a state's `phase` is one that this controller reaches.
@@ -75,11 +65,10 @@ impl Accessory {
         !(self.japanese && self.kind == Controller::Paddle) || count <= 2
     }
 
-    /// Console-driven levels on the TH and TR lines set as outputs.
-    pub fn drive(&mut self, control: u8) {
-        let mask = !control << 5 & 0x60;
+    /// Console-driven levels on the lines set as outputs in `mask`.
+    pub fn drive(&mut self, value: u8, mask: u8) {
         let [state, count] = &mut self.phase;
-        let next = (*state & !mask) | (control << 1 & mask);
+        let next = (*state & !mask) | (value & mask);
         match self.kind {
             Controller::Phaser(_) => return,
             Controller::Paddle => {}
@@ -136,29 +125,36 @@ impl Accessory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gun::Aim;
 
     #[test]
     fn paddle_selects_a_nibble_of_its_position() {
         let mut paddle = Accessory::new(Controller::Paddle, Region::America);
         let host = Host {
             stick: [0x2500, 0],
+            pad: 0x90,
             ..Host::default()
         };
-        assert_eq!(paddle.update(host, 0x90), 0x80);
+        assert_eq!(paddle.update(&host), 0x80);
         assert_eq!(paddle.read(None).level, 0x6a);
-        paddle.drive(0b1101); // TH out, low
+        paddle.drive(0, 0x40);
         assert_eq!(paddle.read(None).level, 0x45);
-        paddle.drive(0b10_1101); // TH out, high
+        paddle.drive(0x40, 0x40);
         assert_eq!(paddle.read(None).level, 0x6a);
     }
 
     #[test]
     fn paddle_has_one_button() {
         let mut paddle = Accessory::new(Controller::Paddle, Region::America);
-        paddle.update(Host::default(), 0x20);
-        assert_eq!(paddle.read(None).level, 0x78);
-        paddle.update(Host::default(), 0x10);
-        assert_eq!(paddle.read(None).level, 0x68);
+        let mut hold = |pad| {
+            paddle.update(&Host {
+                pad,
+                ..Host::default()
+            });
+            paddle.read(None).level
+        };
+        assert_eq!(hold(0x20), 0x78);
+        assert_eq!(hold(0x10), 0x68);
     }
 
     #[test]
@@ -168,7 +164,7 @@ mod tests {
             stick: [0x2500, 0],
             ..Host::default()
         };
-        paddle.update(host, 0);
+        paddle.update(&host);
         let seen: [u8; 7] = std::array::from_fn(|_| paddle.read(None).level);
         assert_eq!(seen, [0x7a, 0x7a, 0x55, 0x55, 0x55, 0x7a, 0x7a]);
     }
@@ -178,12 +174,13 @@ mod tests {
         let mut pad = Accessory::new(Controller::SportsPad, Region::America);
         let host = Host {
             stick: [0x1200, 0x3400],
+            pad: 0x20,
             ..Host::default()
         };
-        pad.update(host, 0x20);
+        pad.update(&host);
         let mut seen = vec![];
-        for control in [0b1101, 0b10_1101, 0b1101, 0b10_1101] {
-            pad.drive(control);
+        for level in [0, 0x40, 0, 0x40] {
+            pad.drive(level, 0x40);
             seen.push(pad.read(None).level);
         }
         assert_eq!(seen, [0x59, 0x52, 0x5b, 0x54]);
@@ -199,14 +196,14 @@ mod tests {
             },
             ..Host::default()
         };
-        assert_eq!(gun.update(host, 0xffff), 0x80);
+        assert_eq!(gun.update(&host), 0x80);
         assert_eq!(gun.read(None).level, 0x6f);
         assert_eq!(gun.read(Some([64, 102])).level, 0x6f);
         let hit = gun.read(Some([64, 96]));
         assert_eq!((hit.level, hit.latch), (0x2f, Some(20 + 64)));
         assert_eq!(gun.read(Some([64, 96])).latch, None);
         assert!(gun.read(Some([64, 96])).latch.is_some());
-        gun.update(Host::default(), 0);
+        gun.update(&Host::default());
         assert_eq!(gun.read(Some([0, 0])).level, 0x7f);
     }
 }

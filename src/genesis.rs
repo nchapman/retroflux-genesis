@@ -9,6 +9,7 @@ use crate::diagnostics::{
 use crate::{
     boxed,
     cartridge::Linear,
+    controller::{Device, Plugs},
     disc::Disc,
     gun::{Aim, Gun},
     m68k::{self, M68k},
@@ -20,7 +21,7 @@ use crate::{
     reset::ResetClock,
     sound::Sound,
     svp::Svp,
-    timing::{Locale, Timing},
+    timing::Locale,
     ym2612::Ym2612,
     z80::{self, Z80},
 };
@@ -78,6 +79,8 @@ pub(crate) struct Bus {
     gun: Option<Gun>,
     // Set from the host before every frame, like `input`.
     aims: [Aim; 2],
+    /// Controllers that a player chose instead of all those.
+    pub plugs: Plugs,
     /// Set on a Pico, which has no controller ports or Z80.
     pub pico: Option<Pico>,
     /// The Sega CD below the console.
@@ -90,20 +93,22 @@ const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0
 
 impl Genesis {
     pub fn new(rom: &[u8], locale: impl Into<Locale>, six: bool) -> Self {
-        let Locale { region, timing } = locale.into();
-        let mut console = Self::build(Linear::new(rom), Gun::installed(rom), None, timing, six);
+        let locale = locale.into();
+        let gun = Gun::installed(rom);
+        let mut console = Self::build(Linear::new(rom), gun, None, locale, six);
         // The line that an expansion unit pulls down is high.
-        console.bus.io[0] = region.version() | 0x20;
+        console.bus.io[0] = locale.region.version() | 0x20;
         console
     }
 
     /// The console started by a Sega CD's BIOS.
-    pub fn sega_cd(bios: &[u8], disc: Disc, locale: impl Into<Locale>, six: bool) -> Self {
-        let Locale { region, timing } = locale.into();
-        let mcd = Box::new(Mcd::new(bios, disc, timing));
-        let mut console = Self::build(Linear::empty(), None, Some(mcd), timing, six);
+    pub fn sega_cd(bios: &[u8], mut disc: Disc, locale: impl Into<Locale>, six: bool) -> Self {
+        let locale = locale.into();
+        let gun = Gun::installed(&disc.header()).map(Gun::on_disc);
+        let mcd = Box::new(Mcd::new(bios, disc, locale.timing));
+        let mut console = Self::build(Linear::empty(), gun, Some(mcd), locale, six);
         // An expansion unit pulls down a line of the version register.
-        console.bus.io[0] = region.version();
+        console.bus.io[0] = locale.region.version();
         console
     }
 
@@ -111,7 +116,7 @@ impl Genesis {
         board: Linear,
         gun: Option<Gun>,
         mcd: Option<Box<Mcd>>,
-        timing: Timing,
+        Locale { region, timing }: Locale,
         six: bool,
     ) -> Self {
         let mut video = Vdp::default();
@@ -151,6 +156,7 @@ impl Genesis {
             six: [six; 4],
             gun,
             aims: [Aim::default(); 2],
+            plugs: Plugs::new(region, false),
             pico: None,
             mcd,
         };
@@ -194,6 +200,50 @@ impl Genesis {
         self.bus.aims = aims;
     }
 
+    /// The players on the console's two ports, then a J-Cart's.
+    pub fn players(&self) -> [u32; 4] {
+        let [second, after] = self.bus.plugs.players();
+        [0, second, after, after + 1]
+    }
+
+    /// Plug something into a port, or put back what was there at first.
+    pub fn connect(&mut self, port: usize, device: Option<Device>) {
+        if self.bus.pico.is_some() {
+            return;
+        }
+        if port > 1 {
+            // Only pads fit on a J-Cart.
+            return match device {
+                None => self.select_pad(port, None),
+                Some(Device::Pad { six }) => self.select_pad(port, Some(six)),
+                _ => (),
+            };
+        }
+        let (own, on_disc) = (self.bus.gun, self.bus.mcd.is_some());
+        let had = [0, 1].map(|port| self.bus.plugs.has(port));
+        let pads = self.bus.plugs.choose(port, device, |device| {
+            let gun = Gun::chosen(device, own)?;
+            Some(if on_disc { gun.on_disc() } else { gun })
+        });
+        for (port, six) in (0..).zip(pads) {
+            self.select_pad(port, six);
+            // A state does not keep the pad that a plug took the place of.
+            if had[port] && !self.bus.plugs.has(port) {
+                self.replace_pad(port);
+            }
+        }
+    }
+
+    /// A new pad starts its handshake on the existing TH line.
+    fn replace_pad(&mut self, port: usize) {
+        let mut pad = Pad::default();
+        if port < 2 {
+            let (value, direction) = (self.bus.io[port + 1], self.bus.io[port + 4]);
+            pad.drive(self.deadline, value, direction, self.bus.six[port]);
+        }
+        self.bus.pads[port] = pad;
+    }
+
     pub fn select_pad(&mut self, port: usize, six: Option<bool>) {
         let Some(current) = self.bus.six.get_mut(port) else {
             return;
@@ -210,17 +260,7 @@ impl Genesis {
             gun.attached = six.is_none();
         }
         if changed || unplugged {
-            // A replacement pad starts a new handshake on the existing TH line.
-            let mut pad = Pad::default();
-            if port < 2 {
-                pad.drive(
-                    self.deadline,
-                    self.bus.io[port + 1],
-                    self.bus.io[port + 4],
-                    next,
-                );
-            }
-            self.bus.pads[port] = pad;
+            self.replace_pad(port);
         }
     }
 
@@ -565,8 +605,14 @@ impl Genesis {
             mcd.encode(w)?;
         }
         w.bytes(&b.io)?;
-        w.write(&b.pads[0])?;
-        w.write(&b.pads[1])?;
+        for port in 0..2 {
+            let mut bytes = [0; Pad::SIZE];
+            if b.plugs.encode(port, self.deadline, &mut bytes) {
+                w.bytes(&bytes)?;
+            } else {
+                w.write(&b.pads[port])?;
+            }
+        }
         w.write(&self.reset_clock)?;
         if let Some(history) = &self.low_pass {
             w.write(history)?;
@@ -605,6 +651,7 @@ impl Genesis {
             .transpose()?;
         let cells = r.bytes(self.bus.board.bank.len())?;
         let mut pads = self.bus.pads;
+        let mut plugs = self.bus.plugs.clone();
         if self.bus.board.j_cart {
             for (port, pad) in pads.iter_mut().enumerate().skip(2) {
                 if r.read::<bool>()? != self.bus.six[port] {
@@ -634,8 +681,16 @@ impl Genesis {
         if (io[0] ^ self.bus.io[0]) & REGION != 0 {
             return Err("state from a console of another region".into());
         }
-        for pad in &mut pads[..2] {
-            *pad = r.read()?;
+        for (port, pad) in pads[..2].iter_mut().enumerate() {
+            // Other devices take the place of a pad, whose first byte is a
+            // flag, so neither takes the other's.
+            if plugs.has(port) {
+                if !plugs.decode(port, deadline, r.bytes(Pad::SIZE)?) {
+                    return Err("different device on a controller port".into());
+                }
+            } else {
+                *pad = r.read()?;
+            }
         }
         let reset_clock = r.read()?;
         let low_pass = self.low_pass.map(|_| r.read()).transpose()?;
@@ -684,6 +739,7 @@ impl Genesis {
         }
         b.io = io;
         b.pads = pads;
+        b.plugs = plugs;
         Ok(())
     }
 }
@@ -715,19 +771,28 @@ impl Bus {
     fn bus_ack(&self, pc: u32) -> u16 {
         (self.data_word(pc & 0xff_fffe) & !0x0100) | (u16::from(!self.granted()) << 8)
     }
-    fn io_read(&self, at: u64, i: usize) -> u8 {
+    fn io_read(&mut self, at: u64, i: usize) -> u8 {
         if !(1..=3).contains(&i) {
             return self.io[i];
         }
         let mask = self.io[i + 3] | 128;
-        let lines = match (i, &self.gun) {
-            (3, _) => 0x7f,
-            (2, Some(gun)) if gun.attached => gun.read(&self.aims),
-            _ => self.pads[i - 1].read(at, self.input[i - 1]),
+        let lines = if i == 3 {
+            0x7f
+        } else if let Some(lines) = self.plugs.read(i - 1, at, None) {
+            lines.level
+        } else {
+            match &self.gun {
+                Some(gun) if i == 2 && gun.attached => gun.read(&self.aims),
+                _ => self.pads[i - 1].read(at, self.input[i - 1]),
+            }
         };
         (self.io[i] & mask) | (lines & !mask)
     }
     fn io_write(&mut self, at: u64, i: usize, value: u8) {
+        // GX io_68k_write: a port only notices a new direction.
+        if matches!(i, 4..=6) && self.io[i] == value {
+            return;
+        }
         self.io[i] = match i {
             1..=7 | 10 | 13 => value,
             9 | 12 | 15 => value & 0xf8,
@@ -735,6 +800,7 @@ impl Bus {
         };
         if matches!(i, 1 | 2 | 4 | 5) {
             let p = (i - 1) % 3;
+            self.plugs.drive(p, at, self.io[p + 1], self.io[p + 4]);
             self.pads[p].drive(at, self.io[p + 1], self.io[p + 4], self.six[p]);
             if p == 1
                 && let Some(gun) = &mut self.gun
@@ -744,9 +810,15 @@ impl Bus {
         }
     }
     fn track_gun(&mut self) {
-        if let Some(gun) = self.gun.filter(|gun| gun.attached) {
+        let own = || Some((self.gun?, self.aims));
+        let gun = if self.plugs.has(1) {
+            self.plugs.gun()
+        } else {
+            own().filter(|(gun, _)| gun.attached)
+        };
+        if let Some((gun, aims)) = gun {
             let (width, height) = self.video.picture();
-            let target = gun.target(&self.aims, width, height);
+            let target = gun.target(&aims, width, height);
             self.video.track_gun(target, self.io[5] & 0x80 != 0);
         }
     }
@@ -2427,6 +2499,79 @@ mod tests {
         assert!(other.restore(Reader::new(&state)).is_err());
         other.select_pad(3, None);
         other.restore(Reader::new(&state)).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_device_keeps_its_place_in_a_state() {
+        let team = Some(Device::TeamPlayer { six: false });
+        let console = || Genesis::new(&[0; 512], Region::America, false);
+        let mut md = console();
+        let size = md.state_bytes();
+        md.connect(1, team);
+        md.bus.io_write(0, 5, 0x60); // TH and TR driven, both low
+        let state = snapshot(&md);
+        assert_eq!(state.len(), size);
+
+        for wrong in [None, Some(Device::Mouse)] {
+            let mut other = console();
+            other.connect(1, wrong);
+            let before = snapshot(&other);
+            assert!(other.restore(Reader::new(&state)).is_err(), "{wrong:?}");
+            assert!(snapshot(&other) == before, "{wrong:?}");
+        }
+        let mut other = console();
+        other.connect(1, team);
+        other.restore(Reader::new(&state)).unwrap();
+        assert!(snapshot(&other) == state);
+        for lines in [0x20, 0, 0x20] {
+            for md in [&mut md, &mut other] {
+                md.bus.io_write(0, 2, lines);
+            }
+            assert_eq!(md.bus.io_read(0, 2), other.bus.io_read(0, 2));
+        }
+    }
+
+    #[test]
+    fn a_pad_plugged_back_in_starts_a_new_handshake() {
+        let mut md = Genesis::new(&[0; 512], Region::America, true);
+        let later = md.deadline + 600 * 262 * LINE;
+        md.connect(0, Some(Device::Nothing));
+        // The console goes on polling with nothing there.
+        md.bus.io_write(later, 4, 0x40);
+        for lines in [0x40, 0, 0x40, 0, 0x40, 0, 0x40, 0, 0x40] {
+            md.bus.io_write(later, 1, lines);
+        }
+        // As if a state from before that had been loaded.
+        md.connect(0, None);
+        md.bus.input[0] = 1 << 10; // X
+        let now = md.deadline;
+        for lines in [0, 0x40, 0, 0x40, 0, 0x40] {
+            md.bus.io_write(now, 1, lines);
+        }
+        assert_eq!(md.bus.io_read(now, 1) & 15, 11);
+    }
+
+    #[test]
+    fn a_direction_write_that_changes_nothing_does_not_reach_the_port() {
+        let mut md = Genesis::new(&[0; 512], Region::America, false);
+        md.connect(1, Some(Device::Justifier));
+        md.bus.io_write(0, 5, 0);
+        assert_eq!(md.bus.io_read(0, 2), 0x30, "still says that it is a gun");
+        md.bus.io_write(0, 5, 0x60);
+        assert_eq!(md.bus.io_read(0, 2) & 0x1f, 0x13);
+    }
+
+    #[test]
+    fn a_j_cart_takes_only_pads_on_its_own_ports() {
+        let mut rom = vec![0; 0x200000];
+        rom[0x180..0x18e].copy_from_slice(b"GM T-120066-50");
+        let mut md = Genesis::new(&rom, Region::America, false);
+        md.connect(2, Some(Device::Mouse));
+        md.connect(3, Some(Device::Pad { six: true }));
+        assert!(!md.bus.plugs.any());
+        assert_eq!(md.players(), [0, 1, 2, 3]);
+        md.connect(0, Some(Device::MasterTap));
+        assert_eq!(md.players(), [0, 4, 5, 6]);
     }
 
     #[test]

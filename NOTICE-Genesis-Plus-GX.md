@@ -10,7 +10,7 @@ corresponding source for redistribution of modifications, including components
 used to build binaries subject to the stated system exception. File-specific
 terms also apply. The Retroflux SDK notice is separate.
 
-- System, memory, cartridge and I/O: `core/{loadrom,system,genesis,mem68k,memz80,io_ctrl}.c`, `core/cart_hw/{sms_cart,md_cart,sram}.c`, `core/input_hw/{gamepad,lightgun,paddle,sportspad,terebi_oekaki}.c`, and `libretro/libretro.c`. Copyright (C) 1998–2003 Charles Mac Donald; (C) 2007–2019, 2007–2025, 2007–2026 Eke-Eke (Genesis Plus GX).
+- System, memory, cartridge and I/O: `core/{loadrom,system,genesis,mem68k,memz80,io_ctrl}.c`, `core/cart_hw/{sms_cart,md_cart,sram}.c`, `core/input_hw/{gamepad,graphic_board,lightgun,mouse,paddle,sportspad,teamplayer,terebi_oekaki,xe_1ap}.c`, and `libretro/libretro.c`. Copyright (C) 1998–2003 Charles Mac Donald; (C) 2007–2019, 2007–2025, 2007–2026 Eke-Eke (Genesis Plus GX).
 - Genesis I²C EEPROM: `core/cart_hw/eeprom_i2c.c` (X24C01, X24C02 and 24C02–24C65 devices; Sega, EA, Acclaim and Codemasters board identifiers and wiring; header fallback), Copyright (C) 2007–2026 Eke-Eke (Genesis Plus GX).
 - Genesis cartridge boards: the checksum table, copy protection and page switches in `core/cart_hw/md_cart.c`; flash memory in `core/cart_hw/flash_cfi.c`, Copyright (C) 2025–2026 Eke-Eke (Genesis Plus GX); SPI EEPROM in `core/cart_hw/eeprom_spi.c`, Copyright (C) 2012–2026 Eke-Eke (Genesis Plus GX).
 - Game Gear Microwire EEPROM: `core/cart_hw/eeprom_93c.c`, Copyright (C) 2011–2026 Eke-Eke (Genesis Plus GX). Board identifiers from `core/cart_hw/sms_cart.c` at the revision above.

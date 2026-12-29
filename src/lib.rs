@@ -41,11 +41,13 @@ macro_rules! record {
 mod accessory;
 mod cartridge;
 mod catalog;
+mod controller;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod disc;
 mod genesis;
 mod gun;
+mod host;
 mod i2c;
 mod m68k;
 mod machine;
@@ -73,19 +75,17 @@ mod ym2413;
 mod ym2612;
 mod z80;
 
-use accessory::Host;
 use cartridge::System;
 use catalog::Kit;
 use disc::Disc;
 use genesis::Genesis;
-use gun::Aim;
+use host::Host;
 use machine::{HEIGHT, Machine, WIDTH};
-use pico::Tablet;
 use region::Region;
 use retroflux_sdk::{
-    AvInfo, Button, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
-    FirmwareRequirement, FrameContext, Geometry, InputDescriptor, Joypad, PathContent, Pixels,
-    Step, StereoSample,
+    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
+    FirmwareRequirement, FrameContext, Geometry, InputDescriptor, PathContent, Pixels, Step,
+    StereoSample,
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
@@ -106,6 +106,8 @@ const SMS_FM: &str = "retroflux_genesis_sms_fm";
 const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
+/// Marks a state whose digest gave up room to a Master System controller.
+const PLUGGED: u8 = 0x80;
 
 /// Joypad B reverses the no-content diagnostic bar.
 pub const REVERSE: Control = Control {
@@ -130,122 +132,12 @@ pub struct Core {
     audio: Vec<[i16; 2]>,
 }
 
-// Bit order follows the guest pad lines. Labels are static across loads.
-const BUTTONS: [(Button, &str); 12] = {
-    use Button::*;
-    [
-        (Up, "Up"),
-        (Down, "Down"),
-        (Left, "Left"),
-        (Right, "Right"),
-        (B, "B / 1"),
-        (A, "C / 2"),
-        (Y, "A"),
-        (Start, "Start / Pause"),
-        (R, "Z"),
-        (X, "Y"),
-        (L, "X"),
-        (Select, "Mode"),
-    ]
-};
-
-// libretro light gun controls: aux A, trigger, aux B and Start in the order
-// `Aim::buttons` packs them, then the axes and the off-screen flag.
-const GUN_BUTTONS: [(u32, &str); 4] = [
-    (3, "Gun B"),
-    (2, "Gun trigger"),
-    (4, "Gun C"),
-    (6, "Gun start"),
-];
-const GUN_X: u32 = 13;
-const GUN_Y: u32 = 14;
-const GUN_OFF_SCREEN: u32 = 15;
-const STICK: [Control; 2] = [
-    Control {
-        device: Device::Analog,
-        index: 0,
-        id: 0,
-    },
-    Control {
-        device: Device::Analog,
-        index: 0,
-        id: 1,
-    },
-];
-// The pen's position and what presses it, then the other tablet controls.
-const TABLET: [(Control, &str); 7] = [
-    (host(Device::Pointer, 0), "Pico pen X"),
-    (host(Device::Pointer, 1), "Pico pen Y"),
-    (host(Device::Pointer, 2), "Pico pen"),
-    (host(Device::Mouse, 2), "Pico pen"),
-    (host(Device::Mouse, 3), "Pico red button"),
-    (host(Device::Mouse, 4), "Pico previous page"),
-    (host(Device::Mouse, 5), "Pico next page"),
-];
-const PORTS: usize = 4;
-
-const fn host(device: Device, id: u32) -> Control {
-    Control {
-        device,
-        index: 0,
-        id,
-    }
-}
-
-const fn gun(id: u32) -> Control {
-    Control {
-        device: Device::LightGun,
-        index: 0,
-        id,
-    }
-}
-
-fn aim(frame: &FrameContext<'_>, port: u32) -> Aim {
-    let read = |id| frame.input(port, gun(id));
-    Aim {
-        at: (read(GUN_OFF_SCREEN) == 0).then(|| [read(GUN_X), read(GUN_Y)]),
-        buttons: GUN_BUTTONS
-            .into_iter()
-            .enumerate()
-            .fold(0, |bits, (i, (id, _))| {
-                bits | (u8::from(read(id) != 0) << i)
-            }),
-    }
-}
-
-/// The Pico pen follows the host's pointer. A pad can also press its buttons
-/// and turn the pages.
-fn tablet(frame: &FrameContext<'_>, pad: u16) -> Tablet {
-    let read = |control| frame.input(0, control);
-    let mouse = |id: usize| read(TABLET[id].0) != 0;
-    let pressed = |button: u32| pad >> button & 1 != 0;
-    Tablet {
-        at: [read(TABLET[0].0), read(TABLET[1].0)],
-        buttons: Tablet::buttons(
-            pad as u8,
-            mouse(4) || pressed(5),
-            mouse(2) || mouse(3) || pressed(6),
-        ),
-        turn: [mouse(5), mouse(6)],
-        hold: [pressed(10), pressed(8)],
-    }
-}
-
 const fn bios(region: Region) -> FirmwareRequirement {
     FirmwareRequirement {
         name: mcd::bios_name(region),
         size: mcd::BIOS_BYTES,
         required: false,
     }
-}
-
-fn buttons(pad: Joypad) -> u16 {
-    BUTTONS
-        .into_iter()
-        .enumerate()
-        .fold(0, |bits, (i, (b, _))| {
-            bits | (u16::from(pad.pressed(b)) << i)
-        })
 }
 
 impl Hardware {
@@ -258,7 +150,23 @@ impl Hardware {
     }
 
     fn profile(&self) -> u8 {
-        self.wiring() | self.timing().tag()
+        let plugged = if self.plugged() { PLUGGED } else { 0 };
+        self.wiring() | self.timing().tag() | plugged
+    }
+
+    /// Whether the ports hold what no older state could.
+    fn plugged(&self) -> bool {
+        matches!(self, Self::Eight(m) if m.bus.plugs.any())
+    }
+
+    /// How much of the digest a state has. The size of states can't change
+    /// with the controllers.
+    fn digest(&self) -> usize {
+        if self.plugged() {
+            DIGEST - 2 * controller::Plugs::SMALL
+        } else {
+            DIGEST
+        }
     }
 
     fn wiring(&self) -> u8 {
@@ -492,91 +400,21 @@ impl Emulator for Core {
         ],
         supports_no_content: true,
     };
-    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &{
-        const AIM: [(u32, &str); 3] = [
-            (GUN_X, "Gun X"),
-            (GUN_Y, "Gun Y"),
-            (GUN_OFF_SCREEN, "Gun off screen"),
-        ];
-        const GUN: usize = GUN_BUTTONS.len() + AIM.len();
-        let mut labels = [InputDescriptor {
-            port: 0,
-            control: REVERSE,
-            description: "",
-        }; PORTS * BUTTONS.len() + 3 * GUN + STICK.len() + TABLET.len()];
-        let mut i = 0;
-        // The Light Phaser is in port 1; the Genesis guns are in port 2.
-        while i < 3 * GUN {
-            let n = i % GUN;
-            let (id, description) = if n < AIM.len() {
-                AIM[n]
-            } else {
-                GUN_BUTTONS[n - AIM.len()]
-            };
-            labels[PORTS * BUTTONS.len() + i] = InputDescriptor {
-                port: (i / GUN) as u32,
-                control: gun(id),
-                description,
-            };
-            i += 1;
-        }
-        i = 0;
-        while i < STICK.len() {
-            labels[PORTS * BUTTONS.len() + 3 * GUN + i] = InputDescriptor {
-                port: 0,
-                control: STICK[i],
-                description: ["Paddle or trackball X", "Trackball Y"][i],
-            };
-            i += 1;
-        }
-        i = 0;
-        while i < TABLET.len() {
-            let (control, description) = TABLET[i];
-            labels[PORTS * BUTTONS.len() + 3 * GUN + STICK.len() + i] = InputDescriptor {
-                port: 0,
-                control,
-                description,
-            };
-            i += 1;
-        }
-        i = 0;
-        while i < PORTS * BUTTONS.len() {
-            let (button, description) = BUTTONS[i % BUTTONS.len()];
-            labels[i] = InputDescriptor {
-                port: (i / BUTTONS.len()) as u32,
-                control: button.control(),
-                description,
-            };
-            i += 1;
-        }
-        labels
-    };
+    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &host::DESCRIPTORS;
     fn joypad_subclasses(&self) -> &'static [&'static str] {
-        match self.hardware {
-            Hardware::Sixteen(ref m) if m.bus.pico.is_some() => &[],
-            Hardware::Sixteen(_) => &["MD Joypad 3 Button", "MD Joypad 6 Button"],
-            Hardware::Eight(ref m) if m.bus.accessory.is_some() => &["Control Pad"],
-            _ => &[],
-        }
+        let ports = match &self.hardware {
+            Hardware::Fixture(_) => false,
+            Hardware::Eight(m) => m.has_ports(),
+            Hardware::Sixteen(m) => m.bus.pico.is_none(),
+        };
+        if ports { &controller::NAMES } else { &[] }
     }
     fn set_joypad_subclass(&mut self, port: u32, subclass: Option<u8>) {
-        if let Hardware::Sixteen(m) = &mut self.hardware
-            && m.bus.pico.is_none()
-        {
-            let six = match subclass {
-                None => None,
-                Some(0) => Some(false),
-                Some(1) => Some(true),
-                _ => return,
-            };
-            m.select_pad(port as usize, six);
-        }
-        if let Hardware::Eight(m) = &mut self.hardware
-            && port == 0
-            && let Some(accessory) = &mut m.bus.accessory
-        {
-            // The game's controller is the default; asking for a pad replaces it.
-            accessory.attached = subclass.is_none();
+        let device = subclass.and_then(controller::Device::numbered);
+        match &mut self.hardware {
+            Hardware::Fixture(_) => (),
+            Hardware::Eight(m) => m.connect(port as usize, device),
+            Hardware::Sixteen(m) => m.connect(port as usize, device),
         }
     }
     const OPTIONS: &'static [CoreOption] = &[
@@ -694,7 +532,7 @@ impl Emulator for Core {
     }
     fn state_bytes(&self) -> usize {
         HEADER
-            + DIGEST
+            + self.hardware.digest()
             + match &self.hardware {
                 Hardware::Fixture(_) => return 1,
                 Hardware::Eight(m) => m.state_bytes(),
@@ -709,7 +547,7 @@ impl Emulator for Core {
             bytes[0] = m.column;
             return Ok(());
         }
-        let (body, hash) = bytes.split_at_mut(bytes.len() - DIGEST);
+        let (body, hash) = bytes.split_at_mut(bytes.len() - self.hardware.digest());
         let mut w = Writer::new(&mut *body);
         w.bytes(b"RFLXSEGA")?;
         w.version(2)?;
@@ -721,7 +559,7 @@ impl Emulator for Core {
             Hardware::Fixture(_) => unreachable!(),
         }
         w.finish()?;
-        hash.copy_from_slice(blake3::hash(body).as_bytes());
+        hash.copy_from_slice(&blake3::hash(body).as_bytes()[..hash.len()]);
         Ok(())
     }
     // Both machines consume and validate the entire reader before committing.
@@ -737,8 +575,8 @@ impl Emulator for Core {
             m.column = bytes[0];
             return Ok(());
         }
-        let (body, hash) = bytes.split_at(bytes.len() - DIGEST);
-        if hash != blake3::hash(body).as_bytes() {
+        let (body, hash) = bytes.split_at(bytes.len() - self.hardware.digest());
+        if hash != &blake3::hash(body).as_bytes()[..hash.len()] {
             return Err("damaged snapshot".into());
         }
         let mut r = Reader::new(body);
@@ -765,22 +603,23 @@ impl Emulator for Core {
             frame.write_audio(&samples)?;
             return Ok(Step::Continue);
         }
-        let pads = [0, 1, 2, 3].map(|port| buttons(frame.joypad(port)));
         match &mut self.hardware {
             Hardware::Eight(m) => {
                 frame.copy_save_ram_into(&mut m.bus.board.save)?;
-                let host = Host {
-                    aim: aim(frame, 0),
-                    stick: STICK.map(|axis| frame.input(0, axis)),
-                    pointer: [0, 1].map(|axis| frame.input(0, TABLET[axis].0)),
-                    pen: frame.input(0, TABLET[2].0) != 0 || frame.input(0, TABLET[3].0) != 0,
-                };
-                m.frame([pads[0], pads[1]], host, &mut self.audio);
+                m.bus.plugs.update(|player| Host::read(frame, player));
+                let [second, _] = m.bus.plugs.players();
+                let pads = [0, second].map(|player| host::pad(frame, player));
+                m.frame(pads, Host::read(frame, 0), &mut self.audio);
                 frame.copy_save_ram_from(&m.bus.board.save)?;
             }
             Hardware::Sixteen(m) => {
-                m.aim([1, 2].map(|port| aim(frame, port)));
-                m.draw(tablet(frame, pads[0]));
+                let [first, second, third, fourth] = m.players();
+                m.bus.plugs.update(|player| Host::read(frame, player));
+                m.aim([second, second + 1].map(|player| host::aim(frame, player)));
+                if m.bus.pico.is_some() {
+                    m.draw(host::tablet(frame));
+                }
+                let pads = [first, second, third, fourth].map(|p| host::pad(frame, p));
                 frame.copy_save_ram_into(m.save_ram_mut())?;
                 m.frame(pads, &mut self.audio);
                 // Copying half a megabyte takes a while.

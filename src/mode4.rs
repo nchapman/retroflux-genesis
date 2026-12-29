@@ -331,7 +331,8 @@ impl Vdp {
     /// boundary still sees the line it started on.
     pub(crate) fn beam(&self) -> [i32; 2] {
         let line = i32::from(self.line()) - i32::from(self.crossed_line);
-        [i32::from(self.h_counter()), line]
+        // Only the latch for TH is late on the converter.
+        [i32::from(self.h_count(0)), line]
     }
 
     pub(crate) fn v_counter(&self) -> u8 {
