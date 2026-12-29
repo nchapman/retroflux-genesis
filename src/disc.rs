@@ -203,6 +203,23 @@ impl Disc {
         })
     }
 
+    /// What an empty drive has.
+    pub fn none() -> Self {
+        Self {
+            tracks: Vec::new(),
+            end: 0,
+            raw: false,
+            source: Source::Files {
+                files: Vec::new(),
+                extents: Vec::new(),
+            },
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
     /// A disc with one empty data track.
     #[cfg(test)]
     pub fn blank() -> Self {
@@ -257,11 +274,13 @@ impl Disc {
                 .and_then(|bytes| bytes.get(skip..skip + to.len()))
                 .map(|bytes| to.copy_from_slice(bytes))
                 .is_some(),
-            Source::Files { files, extents } => extents[0].is_some_and(|extent| {
-                let size = if self.raw { 2352 } else { 2048 };
-                let at = i64::from(block) * size + skip as i64;
-                read_at(&files[extent.file], at, to).is_ok()
-            }),
+            Source::Files { files, extents } => {
+                extents.first().copied().flatten().is_some_and(|extent| {
+                    let size = if self.raw { 2352 } else { 2048 };
+                    let at = i64::from(block) * size + skip as i64;
+                    read_at(&files[extent.file], at, to).is_ok()
+                })
+            }
         };
         if !read {
             to.fill(0);

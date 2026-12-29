@@ -49,6 +49,7 @@ mod genesis;
 mod gun;
 mod host;
 mod i2c;
+mod lock_on;
 mod m68k;
 mod machine;
 mod mapper;
@@ -104,6 +105,7 @@ const REGION: &str = "retroflux_genesis_region";
 const VIDEO: &str = "retroflux_genesis_video";
 const SMS_FM: &str = "retroflux_genesis_sms_fm";
 const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
+const LOCK_ON: &str = "retroflux_genesis_lock_on";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
 /// Marks a state whose digest gave up room to a Master System controller.
@@ -260,6 +262,7 @@ struct Startup<'a> {
     fifty: Option<bool>,
     sms_fm: Option<bool>,
     low_pass: bool,
+    lock_on: &'a str,
 }
 
 impl<'a> Startup<'a> {
@@ -271,6 +274,7 @@ impl<'a> Startup<'a> {
             fifty: None,
             sms_fm: None,
             low_pass: true,
+            lock_on: "disabled",
         };
         for &(key, value) in options {
             if !Core::OPTIONS
@@ -293,6 +297,7 @@ impl<'a> Startup<'a> {
                 VIDEO => startup.fifty = (value != "auto").then_some(value == "50hz"),
                 SMS_FM => startup.sms_fm = (value != "auto").then_some(value == "enabled"),
                 AUDIO_FILTER => startup.low_pass = value == "low-pass",
+                LOCK_ON => startup.lock_on = value,
                 _ => return Err("unknown Sega option".into()),
             }
         }
@@ -352,7 +357,11 @@ impl Core {
     }
 
     /// `image` pairs a dump with its lowercase file extension, if known.
-    fn build(image: Option<(&[u8], &str)>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
+    fn build(
+        image: Option<(&[u8], &str)>,
+        options: &[(&str, &str)],
+        firmware: Option<&Firmware<'_>>,
+    ) -> Result<Self, CoreError> {
         let startup = Startup::new(options)?;
         let system = startup.system;
         let (hardware, image) = match image {
@@ -360,6 +369,7 @@ impl Core {
             Some((bytes, extension)) => {
                 let decoded = media::decode(bytes, system, extension);
                 let rom = decoded.as_ref();
+                let mut image = *blake3::hash(rom).as_bytes();
                 let hw = match System::resolve(rom, system, extension)? {
                     System::Eight(model) => {
                         let kit = Kit::for_image(
@@ -375,7 +385,20 @@ impl Core {
                     System::Genesis => {
                         let region = startup.region.unwrap_or(Region::of_cartridge(rom));
                         let locale = Locale::new(region, startup.fifty);
-                        startup.console(Genesis::new(rom, locale, startup.six(rom)))
+                        let six = startup.six(rom);
+                        startup.console(if mcd::is_bios(rom) {
+                            Genesis::sega_cd(&mcd::cartridge_bios(rom), Disc::none(), locale, six)
+                        } else {
+                            let file = |name: &str| firmware?.get(name);
+                            let lock_on = lock_on::LockOn::choose(startup.lock_on, file)?;
+                            if let Some(device) = &lock_on {
+                                let mut both = blake3::Hasher::new();
+                                both.update(rom);
+                                device.identify(&mut both);
+                                image = *both.finalize().as_bytes();
+                            }
+                            Genesis::with_lock_on(rom, lock_on, locale, six)
+                        })
                     }
                     System::Pico => {
                         let region = startup.region.unwrap_or_else(|| pico::region(rom));
@@ -383,10 +406,24 @@ impl Core {
                         startup.console(Genesis::pico(rom, locale))
                     }
                 };
-                (hw, *blake3::hash(rom).as_bytes())
+                (hw, image)
             }
         };
         Ok(Self::new(hardware, image))
+    }
+}
+
+impl Core {
+    fn load_bytes(
+        content: Content<'_>,
+        options: &[(&str, &str)],
+        firmware: Option<&Firmware<'_>>,
+    ) -> Result<Self, CoreError> {
+        let image = match content {
+            Content::None => None,
+            Content::Bytes(bytes) => Some((bytes, "")),
+        };
+        Self::build(image, options, firmware)
     }
 }
 
@@ -467,17 +504,28 @@ impl Emulator for Core {
             default: "low-pass",
             values: &["low-pass", "disabled"],
         },
+        CoreOption {
+            key: LOCK_ON,
+            description: "Genesis lock-on device",
+            default: "disabled",
+            values: lock_on::CHOICES,
+        },
     ];
-    /// Only a disc from the same region needs each file.
+    /// Only a disc from the same region, or a lock-on device, needs each file.
     const FIRMWARE: &'static [FirmwareRequirement] = &[
         bios(Region::America),
         bios(Region::Japan),
         bios(Region::Europe),
+        lock_on::GENIE,
+        lock_on::REPLAY,
+        lock_on::PRO_REPLAY,
+        lock_on::KNUCKLES,
+        lock_on::KNUCKLES_CHIP,
     ];
     // Consoles are told apart by file name, and discs refer to other files.
     const NEED_FULLPATH: bool = true;
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] =
-        &[SYSTEM, PAD, REGION, VIDEO, SMS_FM, AUDIO_FILTER];
+        &[SYSTEM, PAD, REGION, VIDEO, SMS_FM, AUDIO_FILTER, LOCK_ON];
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         Self::load_configured(content, &[])
     }
@@ -491,20 +539,18 @@ impl Emulator for Core {
         if let Some(disc) = Disc::load(&content.file, path.as_deref(), &extension)? {
             return Self::build_cd(disc, options, &firmware);
         }
-        Self::build(Some((&media::read(content)?, &extension)), options)
+        let image = media::read(content)?;
+        Self::build(Some((&image, &extension)), options, Some(&firmware))
     }
     fn load_with_firmware(
         content: Content<'_>,
         options: &[(&str, &str)],
-        _firmware: Firmware<'_>,
+        firmware: Firmware<'_>,
     ) -> Result<Self, CoreError> {
-        Self::load_configured(content, options)
+        Self::load_bytes(content, options, Some(&firmware))
     }
     fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        match content {
-            Content::None => Self::build(None, options),
-            Content::Bytes(bytes) => Self::build(Some((bytes, "")), options),
-        }
+        Self::load_bytes(content, options, None)
     }
     fn av_info(&self) -> AvInfo {
         self.configured

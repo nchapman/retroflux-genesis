@@ -236,7 +236,8 @@ fn unusual_ram(rom: &[u8], checksums: (u16, u16)) -> bool {
 impl Mapper {
     /// The board of a cartridge that needs one, preparing the ROM for it.
     /// Also whether the board has RAM.
-    pub fn detect(rom: &mut Vec<u8>) -> Option<(Self, bool)> {
+    /// Its program only counts if it `runs`.
+    pub fn detect(rom: &mut Vec<u8>, runs: bool) -> Option<(Self, bool)> {
         let checksums = (
             u16::from_be_bytes([rom[0x18e], rom[0x18f]]),
             word_sum(&rom[0x200..]),
@@ -260,7 +261,7 @@ impl Mapper {
             for (page, shown) in (0..).zip(&mut board.pages).skip(SLOT) {
                 *shown = page;
             }
-        } else if !switches_pages(rom) && !unusual_ram(rom, checksums) {
+        } else if !(runs && switches_pages(rom)) && !unusual_ram(rom, checksums) {
             return None;
         }
         board.backed = ram.is_some();
@@ -1454,7 +1455,7 @@ mod tests {
             let mut r = Reader::new(&bytes);
             let restored = board.decode_mapper(&mut r).unwrap().unwrap();
             r.finish().unwrap();
-            board.restore_mapper(restored);
+            board.restore(0, Some(restored), None);
             assert_eq!(addresses.map(|a| byte(&mut board, a)), before);
 
             bytes[..PAGES].fill(0xb0);
@@ -1471,7 +1472,7 @@ mod tests {
         w.finish().unwrap();
         let decoded = board.decode_mapper(&mut Reader::new(&bytes));
         match decoded {
-            Ok(Some(snapshot)) => board.restore_mapper(snapshot),
+            Ok(Some(snapshot)) => board.restore(0, Some(snapshot), None),
             _ => return false,
         }
         true

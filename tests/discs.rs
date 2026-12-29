@@ -1,4 +1,5 @@
-//! Load CD images from real files, with the BIOS files that a frontend finds.
+//! Load CD images and cartridges from real files, with the BIOS and device
+//! files that a frontend finds.
 use native_retroflux_genesis::Core;
 use retroflux_sdk::{Content, CoreError, NativeSession};
 use retroflux_test_host::TestHost;
@@ -136,4 +137,55 @@ fn backup_memory_is_formatted_and_survives_a_reload() {
     host.reset().unwrap();
     host.run_frames(3).unwrap();
     assert_eq!(work_ram(&mut host)[1], 0x5a);
+}
+
+/// The same program as a BIOS, on a cartridge.
+fn cartridge(name: u8) -> Vec<u8> {
+    let mut rom = bios(name);
+    rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
+    rom
+}
+
+fn run_cartridge(
+    rom: &[u8],
+    option: &str,
+    files: &[(&str, &[u8])],
+) -> Result<TestHost<Core>, CoreError> {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("game.md");
+    std::fs::write(&path, rom).unwrap();
+    let options = [("retroflux_genesis_lock_on", option)];
+    let session = NativeSession::load_path(&path, &options, files)?;
+    let empty = TestHost::<Core>::load(Content::None)?;
+    let mut host = TestHost::from_session(session, empty.video, empty.audio, empty.av);
+    host.run_frames(3).unwrap();
+    Ok(host)
+}
+
+#[test]
+fn a_bios_on_a_cartridge_starts_with_an_empty_drive() {
+    let mut rom = cartridge(b'C');
+    rom[0x180..0x182].copy_from_slice(b"BR");
+    let mut host = run_cartridge(&rom, "disabled", &[]).unwrap();
+    assert_eq!(work_ram(&mut host)[0], b'C');
+    let save = host.save_ram().unwrap();
+    assert_eq!(save[CARTRIDGE], 0x5a, "the unit's backup cartridge works");
+}
+
+#[test]
+fn a_lock_on_device_needs_its_file_and_keeps_its_own_states() {
+    let device = &bios(b'G')[..0x8000];
+    let files = [("ggenie.bin", device)];
+    let error = run_cartridge(&cartridge(0), "game-genie", &[])
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("ggenie.bin"), "{error}");
+
+    let mut alone = run_cartridge(&cartridge(0), "disabled", &files).unwrap();
+    assert_eq!(work_ram(&mut alone)[0], 0);
+    let mut locked = run_cartridge(&cartridge(0), "game-genie", &files).unwrap();
+    assert_eq!(work_ram(&mut locked)[0], b'G');
+    let state = locked.capture_state().unwrap();
+    locked.restore_state(&state).unwrap();
+    assert!(alone.restore_state(&state).is_err());
 }

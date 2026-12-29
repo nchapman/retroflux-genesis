@@ -1,6 +1,7 @@
 //! Cartridge headers and physical board wiring. See NOTICE-Genesis-Plus-GX.md.
 use crate::{
     i2c::{Model, Port, Wiring},
+    lock_on::{self, LockOn},
     mapper::Open,
     mapper::{Cells, Mapper},
     model::Model as Console,
@@ -277,6 +278,8 @@ pub(crate) struct Linear {
     pub svp: Option<Box<Svp>>,
     /// A board that answers instead of everything above.
     pub mapper: Option<Box<Mapper>>,
+    /// A device between the board and the console.
+    pub lock_on: Option<Box<LockOn>>,
     /// What new save memory holds.
     pub erased: u8,
 }
@@ -295,10 +298,26 @@ fn erased(rom: &[u8]) -> u8 {
     }
 }
 
+/// The address lines that reach the ROM.
+fn mirror(product: &[u8], len: usize) -> usize {
+    if product == b"MK-1563" {
+        // The lock-on connector, not a ROM mirror, answers above 2 MiB.
+        0x3fffff
+    } else {
+        len.next_power_of_two() - 1
+    }
+}
+
 impl Linear {
     pub const POWER_BANKS: [u8; 7] = [1, 2, 3, 4, 5, 6, 7];
 
     pub fn new(rom: &[u8]) -> Self {
+        Self::wired(rom, true)
+    }
+
+    /// A cartridge's board. What its program does only gives the board away
+    /// if it `runs`.
+    fn wired(rom: &[u8], runs: bool) -> Self {
         let address = |i: usize| u32::from_be_bytes([0, rom[i + 1], rom[i + 2], rom[i + 3]]);
         let (start, end) = (address(0x1b4), address(0x1b8));
         let backup = &rom[0x1b0..0x1b2] == b"RA";
@@ -323,7 +342,7 @@ impl Linear {
         let erased = erased(rom);
         if serial.is_none() && !split && !j_cart && svp.is_none() {
             let mut image = rom.to_vec();
-            if let Some((mapper, has_ram)) = Mapper::detect(&mut image) {
+            if let Some((mapper, has_ram)) = Mapper::detect(&mut image, runs) {
                 return Self::with_mapper(image, mapper, has_ram, erased);
             }
         }
@@ -404,12 +423,7 @@ impl Linear {
             rom: rom.into(),
             direct_end,
             first_end: direct_end,
-            // The lock-on connector, not a ROM mirror, answers above 2 MiB.
-            mirror: if product == b"MK-1563" {
-                0x3fffff
-            } else {
-                rom.len().next_power_of_two() - 1
-            },
+            mirror: mirror(product, rom.len()),
             start,
             end,
             shift,
@@ -430,6 +444,7 @@ impl Linear {
             banks: (rom.len() == SSF_SIZE).then_some(Self::POWER_BANKS),
             save: vec![erased; size as usize].into_boxed_slice(),
             mapper: None,
+            lock_on: None,
             erased,
         }
     }
@@ -446,20 +461,76 @@ impl Linear {
         }
     }
 
-    /// Whether a mapper decodes this address.
+    /// A cartridge in a lock-on device.
+    pub fn with_lock_on(rom: &[u8], lock_on: LockOn) -> Self {
+        Self::wired(rom, lock_on.lower_half().is_none()).attach(lock_on)
+    }
+
+    fn attach(mut self, lock_on: LockOn) -> Self {
+        if let Some(lower) = lock_on.lower_half() {
+            // Boards with other parts play alone.
+            let simple = self.mapper.is_none() && self.svp.is_none() && self.banks.is_none();
+            if !simple || !self.can_start_elsewhere() || self.rom.len() > 0x400000 {
+                return self;
+            }
+            let upper = (lower.len() as u32..0x400000).map(|addr| self.rom_byte(addr));
+            self.rom = lower.iter().copied().chain(upper).collect();
+            self.mirror = self.rom.len() - 1;
+            let own = lower.len();
+            self.first_end = if self.serial.is_none() && !self.save.is_empty() {
+                own.min((self.start & !0xffff) as usize)
+            } else {
+                own
+            };
+        }
+        self.lock_on = Some(Box::new(lock_on));
+        self.find_direct_end();
+        self
+    }
+
+    /// Whether a mapper or a lock-on device decodes this address.
     pub fn is_mapped(&self, addr: u32) -> bool {
-        self.mapper.is_some() && matches!(addr, 0..=0x9fffff | 0xa13000..=0xa130ff)
+        (self.mapper.is_some() && matches!(addr, 0..=0x9fffff | 0xa13000..=0xa130ff))
+            || self.lock_on.as_ref().is_some_and(|l| l.covers(addr))
+    }
+
+    /// Work out how much ROM is always in its usual place.
+    fn find_direct_end(&mut self) {
+        self.direct_end = if self.lock_on.as_ref().is_some_and(|l| l.covers_start()) {
+            0
+        } else if let Some(mapper) = &self.mapper {
+            mapper.direct_end()
+        } else if self.control > LATCH {
+            0
+        } else {
+            self.first_end
+        };
+    }
+
+    /// Whether a lock-on device takes a write.
+    pub fn lock_on_write(&mut self, addr: u32, value: u16, word: bool) -> bool {
+        let Some(lock_on) = &mut self.lock_on else {
+            return false;
+        };
+        let taken = lock_on.write(addr, value, word, &mut self.rom);
+        self.find_direct_end();
+        taken
     }
 
     /// An error if the board leaves the bus alone. Reads can switch pages.
     pub fn mapped_read(&mut self, addr: u32, word: bool, pad: u16) -> Result<u16, Open> {
+        if let Some(lock_on) = &self.lock_on
+            && lock_on.covers(addr)
+        {
+            return Ok(lock_on.read(addr, word));
+        }
         let mapper = self.mapper.as_mut().ok_or(Open::Bus)?;
         let mut cells = Cells {
             rom: &mut self.rom,
             ram: &mut self.save,
         };
         let value = mapper.read(addr, word, &mut cells, pad);
-        self.direct_end = mapper.direct_end();
+        self.find_direct_end();
         value
     }
 
@@ -470,7 +541,7 @@ impl Linear {
                 ram: &mut self.save,
             };
             mapper.write(addr, value, word, &mut cells);
-            self.direct_end = mapper.direct_end();
+            self.find_direct_end();
         }
     }
 
@@ -482,17 +553,20 @@ impl Linear {
         if let Some(svp) = &mut self.svp {
             svp.reset();
         }
+        if let Some(lock_on) = &mut self.lock_on {
+            lock_on.reset(&mut self.rom);
+        }
         if let Some(mapper) = &mut self.mapper {
             mapper.reset();
-            self.direct_end = mapper.direct_end();
         } else {
-            self.set_control(self.control & LATCH);
+            self.control &= LATCH;
         }
+        self.find_direct_end();
     }
 
     pub fn set_control(&mut self, control: u8) {
         self.control = control;
-        self.direct_end = if control > LATCH { 0 } else { self.first_end };
+        self.find_direct_end();
     }
 
     pub fn encode_mapper(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
@@ -508,10 +582,31 @@ impl Linear {
         self.mapper.as_ref().map(|m| m.decode(r)).transpose()
     }
 
-    pub fn restore_mapper(&mut self, (mapper, changed): (Mapper, &[u8])) {
-        mapper.restore_rom(&mut self.rom, changed);
-        self.direct_end = mapper.direct_end();
-        self.mapper = Some(Box::new(mapper));
+    pub fn decode_lock_on(
+        &self,
+        r: &mut Reader<'_>,
+    ) -> retroflux_state::Result<Option<lock_on::Device>> {
+        self.lock_on.as_ref().map(|l| l.decode(r)).transpose()
+    }
+
+    pub fn restore(
+        &mut self,
+        control: u8,
+        mapper: Option<(Mapper, &[u8])>,
+        device: Option<lock_on::Device>,
+    ) {
+        self.control = control;
+        if let Some(lock_on) = &mut self.lock_on {
+            lock_on.release(&mut self.rom);
+        }
+        if let Some((mapper, changed)) = mapper {
+            mapper.restore_rom(&mut self.rom, changed);
+            self.mapper = Some(Box::new(mapper));
+        }
+        if let (Some(lock_on), Some(device)) = (&mut self.lock_on, device) {
+            lock_on.restore(device, &mut self.rom);
+        }
+        self.find_direct_end();
     }
 
     /// An empty slot.
@@ -535,7 +630,7 @@ impl Linear {
     pub fn restore_svp(&self, r: &mut Reader<'_>) -> retroflux_state::Result<Option<Box<Svp>>> {
         self.svp
             .as_ref()
-            .map(|_| Svp::decode(&self.rom, r).map(Box::new))
+            .map(|svp| svp.decode(r).map(Box::new))
             .transpose()
     }
 
@@ -600,7 +695,9 @@ impl Linear {
     #[cfg(feature = "diagnostics")]
     pub fn location(&self, addr: u32) -> retroflux_sdk::Location {
         use crate::diagnostics::location;
-        if let Some(mapper) = &self.mapper {
+        if self.lock_on.as_ref().is_some_and(|l| l.covers(addr)) {
+            location("lock-on", addr as usize & 0xfffff)
+        } else if let Some(mapper) = &self.mapper {
             mapper.location(addr)
         } else if self.serial_reads(addr) {
             location("i2c", 0)
@@ -630,12 +727,23 @@ impl Linear {
             return;
         }
         match addr & 0xff {
-            page @ 0..0x60 if self.can_start_elsewhere() => {
+            page @ 0..0x60 if self.can_start_elsewhere() && !self.is_lower_half_replaced() => {
                 self.set_control(self.control & LATCH | (page as u8) << 2);
             }
-            0x60..=0xf1 => self.control = self.control & !LATCH | value & LATCH,
+            0x60..=0xf1 => {
+                self.control = self.control & !LATCH | value & LATCH;
+                if let Some(lock_on) = &mut self.lock_on {
+                    lock_on.latch(value);
+                }
+            }
             _ => (),
         }
+    }
+
+    fn is_lower_half_replaced(&self) -> bool {
+        self.lock_on
+            .as_ref()
+            .is_some_and(|l| l.lower_half().is_some())
     }
 
     fn can_start_elsewhere(&self) -> bool {
@@ -682,6 +790,11 @@ impl Linear {
     }
 
     pub fn read(&self, addr: u32) -> u8 {
+        if let Some(lock_on) = &self.lock_on
+            && lock_on.covers(addr)
+        {
+            return lock_on.peek(addr);
+        }
         if let Some(mapper) = &self.mapper {
             return mapper.peek(addr, &self.rom, &self.save).unwrap_or(0xff);
         }
@@ -698,6 +811,10 @@ impl Linear {
             Some(Cell::Bank(i)) => return self.bank[i],
             None => {}
         }
+        self.rom_byte(addr)
+    }
+
+    fn rom_byte(&self, addr: u32) -> u8 {
         self.rom_offset(addr)
             .map_or(0xff, |i| match self.rom.get(i) {
                 Some(&byte) => byte,

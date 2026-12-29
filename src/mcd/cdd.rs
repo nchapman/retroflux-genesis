@@ -1,8 +1,7 @@
 //! CD drive and its controller, from GX cdd.c. See the parent module for its
 //! license.
 //!
-//! The digital filters of other models, which scale the fader differently,
-//! and subchannel data aren't emulated.
+//! Subchannel data isn't emulated.
 use super::Io;
 use crate::{
     disc::{Disc, FRAMES, Kind as TrackKind},
@@ -36,6 +35,7 @@ mod status {
     pub const PAUSE: u8 = 4;
     pub const OPEN: u8 = 5;
     pub const TOC: u8 = 9;
+    pub const EMPTY: u8 = 11;
     pub const END: u8 = 12;
 }
 /// What the reply describes when the drive has nothing to report.
@@ -93,9 +93,19 @@ fn time(blocks: i32) -> [i32; 3] {
     [blocks / 75 / 60, blocks / 75 % 60, blocks % 75]
 }
 
+/// What a drive that has stopped reports.
+fn at_rest(disc: &Disc) -> u8 {
+    if disc.is_none() {
+        status::EMPTY
+    } else {
+        status::TOC
+    }
+}
+
 impl Cdd {
-    pub fn reset(&mut self, clock: u64, now: u64) {
+    pub fn reset(&mut self, clock: u64, now: u64, disc: &Disc) {
         *self = Self {
+            status: at_rest(disc),
             clock: (clock as i64 - now as i64) * 3,
             stream: std::mem::take(&mut self.stream),
             ..Self::default()
@@ -384,7 +394,7 @@ impl Io {
     pub(super) fn cdd_command(&mut self) {
         match self.gate.get8(0x42) & 15 {
             0 => self.reply_status(),
-            1 | 12 => return self.park(status::TOC, status::STOP),
+            1 | 12 => return self.park(at_rest(&self.disc), status::STOP),
             2 => {
                 if !self.reply_contents() {
                     return;
@@ -501,12 +511,28 @@ impl State for Cdd {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::*, *};
 
     #[test]
     fn positions_split_into_decimal_digits() {
         assert_eq!(time(61 * 75 + 9), [1, 1, 9]);
         assert_eq!(digits(59), 0x0509);
         assert_eq!(bcd(74), 0x74);
+    }
+
+    #[test]
+    fn a_stopped_drive_tells_whether_it_has_a_disc() {
+        for (disc, status) in [(Disc::none(), status::EMPTY), (Disc::blank(), status::TOC)] {
+            let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], disc, Default::default());
+            let mut report = |command| {
+                mcd.io.gate.set8(0x42, command);
+                mcd.io.cdd_command();
+                mcd.io.gate.set8(0x42, 0);
+                mcd.io.cdd_command();
+                mcd.io.gate.get8(0x38)
+            };
+            // At power-on, then after both commands that stop it.
+            assert_eq!([0, 1, 12].map(&mut report), [status; 3]);
+        }
     }
 }

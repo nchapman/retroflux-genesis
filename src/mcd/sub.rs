@@ -189,7 +189,7 @@ impl Io {
                 self.gate.set8(4, value & 7);
                 self.dma_redirect(at);
             }
-            0x05 => self.gate.set8(5, value & 15),
+            0x05 => self.gate.set8(5, value & self.model.registers()),
             0x07 => self.cdc_write(value, at),
             0x0e | 0x0f => self.set_register(0x0e, value.into(), at),
             0x30 | 0x31 => self.set_register(0x30, value.into(), at),
@@ -220,7 +220,8 @@ impl Io {
             }
             0x02 => self.memory_mode(low, at),
             0x04 => {
-                self.gate.set(4, value & 0x070f);
+                let registers = 0x0700 | u16::from(self.model.registers());
+                self.gate.set(4, value & registers);
                 self.dma_redirect(at);
             }
             0x06 => self.cdc_write(low, at),
@@ -247,7 +248,11 @@ impl Io {
                 self.gate.merge8(0, 0x80, low << 5);
                 self.gate.pending &= 0xfd | low;
             }
-            0x34 => self.cdd.fade_to(value >> 4),
+            0x34 => {
+                if let Some(volume) = self.model.volume(value) {
+                    self.cdd.fade_to(volume);
+                }
+            }
             0x36 => self.gate.set8(0x37, low & 4),
             0x4a => {
                 self.gate.set(a, 0);

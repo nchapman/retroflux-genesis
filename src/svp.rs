@@ -81,6 +81,10 @@ impl Svp {
         let program = (0..0x10000)
             .map(|i| if i < IRAM { 0 } else { rom_word(rom, i) })
             .collect();
+        Self::with_program(program)
+    }
+
+    fn with_program(program: Box<[u16]>) -> Self {
         Self {
             program,
             dram: vec![0; DRAM].into_boxed_slice(),
@@ -99,6 +103,11 @@ impl Svp {
             status: 0,
             cycles: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub fn program_word(&self, address: usize) -> u16 {
+        self.program[address]
     }
 
     /// Restart the program. Memory and the other registers survive.
@@ -656,9 +665,10 @@ macro_rules! registers {
                 Ok(())
             }
 
-            /// The program ROM is not in the state, so it comes from `rom`.
-            pub fn decode(rom: &[u8], r: &mut Reader<'_>) -> Result<Self> {
-                let mut svp = Self::new(rom);
+            /// The program ROM is not in the state. It is this one's, since
+            /// the cartridge's can have a Game Genie's codes in it.
+            pub fn decode(&self, r: &mut Reader<'_>) -> Result<Self> {
+                let mut svp = Self::with_program(self.program.clone());
                 for word in svp.program[..IRAM].iter_mut().chain(&mut svp.dram) {
                     *word = r.read()?;
                 }

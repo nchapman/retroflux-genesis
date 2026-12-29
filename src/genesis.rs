@@ -12,6 +12,7 @@ use crate::{
     controller::{Device, Plugs},
     disc::Disc,
     gun::{Aim, Gun},
+    lock_on::LockOn,
     m68k::{self, M68k},
     mapper::Open,
     mcd::{self, Mcd},
@@ -93,9 +94,23 @@ const IO: [u8; 16] = [0xa0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xfb, 0, 0
 
 impl Genesis {
     pub fn new(rom: &[u8], locale: impl Into<Locale>, six: bool) -> Self {
+        Self::with_lock_on(rom, None, locale, six)
+    }
+
+    /// A console with a device between it and the cartridge.
+    pub fn with_lock_on(
+        rom: &[u8],
+        lock_on: Option<LockOn>,
+        locale: impl Into<Locale>,
+        six: bool,
+    ) -> Self {
         let locale = locale.into();
         let gun = Gun::installed(rom);
-        let mut console = Self::build(Linear::new(rom), gun, None, locale, six);
+        let board = match lock_on {
+            Some(lock_on) => Linear::with_lock_on(rom, lock_on),
+            None => Linear::new(rom),
+        };
+        let mut console = Self::build(board, gun, None, locale, six);
         // The line that an expansion unit pulls down is high.
         console.bus.io[0] = locale.region.version() | 0x20;
         console
@@ -559,6 +574,12 @@ impl Genesis {
                 .mapper
                 .as_ref()
                 .map_or(0, |m| m.state_bytes())
+            + self
+                .bus
+                .board
+                .lock_on
+                .as_ref()
+                .map_or(0, |l| l.state_bytes())
             + self.bus.pico.as_ref().map_or(0, |_| Pico::SIZE)
             + self.bus.mcd.as_ref().map_or(0, |_| Mcd::SIZE)
     }
@@ -598,6 +619,9 @@ impl Genesis {
             svp.encode(w)?;
         }
         b.board.encode_mapper(w)?;
+        if let Some(lock_on) = &b.board.lock_on {
+            lock_on.encode(w)?;
+        }
         if let Some(pico) = &b.pico {
             pico.encode(w)?;
         }
@@ -669,6 +693,7 @@ impl Genesis {
         }
         let svp = self.bus.board.restore_svp(&mut r)?;
         let mapper = self.bus.board.decode_mapper(&mut r)?;
+        let lock_on = self.bus.board.decode_lock_on(&mut r)?;
         let pico = match &self.bus.pico {
             Some(pico) => Some(pico.decode(&mut r)?),
             None => None,
@@ -724,10 +749,7 @@ impl Genesis {
         b.bank = bank;
         b.request = request;
         b.released = released;
-        b.board.set_control(control);
-        if let Some(mapper) = mapper {
-            b.board.restore_mapper(mapper);
-        }
+        b.board.restore(control, mapper, lock_on);
         b.board.banks = banks;
         b.board.serial = serial;
         b.board.bank.copy_from_slice(cells);
@@ -960,7 +982,7 @@ impl Bus {
             self.ram[usize::from(i.wrapping_add(1))],
         ])
     }
-    fn data_word(&self, a: u32) -> u16 {
+    pub(crate) fn data_word(&self, a: u32) -> u16 {
         if let Some(word) = self.board.direct_word(a) {
             return word;
         }
@@ -1190,7 +1212,7 @@ impl Bus {
         }
     }
     // Word operations can use byte handlers without issuing extra attempts.
-    fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
+    pub(crate) fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
         if self.is_mapped(a) {
             return match self.board.mapped_read(a, false, self.input[0]) {
@@ -1236,8 +1258,11 @@ impl Bus {
             self.probe.store(at, address, before, after);
         }
     }
-    fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
+    pub(crate) fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
+        if self.board.lock_on_write(a, v.into(), false) {
+            return;
+        }
         if self.is_mapped(a) {
             return self.board.mapped_write(a, v.into(), false);
         }
@@ -1434,6 +1459,7 @@ impl m68k::Bus for Bus {
                 self.ram[usize::from(i.wrapping_add(1))] = low;
             }
             0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write(at, a, v),
+            _ if self.board.lock_on_write(a, v, true) => (),
             _ if self.is_mapped(a) => self.board.mapped_write(a, v, true),
             // One strobe, which cartridges tell apart by its address.
             0xa13000..=0xa130ff if self.pico.is_none() => {

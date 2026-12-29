@@ -28,7 +28,6 @@ const BLOCK: usize = 2352;
 const CYCLES_PER_BYTE: i64 = 16;
 /// How long the decoder interrupt stays asserted.
 const DECODER_CYCLES: u64 = 267_000;
-const ADDRESS: u8 = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -360,7 +359,7 @@ impl Io {
     fn next_register(&mut self) {
         let register = self.gate.get8(5);
         if register != 0 {
-            self.gate.set8(5, (register + 1) & ADDRESS);
+            self.gate.set8(5, (register + 1) & self.model.registers());
         }
     }
 
@@ -553,6 +552,21 @@ mod tests {
         mcd.io.gate.set8(4, READY | 3);
         mcd.io.write16(0, 0xff8008, 0);
         assert_eq!(mcd.io.cdc.count, 96);
+    }
+
+    #[test]
+    fn later_units_have_more_registers() {
+        for (name, registers) in [(b"MEGA-CD BOOT ROM", 16), (b"CDX BOOT ROM    ", 32)] {
+            let mut bios = vec![0; BIOS_BYTES];
+            bios[0x120..0x130].copy_from_slice(name);
+            let mut mcd = Mcd::new(&bios, Disc::blank(), Default::default());
+            mcd.io.write8(0, 0xff8005, 0xff);
+            assert_eq!(mcd.io.gate.get8(5), registers - 1);
+            mcd.io.write16(0, 0xff8004, 0xff);
+            assert_eq!(mcd.io.gate.get8(5), registers - 1);
+            mcd.io.cdc_write(0, 0);
+            assert_eq!(mcd.io.gate.get8(5), 0, "it wraps");
+        }
     }
 
     /// The bank is chosen as the transfer starts, whenever the swap comes.

@@ -67,6 +67,11 @@ description = "Compare random programs on special cartridge boards; -- --count N
 depends = ["build:export"]
 run = "python3 -B tools/fuzz_boards.py"
 
+[tasks."fuzz:lock-on"]
+description = "Compare random programs in lock-on devices; -- --count N --seed N"
+depends = ["build:export"]
+run = "python3 -B tools/fuzz_lock_on.py"
+
 [tasks."fuzz:controllers"]
 description = "Compare random use of the controller ports by each device; -- --count N --seed N"
 depends = ["build:export"]

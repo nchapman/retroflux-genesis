@@ -12,6 +12,7 @@ mod console;
 mod gate;
 mod gfx;
 mod memory;
+mod model;
 mod pcm;
 mod sub;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use cdc::Cdc;
 use cdd::Cdd;
 use gate::Gate;
 use gfx::Gfx;
+use model::Model;
 use pcm::Pcm;
 use retroflux_state::{Reader, State, Writer};
 
@@ -44,6 +46,19 @@ pub(crate) const fn bios_name(region: Region) -> &'static str {
 }
 
 pub(crate) const BIOS_BYTES: usize = 0x20000;
+
+/// Whether a cartridge is a copy of a unit's BIOS.
+pub(crate) fn is_bios(rom: &[u8]) -> bool {
+    rom.len() <= 0x800000 && rom[0x180..].starts_with(b"BR")
+}
+
+/// The part of such a cartridge that a unit would have.
+pub(crate) fn cartridge_bios(rom: &[u8]) -> Vec<u8> {
+    let mut bios = rom[..rom.len().min(BIOS_BYTES)].to_vec();
+    bios.resize(BIOS_BYTES, 0xff);
+    bios
+}
+
 const PRG_BYTES: usize = 0x80000;
 const WORD_BYTES: usize = 0x40000;
 
@@ -60,6 +75,7 @@ pub(crate) struct Mcd {
 /// Everything on the sub CPU's bus.
 pub(crate) struct Io {
     timing: Timing,
+    model: Model,
     gate: Gate,
     cdc: Cdc,
     cdd: Cdd,
@@ -114,6 +130,7 @@ const HINT: usize = 0x72;
 
 impl Mcd {
     pub fn new(bios: &[u8], disc: Disc, timing: Timing) -> Self {
+        let model = Model::of(bios);
         let mut bios: Box<[u8]> = bios.into();
         bios[HINT - 2..HINT + 2].fill(0xff);
         let mut save = vec![0; cartridge::SAVE_BYTES].into_boxed_slice();
@@ -122,6 +139,7 @@ impl Mcd {
             cpu: SubM68k::default(),
             io: Io {
                 timing,
+                model,
                 gate: Gate::default(),
                 cdc: Cdc::default(),
                 cdd: Cdd::default(),
@@ -453,7 +471,7 @@ impl Io {
         gate.pending = 0;
         gate.main_poll = Default::default();
         gate.sub_poll = Default::default();
-        self.cdd.reset(self.gate.clock, now);
+        self.cdd.reset(self.gate.clock, now, &self.disc);
         self.cdc_reset();
         self.gfx.at = now;
         let frame = self.timing.cd_frame();

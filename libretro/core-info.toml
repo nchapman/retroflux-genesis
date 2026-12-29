@@ -20,3 +20,28 @@ required = false
 name = "bios_CD_E.bin"
 description = "Sega CD BIOS for European discs"
 required = false
+
+[[firmware]]
+name = "ggenie.bin"
+description = "Game Genie ROM (32 KiB)"
+required = false
+
+[[firmware]]
+name = "areplay_32k.bin"
+description = "Action Replay ROM (32 KiB)"
+required = false
+
+[[firmware]]
+name = "areplay_64k.bin"
+description = "Pro Action Replay ROM (64 KiB)"
+required = false
+
+[[firmware]]
+name = "sk.bin"
+description = "Sonic & Knuckles ROM (2 MiB)"
+required = false
+
+[[firmware]]
+name = "sk2chip.bin"
+description = "Sonic & Knuckles ROM for Sonic 2 (256 KiB)"
+required = false

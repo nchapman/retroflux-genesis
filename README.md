@@ -54,6 +54,10 @@ Open a `.chd`, a `.cue` with its `.bin` or `.wav` files, a lone `.iso` or
 zipped discs first. There is no way to change discs during play, so a set
 stops where it asks for the next one.
 
+A cartridge dump of a BIOS (`.md` or `.bin`) starts with an empty drive, to play
+with its CD player. BIOS files from the Wondermega, X'Eye and CDX work too, with
+their own volume control.
+
 Save RAM holds the console's 8 KiB, then a 512 KiB backup cartridge. The
 following aren't supported: 32X discs, CD graphics, Ogg audio, and a cartridge
 running alongside a disc.
@@ -70,6 +74,7 @@ Set these core options before loading a cartridge:
 | `retroflux_genesis_video` (**main only**, not v0.2.1) | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |
 | `retroflux_genesis_sms_fm` (**main only**, not v0.2.1) | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
 | `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
+| `retroflux_genesis_lock_on` (**main only**, not v0.2.1) | `disabled` (default), `game-genie`, `action-replay`, `sonic-and-knuckles`; see [Lock-on devices](#lock-on-devices) |
 
 On Genesis, switch either port during play to MD Joypad 3 Button (257) or
 6 Button (513). RetroPad (1) returns that port to the startup choice.
@@ -164,6 +169,31 @@ Apart from *VS Puyo Puyo Sun*, these are tested with generated ROMs against
 Genesis Plus GX, not with the games. Three things that it supports are missing:
 the MegaSD's extra features, MP3 music from cartridges with a YX5200 chip (they
 play without it) and Sega's license screen before a game.
+
+## Lock-on devices
+
+On `main`, a Genesis cartridge can go through another device. Put your own copy
+of its ROM in the frontend's system folder, then choose it with
+`retroflux_genesis_lock_on`:
+
+| Device | Files |
+| --- | --- |
+| `game-genie` | `ggenie.bin` (32 KiB) |
+| `action-replay` | `areplay_64k.bin` for a Pro, or `areplay_32k.bin` for the first model |
+| `sonic-and-knuckles` | `sk.bin` (2 MiB) and `sk2chip.bin` (256 KiB, *Sonic 2*'s changes) |
+
+Genesis Plus GX calls either Action Replay file `areplay.bin`: copy it to the
+name for its size. **If any of these files has another size, no game loads
+until you remove it.**
+
+- Enter Game Genie codes on its own screen. Reset returns there.
+- The Action Replay starts games but doesn't apply its codes, because its switch
+  is off, as in Genesis Plus GX for libretro.
+- *Sonic & Knuckles* takes ordinary cartridges up to 4 MiB. Those on special
+  boards play alone.
+
+Save states only load with the same device and the same ROM in it. Save files
+don't depend on the device.
 
 ## Build and test
 

@@ -33,6 +33,8 @@ window and at the first event that must stop it.
   Investigate any more than that.
 - `mise run fuzz:boards` does the same with random programs on every special
   Genesis cartridge board. All of them match.
+- `mise run fuzz:lock-on` does the same with made-up ROMs for each lock-on
+  device. All of them match.
 - `mise run fuzz:controllers` does the same with random reads and writes to the
   controller ports, for random pairs of controllers. It skips a few cases where
   the reference core confuses two controllers. Recordings cannot hold mouse,
