@@ -35,6 +35,9 @@ window and at the first event that must stop it.
   Genesis cartridge board. All of them match.
 - `mise run fuzz:lock-on` does the same with made-up ROMs for each lock-on
   device. All of them match.
+- `mise run fuzz:mode-1` does the same with cartridges that use a Sega CD, with
+  random data as its BIOS and an empty drive. All of them match. The program
+  lists what it leaves out because the reference core gets it wrong.
 - `mise run fuzz:controllers` does the same with random reads and writes to the
   controller ports, for random pairs of controllers. It skips a few cases where
   the reference core confuses two controllers. Recordings cannot hold mouse,

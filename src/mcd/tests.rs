@@ -253,3 +253,163 @@ fn a_parked_cpu_unmasks_a_transfer_interrupt_on_time() {
     let main = [0x3039, 0x00a1, 0x2008, 0x60f8];
     unmasks_exactly(&main, 1 << 5, &UNMASK, |io| io.send_to_main(2000));
 }
+
+/// A console that starts from a cartridge with a unit below it.
+fn beside_cartridge(main: &[u16], bios: &[u8]) -> Genesis {
+    cartridge_with(&[(0x200, main)], bios)
+}
+
+fn cartridge_with(program: &[(usize, &[u16])], bios: &[u8]) -> Genesis {
+    let mut rom = vec![0; 0x20_0000];
+    let start = [0x00ff, 0xfe00, 0, 0x200];
+    for (at, words) in [(0, &start[..])].iter().chain(program) {
+        for (bytes, word) in rom[*at..].as_chunks_mut::<2>().0.iter_mut().zip(*words) {
+            *bytes = word.to_be_bytes();
+        }
+    }
+    let mut console = Genesis::new(&rom, Region::America, false);
+    console.attach_cd(bios, Disc::none());
+    console
+}
+
+#[test]
+fn a_cartridge_finds_the_unit_above_it() {
+    let mut bios = vec![0; BIOS_BYTES];
+    bios[0x300..0x302].copy_from_slice(&[0x12, 0x34]);
+    let main = [
+        0x13fc, 2, 0x00a1, 0x2001, // MOVE.B #2,$a12001: take the sub CPU's bus
+        0x33fc, 0x5678, 0x0042, 0x0000, // MOVE.W #$5678,$420000
+        0x33fc, 0x9abc, 0x0060, 0x0002, // MOVE.W #$9abc,$600002
+        0x33f9, 0x0040, 0x0300, 0x00ff, 0, // MOVE.W $400300,$ff0000
+        0x33f9, 0x0044, 0x0300, 0x00ff, 2, // MOVE.W $440300,$ff0002
+        0x33f9, 0x0046, 0x0000, 0x00ff, 4, // MOVE.W $460000,$ff0004
+        0x33f9, 0x0064, 0x0002, 0x00ff, 6, // MOVE.W $640002,$ff0006
+        0x33f9, 0x0000, 0x0200, 0x00ff, 8, // MOVE.W $200,$ff0008
+        0x60fe,
+    ];
+    let mut console = beside_cartridge(&main, &bios);
+    run(&mut console, 1);
+
+    let expected = [0x12, 0x34, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0x13, 0xfc];
+    assert_eq!(console.bus.ram[..10], expected);
+    let unit = &console.bus.mcd.as_ref().unwrap().io;
+    assert_eq!(unit.prg[..2], [0x56, 0x78]);
+    assert_eq!(unit.word[2..4], [0x9a, 0xbc]);
+}
+
+/// Transfer three words from an address to video RAM and read them back.
+fn transferred(from: u32) -> [u8; 6] {
+    let half = from >> 1;
+    let register = |number: u16, value: u32| 0x8000 | number << 8 | (value & 0xff) as u16;
+    let mut main = vec![
+        0x33fc, 0x1111, 0x0060, 0x0000, // MOVE.W #$1111,$600000
+        0x33fc, 0x2222, 0x0060, 0x0002, // MOVE.W #$2222,$600002
+        0x4bf9, 0x00c0, 0x0004, // LEA $c00004,A5
+    ];
+    for value in [
+        register(1, 0x14),
+        register(15, 2),
+        register(19, 3),
+        register(20, 0),
+        register(21, half),
+        register(22, half >> 8),
+        register(23, half >> 16),
+        0x4000,
+        0x0080,
+        0,
+        0,
+    ] {
+        main.extend([0x3abc, value]); // MOVE.W #value,(A5)
+    }
+    for at in [0, 2, 4] {
+        main.extend([0x33f9, 0x00c0, 0, 0x00ff, at]); // MOVE.W $c00000,$ff0000+at
+    }
+    main.push(0x60fe);
+    let mut console = beside_cartridge(&main, &vec![0; BIOS_BYTES]);
+    run(&mut console, 2);
+    console.bus.ram[..6].try_into().unwrap()
+}
+
+#[test]
+fn only_transfers_from_the_units_word_ram_arrive_late() {
+    let program = [0x33, 0xfc, 0x11, 0x11, 0x00, 0x60];
+    assert_eq!(transferred(0x200), program);
+    // The first word is whatever was on the bus.
+    assert_eq!(transferred(0x600000)[2..], [0x11, 0x11, 0x22, 0x22]);
+}
+
+#[test]
+fn a_unit_below_a_cartridge_has_no_backup_cartridge() {
+    let console = beside_cartridge(&[0x60fe], &vec![0; BIOS_BYTES]);
+    assert_eq!(console.save_sizes()[1], 0x2000);
+}
+
+#[test]
+fn a_snapshot_of_a_cartridge_and_a_unit_continues_exactly() {
+    // The sub CPU's program goes to $420000.
+    let mut main = MAIN;
+    main[8] = 0x0042;
+    let program: [(usize, &[u16]); 3] = [(0x200, &main), (0x300, &[1, 0, 0, 0x40]), (0x340, &SUB)];
+    let start = || cartridge_with(&program, &vec![0; BIOS_BYTES]);
+    let mut console = start();
+    run(&mut console, 5);
+    assert!(exchanges(&console) > 1000, "{}", exchanges(&console));
+    let state = snapshot(&console);
+    let mut other = start();
+    other.restore(Reader::new(&state)).unwrap();
+    assert!(run(&mut other, 2) == run(&mut console, 2));
+    assert!(snapshot(&other) == snapshot(&console));
+}
+
+#[test]
+fn a_byte_of_the_stopwatch_moves() {
+    let main = [
+        0x13f9, 0x00a1, 0x200d, 0x00ff, 0, // MOVE.B $a1200d,$ff0000
+        0x303c, 0x0100, // MOVE.W #$100,D0
+        0x51c8, 0xfffe, // DBRA D0,self
+        0x13f9, 0x00a1, 0x200d, 0x00ff, 1, // MOVE.B $a1200d,$ff0001
+        0x60fe,
+    ];
+    let mut console = build(&main, &[]);
+    run(&mut console, 1);
+    assert_ne!(console.bus.ram[0], console.bus.ram[1]);
+}
+
+#[test]
+fn a_unit_covers_the_top_of_a_large_cartridge() {
+    let mut rom = vec![0x77; 0x60_0000];
+    rom[..512].fill(0);
+    let mut console = Genesis::new(&rom, Region::America, false);
+    assert_eq!(console.bus.data_word(0x40_0300), 0x7777);
+    console.attach_cd(&vec![0x22; BIOS_BYTES], Disc::none());
+    assert_eq!(console.bus.data_word(0x3f_fffe), 0x7777);
+    assert_eq!(console.bus.data_word(0x40_0300), 0x2222);
+    assert_eq!(console.bus.read_byte(0, 0x40_0300, 0), 0x22);
+}
+
+#[test]
+fn a_unit_keeps_running_when_its_cartridge_restarts() {
+    // Only start the sub CPU if it isn't running.
+    let mut main = vec![0x0839, 0, 0x00a1, 0x2001, 0x6650]; // BTST #0,$a12001; BNE
+    main.extend(MAIN);
+    main[5 + 8] = 0x0042;
+    main.extend([0x33fc, 1, 0x00ff, 2, 0x60fe]); // MOVE.W #1,$ff0002; BRA self
+    let count = [0x5278, 0x1000, 0x60fa]; // ADDQ.W #1,$1000; BRA
+    let program: [(usize, &[u16]); 3] =
+        [(0x200, &main), (0x300, &[1, 0, 0, 0x40]), (0x340, &count)];
+    let mut console = cartridge_with(&program, &vec![0; BIOS_BYTES]);
+    let counted = |console: &Genesis| {
+        let prg = &console.bus.mcd.as_ref().unwrap().io.prg;
+        u16::from_be_bytes([prg[0x1000], prg[0x1001]])
+    };
+    run(&mut console, 1);
+    let before = counted(&console);
+    assert!(before > 0);
+    assert_eq!(console.bus.ram[3], 0);
+
+    console.reset();
+    run(&mut console, 1);
+
+    assert_eq!(console.bus.ram[3], 1, "the cartridge starts again");
+    assert!(counted(&console) > before);
+}

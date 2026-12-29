@@ -189,3 +189,97 @@ fn a_lock_on_device_needs_its_file_and_keeps_its_own_states() {
     locked.restore_state(&state).unwrap();
     assert!(alone.restore_state(&state).is_err());
 }
+
+/// Load a cartridge from a folder with every region's BIOS or none.
+fn beside(folder: &Path, rom: &[u8], with_bios: bool) -> TestHost<Core> {
+    let path = folder.join("game.md");
+    std::fs::write(&path, rom).unwrap();
+    if with_bios {
+        run(&path)
+    } else {
+        let mut host = load(&path, &[]).unwrap();
+        host.run_frames(3).unwrap();
+        host
+    }
+}
+
+/// A Sega CD's own backup memory, without a cartridge's.
+const INTERNAL: usize = 0x2000;
+
+/// How much save memory there is besides the cartridge's own 64 KiB.
+fn unit_save(host: &mut TestHost<Core>) -> usize {
+    host.save_ram().unwrap().len() - 0x10000
+}
+
+#[test]
+fn a_disc_beside_a_cartridge_goes_in_a_unit_below_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut alone = beside(folder.path(), &cartridge(b'C'), true);
+    disc(folder.path(), "game", 0);
+    let mut host = beside(folder.path(), &cartridge(b'C'), true);
+    assert_eq!(work_ram(&mut host)[0], b'C', "the cartridge starts");
+    assert_eq!(unit_save(&mut host), INTERNAL);
+
+    let state = host.capture_state().unwrap();
+    host.restore_state(&state).unwrap();
+    assert!(alone.restore_state(&state).is_err());
+
+    let mut host = beside(folder.path(), &cartridge(b'C'), false);
+    assert_eq!(work_ram(&mut host)[0], b'C', "it can start without a BIOS");
+    assert_eq!(unit_save(&mut host), 0);
+}
+
+#[test]
+fn a_cartridge_that_asks_for_a_unit_gets_an_empty_one() {
+    let folder = tempfile::tempdir().unwrap();
+    // What it lists, and whether it means that.
+    for (devices, unit) in [(&b"JC"[..], true), (b"J6", false), (b"OJKRPTBVFCA", false)] {
+        let mut rom = cartridge(b'C');
+        rom[0x190..0x190 + devices.len()].copy_from_slice(devices);
+        let mut host = beside(folder.path(), &rom, true);
+        assert_eq!(
+            unit_save(&mut host),
+            if unit { INTERNAL } else { 0 },
+            "{devices:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cartridges_own_save_memory_comes_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut rom = cartridge(b'C');
+    rom[0x190..0x192].copy_from_slice(b"JC");
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x3f\xff");
+    let code = [0x13fc, 0x5a, 0x20, 1, 0x60fe]; // MOVE.B #$5A,$200001; BRA to self
+    for (to, word) in rom[0x200..].chunks_mut(2).zip(code) {
+        to.copy_from_slice(&u16::to_be_bytes(word));
+    }
+    let mut host = beside(folder.path(), &rom, true);
+    let mut save = host.save_ram().unwrap();
+    let own = save.len() - INTERNAL;
+    assert!(own > 0);
+    assert!(save[..2].contains(&0x5a));
+    assert_eq!(&save[save.len() - 32..save.len() - 21], b"SEGA_CD_ROM");
+
+    // Both parts come back.
+    save[own - 1] = 1;
+    save[own] = 2;
+    host.restore_save_ram(&save).unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.save_ram().unwrap() == save);
+}
+
+#[test]
+fn a_cartridge_ignores_a_disc_that_it_cannot_use() {
+    let folder = tempfile::tempdir().unwrap();
+    let sheet = folder.path().join("game.cue");
+    let audio = "FILE game.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nREM LOOP\n";
+    for text in ["FILE gone.bin BINARY\n", audio] {
+        std::fs::write(folder.path().join("game.bin"), [0; 2352 * 200]).unwrap();
+        std::fs::write(&sheet, text).unwrap();
+        let mut host = beside(folder.path(), &cartridge(b'C'), true);
+        assert_eq!(work_ram(&mut host)[0], b'C');
+        assert_eq!(unit_save(&mut host), 0, "{text}");
+    }
+}

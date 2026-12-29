@@ -52,7 +52,19 @@ pub(crate) fn is_bios(rom: &[u8]) -> bool {
     rom.len() <= 0x800000 && rom[0x180..].starts_with(b"BR")
 }
 
-/// The part of such a cartridge that a unit would have.
+/// Whether a cartridge uses a unit below it.
+pub(crate) fn wanted_by(rom: &[u8]) -> bool {
+    // Some games list every device there is, down to the unreleased floppy
+    // drive, and use none of them.
+    let devices = &rom[0x190..0x19e];
+    let listed = devices.contains(&b'C') && !devices.contains(&b'F');
+    listed || rom[0x120..0x150].windows(4).any(|name| name == b"FLUX")
+}
+
+/// The largest cartridge that can have a unit below it.
+pub(crate) const LARGEST_PARTNER: usize = 0x800000;
+
+/// The part of a BIOS cartridge that a unit would have.
 pub(crate) fn cartridge_bios(rom: &[u8]) -> Vec<u8> {
     let mut bios = rom[..rom.len().min(BIOS_BYTES)].to_vec();
     bios.resize(BIOS_BYTES, 0xff);
@@ -64,6 +76,9 @@ const WORD_BYTES: usize = 0x40000;
 
 pub(crate) struct Mcd {
     cpu: SubM68k,
+    /// Where the unit is for the main CPU: above a cartridge that it starts
+    /// from, or below its own.
+    base: u32,
     pub io: Io,
     /// The sub CPU has started an instruction, so the main CPU's accesses
     /// can't run it.
@@ -163,6 +178,7 @@ impl Mcd {
                 woken: None,
                 resume: None,
             },
+            base: 0,
             busy: false,
             owed: 0,
         };
@@ -170,6 +186,31 @@ impl Mcd {
         // The devices start once the reset exception is over.
         mcd.io.power_on(mcd.cpu.ticks);
         mcd
+    }
+
+    /// A unit below a console that starts from a cartridge. It has no room
+    /// for a backup cartridge.
+    pub fn beside_cartridge(bios: &[u8], disc: Disc, timing: Timing) -> Self {
+        let mut mcd = Self::new(bios, disc, timing);
+        mcd.base = 0x400000;
+        mcd.io.save = mcd.io.save[..cartridge::INTERNAL].into();
+        mcd
+    }
+
+    pub fn base(&self) -> u32 {
+        self.base
+    }
+
+    /// The unit's own address for its BIOS and RAM, if one is at the main
+    /// CPU's address.
+    pub fn memory(&self, a: u32) -> Option<u32> {
+        let own = a.wrapping_sub(self.base);
+        (own < 0x400000).then_some(own)
+    }
+
+    /// Where the main CPU has word RAM.
+    pub fn word_window(&self) -> std::ops::Range<u32> {
+        self.base + 0x200000..self.base + 0x400000
     }
 
     pub fn begin_frame(&mut self, main: u64) {

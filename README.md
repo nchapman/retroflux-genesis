@@ -59,8 +59,24 @@ with its CD player. BIOS files from the Wondermega, X'Eye and CDX work too, with
 their own volume control.
 
 Save RAM holds the console's 8 KiB, then a 512 KiB backup cartridge. The
-following aren't supported: 32X discs, CD graphics, Ogg audio, and a cartridge
-running alongside a disc.
+following aren't supported: 32X discs, CD graphics and Ogg audio.
+
+### With a cartridge
+
+A cartridge can use a Sega CD below the console, for its sound or a disc's
+music. Give the disc the cartridge's name in the same folder: `game.cue` or
+`game.chd` beside `game.md`. Cartridges whose header asks for a Sega CD get one
+with an empty drive if there is no disc, and also find a `game.iso`.
+
+Finding a disc this way works on macOS, Linux and Android.
+
+This needs the BIOS for the cartridge's region. Without it, or if the disc can't
+be opened, the cartridge plays alone. States only load with the same disc and
+BIOS. Save RAM holds the cartridge's own, then the console's 8 KiB.
+
+Music for a MegaSD, whose cue sheets have `REM LOOP` lines, isn't supported.
+Seven games by Codemasters and others list every accessory in their header; they
+play alone, although Genesis Plus GX gives them a Sega CD.
 
 ## Settings
 

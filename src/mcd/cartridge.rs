@@ -23,11 +23,14 @@ fn directory(size: usize) -> [u8; 64] {
     end
 }
 
-/// Leave both memories empty but ready for games to use, since many games
+/// Leave the unit's memory and any cartridge empty but ready for games to use, since many games
 /// send the player to the BIOS to format them otherwise.
 pub(crate) fn format_save(save: &mut [u8]) {
     let (internal, external) = save.split_at_mut(INTERNAL);
     for memory in [internal, external] {
+        if memory.is_empty() {
+            continue;
+        }
         memory.fill(0);
         let size = memory.len();
         memory[size - 64..].copy_from_slice(&directory(size));

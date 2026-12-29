@@ -136,6 +136,7 @@ impl Io {
                 self.gate.get8(4)
             }
             0x07 => self.cdc_read(at),
+            0x0c | 0x0d => self.gate.stopwatch(at).to_be_bytes()[a as usize & 1],
             0x0e => {
                 self.poll(1 << 14, at, pc);
                 self.gate.get8(a)

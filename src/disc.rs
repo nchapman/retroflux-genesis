@@ -71,6 +71,9 @@ pub(crate) struct Disc {
     end: i32,
     /// Whether data blocks are stored whole rather than as 2048 bytes.
     raw: bool,
+    /// Whether its cue sheet has loops, for a flash cartridge to play
+    /// without a Sega CD.
+    pub looped: bool,
     source: Source,
 }
 
@@ -110,6 +113,16 @@ fn first_disc(list: &File, path: Option<&Path>) -> Result<PathBuf, CoreError> {
 }
 
 impl Disc {
+    /// The disc with a cartridge's name and one of these extensions, if there
+    /// is one that works. The cartridge can start without it.
+    pub fn beside(cartridge: &Path, extensions: &[&str]) -> Option<Self> {
+        extensions.iter().find_map(|extension| {
+            let path = cartridge.with_extension(extension);
+            let file = File::open(&path).ok()?;
+            Self::load(&file, Some(&path), extension).ok()?
+        })
+    }
+
     /// Open a file, if it is a disc. `path` is where it is, for the files
     /// beside it.
     pub fn load(
@@ -196,6 +209,7 @@ impl Disc {
             end: tracks[tracks.len() - 1].end,
             tracks,
             raw,
+            looped: false,
             source: Source::Files {
                 files: vec![file],
                 extents,
@@ -209,6 +223,7 @@ impl Disc {
             tracks: Vec::new(),
             end: 0,
             raw: false,
+            looped: false,
             source: Source::Files {
                 files: Vec::new(),
                 extents: Vec::new(),
@@ -231,6 +246,7 @@ impl Disc {
             }],
             end: SHORTEST,
             raw: false,
+            looped: false,
             source: Source::Files {
                 files: Vec::new(),
                 extents: vec![None],
@@ -259,10 +275,12 @@ impl Disc {
         self.end
     }
 
-    /// The start of the game's own data.
+    /// The start of the game's own data, if it has any.
     pub fn header(&mut self) -> Vec<u8> {
         let mut header = vec![0; HEADER];
-        self.block_bytes(0, if self.raw { RAW_HEADER } else { 0 }, &mut header);
+        if self.track(0).kind != Kind::Audio {
+            self.block_bytes(0, if self.raw { RAW_HEADER } else { 0 }, &mut header);
+        }
         header
     }
 

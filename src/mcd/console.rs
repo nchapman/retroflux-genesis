@@ -68,6 +68,10 @@ impl Mcd {
             // The sub CPU's priority mode isn't visible here.
             0x03 | 0x04 => Some(value & 0xc7),
             0x05 => Some(0),
+            0x0c | 0x0d => {
+                let now = self.io.timing.to_cd(access.at);
+                Some(self.io.gate.stopwatch(now).to_be_bytes()[a as usize & 1])
+            }
             0..0x30 => Some(value),
             _ => None,
         }

@@ -99,6 +99,7 @@ struct Layout {
     tracks: Vec<Track>,
     extents: Vec<Option<Extent>>,
     raw: bool,
+    looped: bool,
     /// A track that has no index yet.
     kind: Option<Kind>,
     /// Whether the last track's end isn't known yet.
@@ -134,6 +135,7 @@ impl Layout {
                     _ => (),
                 }
             }
+            "REM" => self.looped |= rest.starts_with("LOOP") || rest.starts_with("NOLOOP"),
             _ => (),
         }
         Ok(())
@@ -167,8 +169,10 @@ impl Layout {
             (Kind::Mode1, true)
         } else if rest.contains("MODE2/2352") {
             (Kind::Mode2, true)
+        } else if rest.contains("AUDIO") {
+            (Kind::Audio, false)
         } else {
-            return Err("the first track of a Sega CD game must be data".into());
+            return Err("the first track has an unknown kind of data".into());
         };
         self.kind = Some(kind);
         self.raw = raw;
@@ -218,7 +222,8 @@ impl Layout {
             return 0;
         };
         // Only the first file can hold data.
-        let cooked = self.files.len() == 1 && !self.raw;
+        let data = self.tracks.first().is_some_and(|t| t.kind != Kind::Audio);
+        let cooked = self.files.len() == 1 && data && !self.raw;
         let size = if cooked { 2048 } else { AUDIO_BYTES };
         let blocks = i32::try_from(current.bytes / size).unwrap_or(i32::MAX);
         let end = current.block(blocks);
@@ -232,6 +237,7 @@ impl Layout {
             tracks: self.tracks,
             end,
             raw: self.raw,
+            looped: self.looped,
             source: Source::Files {
                 files: self.files,
                 extents: self.extents,
@@ -295,6 +301,24 @@ mod tests {
         assert_eq!(spans(&disc), [(0, 14), (14, 19), (21, 24)]);
         assert_eq!(first_sample(&mut disc, 1), [0x0a0a; 2]);
         assert_eq!(first_sample(&mut disc, 2), [0x1111; 2]);
+    }
+
+    #[test]
+    fn a_disc_can_hold_nothing_but_audio() {
+        let mut disc = disc(
+            "FILE one.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+             FILE two.bin BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n",
+            &[("one.bin", 300), ("two.bin", 5)],
+        );
+        assert_eq!(spans(&disc), [(0, 300), (300, 305)]);
+        assert!(disc.header().iter().all(|&byte| byte == 0));
+        assert!(!disc.looped);
+    }
+
+    #[test]
+    fn a_sheet_with_loops_is_told_apart() {
+        let sheet = "FILE one.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nREM LOOP 12\n";
+        assert!(disc(sheet, &[("one.bin", 300)]).looped);
     }
 
     #[test]

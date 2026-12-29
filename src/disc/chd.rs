@@ -78,7 +78,7 @@ impl Layout {
                 self.raw = true;
                 Kind::Mode2
             }
-            "AUDIO" if !first => Kind::Audio,
+            "AUDIO" => Kind::Audio,
             _ => return None,
         };
         let blocks = number(description, "FRAMES")?;
@@ -157,6 +157,7 @@ fn open_image(file: File) -> Result<Disc, CoreError> {
         tracks: layout.tracks,
         end: layout.end,
         raw: layout.raw,
+        looped: false,
         source: Source::Chd {
             hunks: Box::new(Hunks {
                 image,
@@ -220,7 +221,7 @@ mod tests {
     #[test]
     fn only_the_first_track_can_be_data() {
         let mut layout = Layout::default();
-        assert!(layout.add("TRACK:1 TYPE:AUDIO FRAMES:9").is_none());
+        assert!(layout.add("TRACK:1 TYPE:MODE3 FRAMES:9").is_none());
         assert!(layout.add("TRACK:1 TYPE:MODE1 FRAMES:9").is_some());
         assert!(layout.add("TRACK:2 TYPE:MODE1 FRAMES:9").is_none());
         assert!(layout.add("TRACK:2 TYPE:AUDIO FRAMES:-9").is_none());

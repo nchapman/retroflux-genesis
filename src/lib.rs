@@ -90,6 +90,7 @@ use retroflux_sdk::{
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
+use std::{cell::Cell, path::Path};
 use timing::{Locale, Timing};
 
 /// Zeroed memory that never passes through the stack.
@@ -312,11 +313,80 @@ impl<'a> Startup<'a> {
         }
     }
 
+    /// A console with a cartridge and what the player has for it, and a hash
+    /// of them all.
+    fn cartridge(
+        &self,
+        rom: &[u8],
+        path: Option<&Path>,
+        locale: Locale,
+        firmware: Option<&Firmware<'_>>,
+    ) -> Result<(Genesis, [u8; 32]), CoreError> {
+        let six = self.six(rom);
+        let mut image = blake3::Hasher::new();
+        image.update(rom);
+        if mcd::is_bios(rom) {
+            let console = Genesis::sega_cd(&mcd::cartridge_bios(rom), Disc::none(), locale, six);
+            return Ok((console, *image.finalize().as_bytes()));
+        }
+        let file = |name: &str| firmware?.get(name);
+        let lock_on = lock_on::LockOn::choose(self.lock_on, file)?;
+        if let Some(device) = &lock_on {
+            device.identify(&mut image);
+        }
+        let mut console = Genesis::with_lock_on(rom, lock_on, locale, six);
+        // Without its BIOS, a unit is no use.
+        if rom.len() <= mcd::LARGEST_PARTNER
+            && let Some(bios) = file(mcd::bios_name(locale.region))
+            && let Some(mut disc) = disc_for(rom, path)
+        {
+            image.update(bios);
+            identify_disc(&mut image, &mut disc);
+            console.attach_cd(bios, disc);
+        }
+        Ok((console, *image.finalize().as_bytes()))
+    }
+
     fn console(&self, mut console: Genesis) -> Hardware {
         if self.low_pass {
             console.enable_low_pass();
         }
         Hardware::Sixteen(Box::new(console))
+    }
+}
+
+/// What to put in a Sega CD below a cartridge, if it uses one.
+fn disc_for(rom: &[u8], path: Option<&Path>) -> Option<Disc> {
+    let beside = |extensions: &[&str]| Disc::beside(path?, extensions);
+    let wanted = mcd::wanted_by(rom);
+    let disc = beside(&["cue", "chd"]).filter(|disc| wanted || !disc.looped);
+    if wanted {
+        disc.or_else(|| beside(&["iso"]))
+            .or_else(|| Some(Disc::none()))
+    } else {
+        disc
+    }
+}
+
+/// Add a disc to a hash. The same one can be stored in several ways.
+fn identify_disc(image: &mut blake3::Hasher, disc: &mut Disc) {
+    image.update(&disc.header());
+    for track in disc.tracks() {
+        image.update(&track.start.to_le_bytes());
+        image.update(&track.end.to_le_bytes());
+    }
+}
+
+/// Copy between memory and the host's save RAM, which are the same size.
+fn load_cells(memory: &mut [u8], cells: &[Cell<u8>]) {
+    for (byte, cell) in memory.iter_mut().zip(cells) {
+        *byte = cell.get();
+    }
+}
+
+fn store_cells(cells: &[Cell<u8>], memory: &[u8]) {
+    for (cell, &byte) in cells.iter().zip(memory) {
+        cell.set(byte);
     }
 }
 
@@ -342,23 +412,18 @@ impl Core {
         let bios = firmware
             .get(name)
             .ok_or_else(|| format!("this Sega CD game needs the BIOS file {name}"))?;
-        // The same disc can be stored in several ways.
         let mut image = blake3::Hasher::new();
         image.update(bios);
-        image.update(&header);
-        for track in disc.tracks() {
-            image.update(&track.start.to_le_bytes());
-            image.update(&track.end.to_le_bytes());
-        }
+        identify_disc(&mut image, &mut disc);
         let image = *image.finalize().as_bytes();
         let locale = Locale::new(region, startup.fifty);
         let console = Genesis::sega_cd(bios, disc, locale, startup.six(&header));
         Ok(Self::new(startup.console(console), image))
     }
 
-    /// `image` pairs a dump with its lowercase file extension, if known.
+    /// `image` pairs a dump with where it is, if known.
     fn build(
-        image: Option<(&[u8], &str)>,
+        image: Option<(&[u8], Option<&Path>)>,
         options: &[(&str, &str)],
         firmware: Option<&Firmware<'_>>,
     ) -> Result<Self, CoreError> {
@@ -366,7 +431,8 @@ impl Core {
         let system = startup.system;
         let (hardware, image) = match image {
             None => (Hardware::Fixture(Machine::default()), [0; 32]),
-            Some((bytes, extension)) => {
+            Some((bytes, path)) => {
+                let extension = &media::extension(path);
                 let decoded = media::decode(bytes, system, extension);
                 let rom = decoded.as_ref();
                 let mut image = *blake3::hash(rom).as_bytes();
@@ -385,20 +451,9 @@ impl Core {
                     System::Genesis => {
                         let region = startup.region.unwrap_or(Region::of_cartridge(rom));
                         let locale = Locale::new(region, startup.fifty);
-                        let six = startup.six(rom);
-                        startup.console(if mcd::is_bios(rom) {
-                            Genesis::sega_cd(&mcd::cartridge_bios(rom), Disc::none(), locale, six)
-                        } else {
-                            let file = |name: &str| firmware?.get(name);
-                            let lock_on = lock_on::LockOn::choose(startup.lock_on, file)?;
-                            if let Some(device) = &lock_on {
-                                let mut both = blake3::Hasher::new();
-                                both.update(rom);
-                                device.identify(&mut both);
-                                image = *both.finalize().as_bytes();
-                            }
-                            Genesis::with_lock_on(rom, lock_on, locale, six)
-                        })
+                        let console;
+                        (console, image) = startup.cartridge(rom, path, locale, firmware)?;
+                        startup.console(console)
                     }
                     System::Pico => {
                         let region = startup.region.unwrap_or_else(|| pico::region(rom));
@@ -421,7 +476,7 @@ impl Core {
     ) -> Result<Self, CoreError> {
         let image = match content {
             Content::None => None,
-            Content::Bytes(bytes) => Some((bytes, "")),
+            Content::Bytes(bytes) => Some((bytes, None)),
         };
         Self::build(image, options, firmware)
     }
@@ -540,7 +595,7 @@ impl Emulator for Core {
             return Self::build_cd(disc, options, &firmware);
         }
         let image = media::read(content)?;
-        Self::build(Some((&image, &extension)), options, Some(&firmware))
+        Self::build(Some((&image, path.as_deref())), options, Some(&firmware))
     }
     fn load_with_firmware(
         content: Content<'_>,
@@ -566,13 +621,18 @@ impl Emulator for Core {
         match &self.hardware {
             Hardware::Fixture(_) => 0,
             Hardware::Eight(m) => m.bus.board.save.len(),
-            Hardware::Sixteen(m) => m.save_ram().len(),
+            Hardware::Sixteen(m) => m.save_sizes().iter().sum(),
         }
     }
     fn init_save_ram(&self, bytes: &mut [u8]) {
         match &self.hardware {
-            Hardware::Sixteen(m) if m.bus.mcd.is_some() => mcd::format_save(bytes),
-            Hardware::Sixteen(m) => bytes.fill(m.bus.board.erased),
+            Hardware::Sixteen(m) => {
+                let (cartridge, unit) = bytes.split_at_mut(m.save_sizes()[0]);
+                cartridge.fill(m.bus.board.erased);
+                if !unit.is_empty() {
+                    mcd::format_save(unit);
+                }
+            }
             _ => bytes.fill(0xff),
         }
     }
@@ -666,11 +726,21 @@ impl Emulator for Core {
                     m.draw(host::tablet(frame));
                 }
                 let pads = [first, second, third, fourth].map(|p| host::pad(frame, p));
-                frame.copy_save_ram_into(m.save_ram_mut())?;
+                let sizes = m.save_sizes();
+                if frame.save_ram().len() != sizes[0] + sizes[1] {
+                    return Err("save memory has the wrong size".into());
+                }
+                let (cartridge, unit) = frame.save_ram().split_at(sizes[0]);
+                let cells = [cartridge, unit];
+                for (memory, cells) in m.save_ram_mut().into_iter().zip(cells) {
+                    load_cells(memory, cells);
+                }
                 m.frame(pads, &mut self.audio);
                 // Copying half a megabyte takes a while.
-                if let Some(save) = m.take_unsaved() {
-                    frame.copy_save_ram_from(save)?;
+                for (memory, cells) in m.take_unsaved().into_iter().zip(cells) {
+                    if let Some(memory) = memory {
+                        store_cells(cells, memory);
+                    }
                 }
             }
             Hardware::Fixture(_) => unreachable!(),

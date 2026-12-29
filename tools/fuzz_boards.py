@@ -312,6 +312,9 @@ class Program(fuzz_8bit.Program):
         rom[0x100:0x200] = header
         for at, value in self.fields.items():
             rom[at : at + len(value)] = value
+        # Boards are also known by their checksums. No known one claims this, so
+        # a program can't pass for one by chance.
+        rom[0x18E:0x190] = b"\x12\x34"
         code = self.boot()
         rom[0:8] = struct.pack(">II", 0xFFFF00, 0x400)
         if self.kind == "mario":

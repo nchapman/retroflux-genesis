@@ -127,6 +127,14 @@ impl Genesis {
         console
     }
 
+    /// Put a Sega CD below a console that starts from its cartridge.
+    pub fn attach_cd(&mut self, bios: &[u8], disc: Disc) {
+        let timing = self.bus.video.timing;
+        self.bus.mcd = Some(Box::new(Mcd::beside_cartridge(bios, disc, timing)));
+        self.bus.io[0] &= !0x20;
+        self.bus.gun = self.bus.gun.map(Gun::on_disc);
+    }
+
     fn build(
         board: Linear,
         gun: Option<Gun>,
@@ -301,27 +309,26 @@ impl Genesis {
         self.main.reset(b);
     }
 
-    /// Memory that the host keeps between sessions.
-    pub fn save_ram(&self) -> &[u8] {
-        match &self.bus.mcd {
-            Some(mcd) => &mcd.io.save,
-            None => &self.bus.board.save,
-        }
+    /// How much memory the host keeps between sessions in the cartridge, then
+    /// in a Sega CD.
+    pub fn save_sizes(&self) -> [usize; 2] {
+        let unit = self.bus.mcd.as_ref().map_or(0, |mcd| mcd.io.save.len());
+        [self.bus.board.save.len(), unit]
     }
 
-    /// The save RAM, unless it is sure to be as it was at the last call.
-    pub fn take_unsaved(&mut self) -> Option<&[u8]> {
-        match &mut self.bus.mcd {
-            Some(mcd) => mcd.io.take_unsaved(),
-            None => Some(&self.bus.board.save),
-        }
+    pub fn save_ram_mut(&mut self) -> [&mut [u8]; 2] {
+        let unit = match &mut self.bus.mcd {
+            Some(mcd) => &mut mcd.io.save[..],
+            None => &mut [],
+        };
+        [&mut self.bus.board.save, unit]
     }
 
-    pub fn save_ram_mut(&mut self) -> &mut [u8] {
-        match &mut self.bus.mcd {
-            Some(mcd) => &mut mcd.io.save,
-            None => &mut self.bus.board.save,
-        }
+    /// The same memory, leaving out what is sure to be as it was at the last
+    /// call.
+    pub fn take_unsaved(&mut self) -> [Option<&[u8]>; 2] {
+        let unit = self.bus.mcd.as_mut().and_then(|mcd| mcd.io.take_unsaved());
+        [Some(&self.bus.board.save), unit]
     }
 
     pub fn frame(&mut self, input: [u16; 4], audio: &mut Vec<[i16; 2]>) {
@@ -886,11 +893,18 @@ impl Bus {
         }
         if let Some(mcd) = &self.mcd {
             self.video.refresh_dma(end, |addr| {
-                (0x200000..0x400000)
+                mcd.word_window()
                     .contains(&addr)
-                    .then(|| mcd.io.main_peek(addr))?
+                    .then(|| mcd.io.main_peek(addr - mcd.base()))?
             });
         }
+    }
+    /// Whether a Sega CD's memory or registers answer, whatever the cartridge
+    /// has there.
+    fn on_cd(&self, a: u32) -> bool {
+        self.mcd.as_ref().is_some_and(|mcd| {
+            (mcd.base()..0x800000).contains(&a) || (0xa12000..0xa12100).contains(&a)
+        })
     }
     fn cd_access(&self, at: u64, pc: u32) -> mcd::Access {
         mcd::Access {
@@ -899,11 +913,11 @@ impl Bus {
             duration: self.duration,
         }
     }
-    /// The Sega CD's memory and registers.
+    /// The Sega CD's memory and registers. These take what `on_cd` accepts.
     fn cd_read(&mut self, at: u64, a: u32, pc: u32) -> u16 {
         let access = self.cd_access(at, pc);
         let value = self.mcd.as_mut().and_then(|mcd| match a {
-            0..=0x7fffff => mcd.io.main_peek(a & !1),
+            0..=0x7fffff => mcd.io.main_peek((a - mcd.base()) & !1),
             // The Z80 can't reach the registers.
             _ if access.duration == 0 => None,
             _ => mcd.read_register(a, access),
@@ -930,7 +944,7 @@ impl Bus {
         let access = self.cd_access(at, 0);
         let Some(mcd) = &mut self.mcd else { return };
         if a <= 0x7fffff {
-            mcd.io.main_poke8(a, value);
+            mcd.io.main_poke8(a - mcd.base(), value);
         } else if access.duration != 0 {
             mcd.write_register8(a, value, access);
         }
@@ -939,7 +953,7 @@ impl Bus {
         let access = self.cd_access(at, 0);
         let Some(mcd) = &mut self.mcd else { return };
         if a <= 0x7fffff {
-            mcd.io.main_poke(a, value);
+            mcd.io.main_poke(a - mcd.base(), value);
         } else {
             mcd.write_register(a, value, access);
         }
@@ -983,16 +997,17 @@ impl Bus {
         ])
     }
     pub(crate) fn data_word(&self, a: u32) -> u16 {
+        if a < 0x800000
+            && let Some(mcd) = &self.mcd
+            && a >= mcd.base()
+        {
+            return mcd.io.main_peek(a - mcd.base()).unwrap_or(0xffff);
+        }
         if let Some(word) = self.board.direct_word(a) {
             return word;
         }
         if a >= 0xe00000 {
             return self.ram_word(a);
-        }
-        if a < 0x800000
-            && let Some(mcd) = &self.mcd
-        {
-            return mcd.io.main_peek(a).unwrap_or(0xffff);
         }
         u16::from_be_bytes([self.physical(a), self.physical(a + 1)])
     }
@@ -1032,8 +1047,9 @@ impl Bus {
                 self.probe.irq(at, Owner::M68k, irq, self.video.irq());
                 if self.board.svp.is_some() {
                     self.video.delay_dma_source(0..0x400000);
-                } else if self.mcd.is_some() {
-                    self.video.delay_dma_source(0x200000..0x400000);
+                }
+                if let Some(mcd) = &self.mcd {
+                    self.video.delay_dma_source(mcd.word_window());
                 }
                 while let Some(addr) = self.video.dma_address() {
                     let word = self.data_word(addr);
@@ -1111,6 +1127,7 @@ impl Bus {
     #[cfg(feature = "diagnostics")]
     fn memory_location(&self, a: u32) -> retroflux_sdk::Location {
         match a {
+            _ if self.on_cd(a) => location("cd", a as usize),
             0..=0x7fffff => self.board.location(a),
             0x800000..=0x9fffff if self.is_mapped(a) || self.board.drives(a) => {
                 self.board.location(a)
@@ -1188,6 +1205,9 @@ impl Bus {
     /// Word reads of anything but plain memory.
     fn read_device(&mut self, at: u64, a: u32, pc: u32) -> u16 {
         self.note_device(a);
+        if self.on_cd(a) {
+            return self.cd_read(at, a, pc);
+        }
         if self.is_mapped(a) {
             return match self.board.mapped_read(a, true, self.input[0]) {
                 Ok(value) => value,
@@ -1196,9 +1216,6 @@ impl Bus {
             };
         }
         match a {
-            0x400000..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => {
-                self.cd_read(at, a, pc)
-            }
             0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
                 u16::from_be_bytes([a, a | 1].map(|a| self.pico_read(a, pc)))
             }
@@ -1214,6 +1231,9 @@ impl Bus {
     // Word operations can use byte handlers without issuing extra attempts.
     pub(crate) fn read_byte(&mut self, at: u64, addr: u32, pc: u32) -> u8 {
         let a = addr & 0xffffff;
+        if self.on_cd(a) {
+            return self.cd_read8(at, a, pc);
+        }
         if self.is_mapped(a) {
             return match self.board.mapped_read(a, false, self.input[0]) {
                 Ok(value) => value as u8,
@@ -1222,7 +1242,6 @@ impl Bus {
             };
         }
         match a {
-            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_read8(at, a, pc),
             0x800000..=0x80ffff | 0xa10000..=0xa1ffff if self.pico.is_some() => {
                 self.pico_read(a, pc)
             }
@@ -1260,6 +1279,9 @@ impl Bus {
     }
     pub(crate) fn write_byte(&mut self, at: u64, addr: u32, v: u8) {
         let a = addr & 0xffffff;
+        if self.on_cd(a) {
+            return self.cd_write8(at, a, v);
+        }
         if self.board.lock_on_write(a, v.into(), false) {
             return;
         }
@@ -1267,7 +1289,6 @@ impl Bus {
             return self.board.mapped_write(a, v.into(), false);
         }
         match a {
-            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write8(at, a, v),
             0x380000..=0x3fffff if self.board.j_cart => self.j_cart_write(at, v),
             0..=0x7fffff => {
                 let change = self.board.write(a, v);
@@ -1396,10 +1417,10 @@ impl m68k::Bus for Bus {
             return self.ram[a as u16 as usize];
         }
         #[cfg(not(feature = "diagnostics"))]
-        if a < 0x400000
-            && let Some(mcd) = &self.mcd
+        if let Some(mcd) = &self.mcd
+            && let Some(own) = mcd.memory(a)
         {
-            let word = mcd.io.main_peek(a & !1);
+            let word = mcd.io.main_peek(own & !1);
             return word.unwrap_or_else(|| self.undriven(pc)).to_be_bytes()[a as usize & 1];
         }
         if a >= 0x380000 || self.board.direct_word(a & !1).is_none() {
@@ -1408,7 +1429,7 @@ impl m68k::Bus for Bus {
         // GX mem68k.c m68k_read_bus_8: only a byte access on the undriven
         // upper lane sees the instruction stream. Word reads return D0 alone.
         let v = if addr & 1 == 0 && !self.board.j_cart && self.board.serial_reads(addr & 0xffffff) {
-            self.physical(pc & 0xffffff)
+            self.data_word(pc & 0xff_fffe).to_be_bytes()[0]
         } else {
             self.read_byte(at, addr, pc)
         };
@@ -1423,10 +1444,13 @@ impl m68k::Bus for Bus {
             // Most reads are program fetches or work RAM.
             0..0x380000 if let Some(word) = self.board.direct_word(a) => word,
             0xe00000.. => self.ram_word(a),
-            0..0x400000 if let Some(mcd) = &self.mcd => mcd
-                .io
-                .main_peek(a & !1)
-                .unwrap_or_else(|| self.undriven(pc)),
+            0..0x800000
+                if let Some(mcd) = &self.mcd
+                    && let Some(own) = mcd.memory(a) =>
+            {
+                let word = mcd.io.main_peek(own & !1);
+                word.unwrap_or_else(|| self.undriven(pc))
+            }
             _ => self.read_device(at, a, pc),
         };
         #[cfg(feature = "diagnostics")]
@@ -1458,7 +1482,7 @@ impl m68k::Bus for Bus {
                 self.ram[usize::from(i)] = high;
                 self.ram[usize::from(i.wrapping_add(1))] = low;
             }
-            0..=0x7fffff | 0xa12000..=0xa120ff if self.mcd.is_some() => self.cd_write(at, a, v),
+            _ if self.on_cd(a) => self.cd_write(at, a, v),
             _ if self.board.lock_on_write(a, v, true) => (),
             _ if self.is_mapped(a) => self.board.mapped_write(a, v, true),
             // One strobe, which cartridges tell apart by its address.

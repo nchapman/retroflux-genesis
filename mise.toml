@@ -72,6 +72,11 @@ description = "Compare random programs in lock-on devices; -- --count N --seed N
 depends = ["build:export"]
 run = "python3 -B tools/fuzz_lock_on.py"
 
+[tasks."fuzz:mode-1"]
+description = "Compare random cartridges that use a Sega CD; -- --count N --seed N"
+depends = ["build:export"]
+run = "python3 -B tools/fuzz_mode_1.py"
+
 [tasks."fuzz:controllers"]
 description = "Compare random use of the controller ports by each device; -- --count N --seed N"
 depends = ["build:export"]
