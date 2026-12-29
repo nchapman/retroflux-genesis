@@ -6,6 +6,21 @@ or [Genesis](../src/genesis.rs). Each machine schedules its own CPUs and
 devices, and [cartridge.rs](../src/cartridge.rs) maps the guest address.
 The moving bar in `src/machine.rs` exercises the no-content path separately.
 
+## Audio qualification
+
+- **Hardware fidelity.** Check stereo PSG impulse timing and FM mixing against the reference in `src/sound.rs`. A post-mix low-pass changes timbre; it does not establish the response of a particular console revision. Independent hardware captures are still needed.
+- **Signal integrity.** Restore pending pan, noise and filter history in `src/sound.rs`. Check clipping feedback in `src/sound/blip.rs`. Compare filtered and compatibility results separately and measure SMS and Game Gear independently.
+- **Playback quality.** Capture the 44,100 Hz guest output before host conversion. Check queue depth, underruns, drops and latency separately on desktop and handheld. Level-matched listening during pause, resume and rate changes is still needed.
+
+For an output-preserving change require identical sample counts, PCM digests
+and restored output, and no new steady-state allocations. The historical
+[paired calibration](https://github.com/nchapman/retroflux/blob/c3f47c0b7dec7b9ec516ce0c4f8c6b4bda75ba4e/docs/dsp.md#post-review-calibration)
+measured 346,271 ns p95 per synthetic frame on `genesis`.
+Use that result as a reference, not a portable time limit. Recalibrate with
+identical builds on the test host, then alternate base and candidate.
+Investigate repeatable slowdowns outside the same-build noise on each
+workload. Record intentional sound changes against a separate audio baseline.
+
 ## Public checks
 
 Start with `mise run check`. The two lint reviews, `mise run lint:strict`
