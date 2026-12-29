@@ -614,7 +614,7 @@ source = "git+https://github.com/nchapman/retroflux.git?rev=1f078270a3d43083b900
 
 [[package]]
 name = "retroflux-genesis"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-genesis-libretro"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "retroflux-genesis",

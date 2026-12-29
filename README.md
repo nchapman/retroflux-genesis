@@ -23,14 +23,13 @@ Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1
    system, choose the system in [Settings](#settings) and reload.
 
 Without content, the core displays a moving bar and plays a stereo tone.
-v0.2.1 has NTSC timing only. On `main`, European games run at 50 Hz with PAL
-timing. `main` also emulates the Mark III, the Japanese Master System and their
+v0.2.1 has NTSC timing only. In v0.3.0, European games run at 50 Hz with PAL
+timing. The core also emulates the Mark III, the Japanese Master System and their
 FM sound, which is on for the games that Genesis Plus GX lists. It also
 recognizes the Korean and other special 8-bit boards that Genesis Plus GX lists,
 and the libretro pointer draws in Terebi Oekaki. The few Master System
 cartridges that need a Genesis with the Power Base Converter get one, but
-Mode 5 graphics don't work there. SG-1000, Pico and Sega CD (all
-**main only**, not v0.2.1) are outside the [acceptance scope](ROADMAP.md).
+Mode 5 graphics don't work there. SG-1000, Pico and Sega CD (new in v0.3.0) are outside the [acceptance scope](ROADMAP.md).
 
 Save states only load on the console model that made them. For a Master System
 state from before the core had a second model, set the system to `sms`. States
@@ -92,19 +91,19 @@ Set these core options before loading a cartridge:
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `power-base` (**main only**: a Genesis with the Power Base Converter), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
+| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `power-base` (a Genesis with the Power Base Converter), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
 | `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
-| `retroflux_genesis_region` (**main only**, not v0.2.1) | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
-| `retroflux_genesis_video` (**main only**, not v0.2.1) | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |
-| `retroflux_genesis_sms_fm` (**main only**, not v0.2.1) | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
-| `retroflux_genesis_audio_filter` (**main only**, not v0.2.1) | `low-pass` (default), `disabled` |
-| `retroflux_genesis_lock_on` (**main only**, not v0.2.1) | `disabled` (default), `game-genie`, `action-replay`, `sonic-and-knuckles`; see [Lock-on devices](#lock-on-devices) |
+| `retroflux_genesis_region` | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
+| `retroflux_genesis_video` | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |
+| `retroflux_genesis_sms_fm` | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
+| `retroflux_genesis_audio_filter` | `low-pass` (default), `disabled` |
+| `retroflux_genesis_lock_on` | `disabled` (default), `game-genie`, `action-replay`, `sonic-and-knuckles`; see [Lock-on devices](#lock-on-devices) |
 
 On Genesis, switch either port during play to MD Joypad 3 Button (257) or
 6 Button (513). RetroPad (1) returns that port to the startup choice.
 Soft reset keeps the selection.
 
-On `main`, Genesis, Sega CD and Master System offer these controllers:
+In v0.3.0, Genesis, Sega CD and Master System offer these controllers:
 
 | Controller | 3-button or only choice | 6-button |
 | --- | --- | --- |
@@ -130,7 +129,7 @@ and anything else one. A J-Cart's own two ports come last.
 Load a save state with the same controllers connected as when it was made.
 States that earlier `main` builds made in Sega CD gun games no longer load.
 
-On `main`, Codemasters J-Cart games read players 3 and 4 from ports 3 and 4.
+In v0.3.0, Codemasters J-Cart games read players 3 and 4 from ports 3 and 4.
 Games made for the Menacer or Konami Justifier, on cartridge or disc, find that gun on port 2 (and
 the second Justifier on port 3). Guns use the libretro light gun coordinates,
 trigger, Aux A, Aux B and Start. Selecting a pad on port 2 unplugs the gun;
@@ -148,27 +147,27 @@ button, and L and R turn pages. Recorded speech is silent, as it is in Genesis
 Plus GX. Unlike there, games are still told that it plays, so the ones that wait
 for it carry on.
 
-**v0.2.1 uses unfiltered audio.** On `main`, native and libretro builds apply
+**v0.2.1 uses unfiltered audio.** In v0.3.0, native and libretro builds apply
 Model 1 low-pass filtering to the final Genesis stereo mix at the Genesis
 Plus GX default strength (60%) without changing sample timing. Master System,
 Game Gear and the no-content test ignore the filter.
 
 ## Saves
 
-**To restore a v0.2.1 Genesis state on `main`, set the filter to `disabled`
+**To restore a v0.2.1 Genesis state on v0.3.0, set the filter to `disabled`
 before loading the cartridge.** Filtered states include the last stereo pair;
 `disabled` retains the original format. Restore with the same filter, cartridge
 and effective pad types in the same ports. Reselect the pads if necessary;
 a rejected restore leaves the core playable.
 
 Save RAM belongs to the host. Restore both state and save RAM for a full
-replay. Parallel SRAM is supported. On `main`, the core also supports
+replay. Parallel SRAM is supported. In v0.3.0, the core also supports
 EA mirrored SRAM between two ROM chips, Game Gear 93C46 and the serial
 EEPROMs on Genesis Sega, EA, Acclaim and Codemasters boards. The Genesis core
 checks board IDs as well as the backup header. *Virtua Racing*'s SVP chip is emulated; its older states won't load.
 
 For Genesis images up to 2 MiB without a backup declaration or recognized
-board, `main` maps 64 KiB of SRAM at `$200000`. This exposes save RAM even
+board, v0.3.0 maps 64 KiB of SRAM at `$200000`. This exposes save RAM even
 on games that never write it. Older states made with the wrong mapper won't
 load on these boards, the special boards below, EA mirrored SRAM, serial EEPROM or Codemasters
 boards. The same applies to J-Cart and light gun games, and to parallel SRAM
@@ -180,7 +179,7 @@ aside, now keep all 64 KiB. See the
 
 ## Special cartridges
 
-`main` runs the Genesis cartridge boards that Genesis Plus GX knows:
+v0.3.0 runs the Genesis cartridge boards that Genesis Plus GX knows:
 
 - ROMs up to 10 MB, and 512 KiB pages chosen through `$A130F1`–`$A130FF`
 - The copy protection and page switches of 71 mostly unlicensed cartridges,
@@ -196,7 +195,7 @@ play without it) and Sega's license screen before a game.
 
 ## Lock-on devices
 
-On `main`, a Genesis cartridge can go through another device. Put your own copy
+In v0.3.0, a Genesis cartridge can go through another device. Put your own copy
 of its ROM in the frontend's system folder, then choose it with
 `retroflux_genesis_lock_on`:
 
@@ -247,7 +246,7 @@ private assets. Neither CI nor `check` proves gameplay parity.
 trusted cores, cartridges, recordings and locks. Copy `retroflux.local.example.toml`
 to `retroflux.local.toml` and review every path. After `build:export`, run
 `mise run doctor` to check readiness without loading cores. `mise run verify`
-rebuilds the candidate and runs the acceptance suites. On `main`, Genesis
+rebuilds the candidate and runs the acceptance suites. In v0.3.0, Genesis
 replay explicitly disables filtering to match the reference.
 
 All 100 acceptance routes passed again at `f2bcbf4`: 25 Master System,
@@ -258,7 +257,7 @@ private inputs, binaries, saves and credentials out of Git.
 ## CPU execution
 
 [Master System and Game Gear](src/sms.rs) and [Genesis](src/genesis.rs) share
-one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
+one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/1f078270a3d43083b900229e40a10fb12e00f94d/CORE_SDK.md)
 [adapter](src/lib.rs). The [libretro export](libretro/) runs the same machines.
 See [PLAN.md](PLAN.md) for the architecture.
 
