@@ -200,7 +200,7 @@ impl Replay {
     }
 }
 
-// profile_sample.py filters stacks by this symbol. Keep setup and preroll outside.
+// Lab filters stacks by this symbol. Keep setup and preroll outside.
 #[inline(never)]
 fn profile_window(replay: &mut Replay, window: &[Frame]) -> Result<(), CoreError> {
     for &frame in window {

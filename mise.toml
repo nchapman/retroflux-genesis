@@ -21,11 +21,11 @@ run = "cargo build --release --locked --workspace"
 
 [tasks.profile]
 description = "Capture native timings, work counters and optional sample stacks for a frozen suite"
-run = "python3 -B tools/profile_run.py"
+run = "sh tools/lab.sh profile capture --local retroflux.local.toml --suite genesis --source examples/profile/workload.rs --drilldowns examples/profile/drilldowns.json"
 
 [tasks."profile:compare"]
 description = "Alternate paired timing trials against a trusted --base revision"
-run = "python3 -B tools/profile_run.py --trials 8 --compare"
+run = "sh tools/lab.sh profile capture --local retroflux.local.toml --suite genesis --source examples/profile/workload.rs --drilldowns examples/profile/drilldowns.json --compare"
 
 [tasks."bench:suite"]
 description = "Build and time one frozen suite; pass --suite NAME after --"
@@ -99,7 +99,7 @@ run = "cargo run --release --locked --example bench"
 
 [tasks."bench:compare"]
 description = "Compare synthetic native frames against a trusted local Git revision"
-run = "python3 -B tools/bench_compare.py"
+run = "sh tools/lab.sh bench-compare --source examples/profile/workload.rs"
 
 [tasks.lint]
 depends = ["lock"]

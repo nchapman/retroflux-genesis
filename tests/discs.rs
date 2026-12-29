@@ -112,6 +112,31 @@ fn a_playlist_starts_its_first_disc() {
 }
 
 #[test]
+fn playlist_and_companion_sheet_share_the_first_discs_state() {
+    let folder = tempfile::tempdir().unwrap();
+    let sub = folder.path().join("discs");
+    std::fs::create_dir(&sub).unwrap();
+    let sheet = disc(&sub, "game", 0xa1);
+    let state = run(&sheet).capture_state().unwrap();
+    let list = folder.path().join("game.m3u");
+    for entry in ["game.cue", "game.bin"] {
+        std::fs::write(
+            &list,
+            format!("\u{feff}#EXTM3U\ndiscs/{entry}\nmissing.cue\n"),
+        )
+        .unwrap();
+        run(&list).restore_state(&state).unwrap();
+    }
+    // Same BIOS and header, different TOC.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(sub.join("game.bin"))
+        .unwrap();
+    file.set_len(301 * 2048).unwrap();
+    assert!(run(&list).restore_state(&state).is_err());
+}
+
+#[test]
 fn a_file_that_is_not_a_disc_is_refused() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("game.iso");

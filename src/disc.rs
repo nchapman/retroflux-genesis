@@ -7,12 +7,12 @@
 mod chd;
 mod cue;
 
-use chd::Hunks;
+use retroflux_disc::{Chd, Playlist, RelativeFile};
 use retroflux_sdk::CoreError;
 use std::{
     fs::File,
     io::{Read as _, Seek as _, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 /// Stereo samples in a block.
@@ -24,6 +24,7 @@ const SYNC: [u8; 12] = *b"\0\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\0";
 /// The most blocks and tracks that a disc can have.
 const LIMIT: i32 = 99 * 60 * 75;
 const MAX_TRACKS: usize = 99;
+const MAX_DISCS: usize = 99;
 /// The BIOS needs at least two seconds of data.
 const SHORTEST: i32 = 150;
 /// How much of the first track describes the game.
@@ -55,7 +56,7 @@ struct Extent {
 
 enum Source {
     Chd {
-        hunks: Box<Hunks>,
+        hunks: Box<Chd>,
         /// What to add to a block number in each track.
         offsets: Vec<i32>,
     },
@@ -97,19 +98,10 @@ fn recognise(mut file: &File, extension: &str) -> Result<bool, CoreError> {
         .any(|magic| head.starts_with(magic)))
 }
 
-/// The first disc of a playlist.
-fn first_disc(list: &File, path: Option<&Path>) -> Result<PathBuf, CoreError> {
-    let folder = path
-        .and_then(Path::parent)
-        .ok_or("can't tell where the playlist is on this platform")?;
-    let mut lines = String::new();
-    list.take(1 << 16).read_to_string(&mut lines)?;
-    lines
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| folder.join(line))
-        .ok_or_else(|| "the playlist is empty".into())
+fn magic(file: &File) -> Result<[u8; 16], CoreError> {
+    let mut magic = [0; 16];
+    read_at(file, 0, &mut magic).map_err(|_| "the CD image is too short")?;
+    Ok(magic)
 }
 
 impl Disc {
@@ -131,10 +123,14 @@ impl Disc {
         extension: &str,
     ) -> Result<Option<Self>, CoreError> {
         if extension == "m3u" {
-            let path = first_disc(file, path)?;
-            let file = File::open(&path)
-                .map_err(|error| format!("can't open {}: {error}", path.display()))?;
-            return Self::open(file, Some(&path)).map(Some);
+            let mut list = RelativeFile::from_file(file.try_clone()?)?;
+            let playlist = Playlist::parse(&list.text(128 * 1024)?, MAX_DISCS)?;
+            // No disc changes: later files need not be present.
+            let name = &playlist.entries[0];
+            let first = list
+                .relative(name)
+                .map_err(|error| format!("can't open {name}: {error}"))?;
+            return Self::open_relative(first).map(Some);
         }
         if !recognise(file, extension)? {
             return Ok(None);
@@ -142,44 +138,63 @@ impl Disc {
         Self::open(file.try_clone()?, path).map(Some)
     }
 
+    fn open_relative(image: RelativeFile) -> Result<Self, CoreError> {
+        if has_extension(&image.name, "cue") {
+            return cue::open(image)?.validate();
+        }
+        let magic = magic(&image.file)?;
+        if magic.starts_with(b"MComprHD") {
+            return chd::open(image.file)?.validate();
+        }
+        let sheet = image.name.with_extension("cue");
+        let companion = sheet.to_str().and_then(|name| image.relative(name).ok());
+        Self::open_data(image.file, magic, companion)?.validate()
+    }
+
     fn open(file: File, path: Option<&Path>) -> Result<Self, CoreError> {
-        let mut magic = [0; 16];
-        let sheet = path.filter(|path| has_extension(path, "cue"));
-        let disc = if let Some(path) = sheet {
-            cue::open(&file, path)?
-        } else {
-            read_at(&file, 0, &mut magic).map_err(|_| "the CD image is too short")?;
-            if magic.starts_with(b"MComprHD") {
-                chd::open(file)?
-            } else {
-                Self::open_data(file, magic, path)?
-            }
-        };
-        let ordered = disc
+        if let Some(path) = path.filter(|path| has_extension(path, "cue")) {
+            return cue::open(RelativeFile::verify(file, path)?)?.validate();
+        }
+        let magic = magic(&file)?;
+        if magic.starts_with(b"MComprHD") {
+            return chd::open(file)?.validate();
+        }
+        let companion = path
+            .map(|path| path.with_extension("cue"))
+            .and_then(|path| File::open(&path).ok().map(|file| (file, path)))
+            .map(|(file, path)| RelativeFile::verify(file, &path))
+            .transpose()?;
+        Self::open_data(file, magic, companion)?.validate()
+    }
+
+    fn validate(self) -> Result<Self, CoreError> {
+        let ordered = self
             .tracks
             .iter()
             .try_fold(0, |end, t| {
                 (t.start >= end && t.end >= t.start).then_some(t.end)
             })
-            .is_some_and(|end| end <= disc.end);
-        if !ordered || disc.tracks.is_empty() || disc.end > LIMIT {
+            .is_some_and(|end| end <= self.end);
+        if !ordered || self.tracks.is_empty() || self.end > LIMIT {
             return Err("the CD image has an impossible track layout".into());
         }
-        Ok(disc)
+        Ok(self)
     }
 
     /// Open a lone data track, preferring a cue sheet of the same name.
-    fn open_data(file: File, magic: [u8; 16], path: Option<&Path>) -> Result<Self, CoreError> {
+    fn open_data(
+        file: File,
+        magic: [u8; 16],
+        companion: Option<RelativeFile>,
+    ) -> Result<Self, CoreError> {
         let (kind, raw) = match magic {
             m if m.starts_with(b"SEGADISCSYSTEM") => (Kind::Mode1, false),
             m if m.starts_with(&SYNC) && m[15] == 1 => (Kind::Mode1, true),
             m if m.starts_with(&SYNC) && m[15] == 2 => (Kind::Mode2, true),
             _ => return Err("this is not a Sega CD image".into()),
         };
-        if let Some(sheet) = path.map(|path| path.with_extension("cue"))
-            && let Ok(list) = File::open(&sheet)
-        {
-            return cue::open(&list, &sheet);
+        if let Some(sheet) = companion {
+            return cue::open(sheet);
         }
         let blocks = file.metadata()?.len() / if raw { 2352 } else { 2048 };
         let end = i32::try_from(blocks)
@@ -287,8 +302,9 @@ impl Disc {
     /// Read part of a block in the first track. A bad block is blank.
     fn block_bytes(&mut self, block: u32, skip: usize, to: &mut [u8]) {
         let read = match &mut self.source {
-            Source::Chd { hunks, offsets } => hunks
-                .block(i64::from(block) + i64::from(offsets[0]))
+            Source::Chd { hunks, offsets } => block
+                .checked_add_signed(offsets[0])
+                .and_then(|frame| hunks.frame(frame).ok())
                 .and_then(|bytes| bytes.get(skip..skip + to.len()))
                 .map(|bytes| to.copy_from_slice(bytes))
                 .is_some(),
@@ -332,8 +348,9 @@ impl Disc {
                     let skip = (sample % FRAMES) as usize;
                     let count = to.len().min(FRAMES as usize - skip);
                     let (now, later) = to.split_at_mut(count);
-                    let block = i64::from(sample / FRAMES) + i64::from(offsets[track]);
-                    let bytes = hunks.block(block);
+                    let bytes = (sample / FRAMES)
+                        .checked_add_signed(offsets[track])
+                        .and_then(|frame| hunks.frame(frame).ok());
                     decode_audio(
                         bytes.and_then(|b| b.get(4 * skip..4 * (skip + count))),
                         i16::from_be_bytes,

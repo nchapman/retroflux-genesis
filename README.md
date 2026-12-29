@@ -54,6 +54,14 @@ Open a `.chd`, a `.cue` with its `.bin` or `.wav` files, a lone `.iso` or
 zipped discs first. There is no way to change discs during play, so a set
 stops where it asks for the next one.
 
+Use standalone CD CHDs (versions 3–5). The reader now checks hunk checksums
+where present and rejects damaged layouts and cyclic references. For CUE and
+M3U, use UTF-8 text and regular files, not links. Number CUE tracks from 01
+in order, with a valid `INDEX 01` for each. Keep track files beside the sheet,
+even if its `FILE` names contain old directory paths. Playlists can name up to
+99 discs in their own folder or subfolders; use `/` separators and no `..` or
+nested playlists. Only the first image needs to be present.
+
 A cartridge dump of a BIOS (`.md` or `.bin`) starts with an empty drive, to play
 with its CD player. BIOS files from the Wondermega, X'Eye and CDX work too, with
 their own volume control.

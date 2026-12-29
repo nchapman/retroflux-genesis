@@ -1,229 +1,167 @@
 //! Compressed CD images. See the parent module for its license.
-use super::{Disc, Kind, MAX_TRACKS, Source, Track};
-use chd::{Chd, metadata::MetadataTag as _};
+use super::{Disc, Kind, LIMIT, Source, Track};
+use retroflux_disc::{Chd, FRAME_BYTES};
 use retroflux_sdk::CoreError;
-use std::{
-    fs::File,
-    panic::{AssertUnwindSafe, catch_unwind},
-};
+use std::fs::File;
 
-/// A raw block and its subchannel data.
-const BLOCK: usize = 2352 + 96;
-/// Tracks are padded to a multiple of this many blocks.
-const PADDING: i32 = 4;
-/// Far more than the eight blocks that images use.
-const LARGEST_HUNK: usize = 1 << 20;
-
-/// The image, with the last part of it to be decompressed.
-pub(super) struct Hunks {
-    image: Chd<File>,
-    hunk: Option<u32>,
-    bytes: Vec<u8>,
-    compressed: Vec<u8>,
-}
-
-impl Hunks {
-    pub fn block(&mut self, block: i64) -> Option<&[u8]> {
-        let blocks = (self.bytes.len() / BLOCK) as i64;
-        let hunk = u32::try_from(block.div_euclid(blocks)).ok()?;
-        if self.hunk != Some(hunk) {
-            // A damaged image must not take the frontend down with it.
-            let read = catch_unwind(AssertUnwindSafe(|| {
-                self.image
-                    .hunk(hunk)?
-                    .read_hunk_in(&mut self.compressed, &mut self.bytes)
-            }));
-            self.hunk = matches!(read, Ok(Ok(_))).then_some(hunk);
-            self.hunk?;
-        }
-        let at = block.rem_euclid(blocks) as usize * BLOCK;
-        self.bytes.get(at..at + BLOCK)
+pub(super) fn open(file: File) -> Result<Disc, CoreError> {
+    let mut image = Chd::from_reader(file)?;
+    if u64::from(image.header().frames) * FRAME_BYTES as u64
+        > LIMIT as u64 * FRAME_BYTES as u64 + (1 << 20)
+    {
+        return Err("the CHD image is too large for a CD".into());
     }
-}
-
-/// A `NAME:value` field of a track's description.
-fn field<'a>(description: &'a str, name: &str) -> Option<&'a str> {
-    description
-        .split_ascii_whitespace()
-        .find_map(|field| field.strip_prefix(name)?.strip_prefix(':'))
-}
-
-fn number(description: &str, name: &str) -> Option<i32> {
-    field(description, name)?
-        .parse()
-        .ok()
-        .filter(|n| (0..=super::LIMIT).contains(n))
-}
-
-#[derive(Default)]
-struct Layout {
-    tracks: Vec<Track>,
-    offsets: Vec<i32>,
-    end: i32,
-    raw: bool,
-    /// Blocks stored so far.
-    stored: i32,
-}
-
-impl Layout {
-    fn add(&mut self, description: &str) -> Option<()> {
-        let first = self.tracks.is_empty();
-        let kind = match field(description, "TYPE")? {
+    let mut tracks = Vec::new();
+    let mut offsets = Vec::new();
+    let mut end = 0;
+    let mut raw = false;
+    for entry in image.tracks() {
+        if !matches!(&entry.tag, b"CHTR" | b"CHT2") {
+            return Err("the CHD image is not of a CD".into());
+        }
+        let first = tracks.is_empty();
+        let kind = match entry.kind.as_str() {
             "MODE1_RAW" | "MODE1/2352" if first => {
-                self.raw = true;
+                raw = true;
                 Kind::Mode1
             }
             "MODE1" | "MODE1/2048" if first => Kind::Mode1,
             "MODE2_RAW" | "MODE2/2352" if first => {
-                self.raw = true;
+                raw = true;
                 Kind::Mode2
             }
             "AUDIO" => Kind::Audio,
-            _ => return None,
+            _ => return Err("the CHD image has tracks that a Sega CD can't use".into()),
         };
-        let blocks = number(description, "FRAMES")?;
-        let mut pregap = number(description, "PREGAP").unwrap_or(0);
-        let start = if first { 0 } else { self.end + pregap };
-        // Unless its type says so, the pause isn't in the image.
-        if !field(description, "PGTYPE").is_some_and(|kind| kind.starts_with('V')) {
-            pregap = 0;
-        }
-        let end = start + blocks - pregap;
-        self.offsets.push(self.stored + pregap - start);
-        self.tracks.push(Track { start, end, kind });
-        self.end = end + number(description, "POSTGAP").unwrap_or(0);
-        self.stored += (blocks + PADDING - 1) / PADDING * PADDING;
-        (self.end <= super::LIMIT).then_some(())
+        // GX puts the first INDEX 01 at LBA zero. Subsequent pauses count
+        // on the drive clock even when they don't occupy image frames.
+        let start = if first {
+            0
+        } else {
+            end + entry.pregap.frames as i32
+        };
+        end = start + entry.sectors() as i32;
+        tracks.push(Track { start, end, kind });
+        offsets.push(entry.data_start() as i32 - start);
+        end += entry.postgap.frames as i32;
     }
-}
-
-pub(super) fn open(file: File) -> Result<Disc, CoreError> {
-    match catch_unwind(AssertUnwindSafe(|| open_image(file))) {
-        Ok(disc) => disc,
-        Err(_) => Err("the CHD image is damaged".into()),
-    }
-}
-
-/// Whether a header's sizes suit a CD and its own file. The crate allocates
-/// by them before anything else checks them.
-fn plausible(file: &File) -> std::io::Result<bool> {
-    let mut head = [0; 64];
-    super::read_at(file, 0, &mut head)?;
-    let long = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-    let wide = |at| u64::from(long(at)) << 32 | u64::from(long(at + 4));
-    let length = file.metadata()?.len();
-    let largest = super::LIMIT as u64 * BLOCK as u64 + LARGEST_HUNK as u64;
-    Ok(match long(12) {
-        3 | 4 => u64::from(long(24)) * 16 <= length && wide(28) <= largest,
-        5 => {
-            let mut map = [0; 4];
-            super::read_at(file, i64::try_from(wide(40)).unwrap_or(-1), &mut map)?;
-            // The map starts with its length only if it is compressed.
-            let compressed = long(16) != 0;
-            wide(32) <= largest
-                && long(56) as usize >= BLOCK
-                && long(56) as usize <= LARGEST_HUNK
-                && (!compressed || u64::from(u32::from_be_bytes(map)) <= length)
-        }
-        _ => false,
-    })
-}
-
-fn open_image(file: File) -> Result<Disc, CoreError> {
-    if !plausible(&file)? {
-        return Err("the CHD image is damaged or is not of a CD".into());
-    }
-    let mut image = Chd::open(file, None)?;
-    let size = image.header().hunk_size() as usize;
-    if size == 0 || size > LARGEST_HUNK || !size.is_multiple_of(BLOCK) {
-        return Err("the CHD image is not of a CD".into());
-    }
-    let entries: Vec<_> = image
-        .metadata_refs()
-        .take(4 * MAX_TRACKS)
-        .collect::<Result<_, _>>()?;
-    let mut layout = Layout::default();
-    for entry in entries {
-        if !matches!(&entry.metatag().to_be_bytes(), b"CHTR" | b"CHT2") {
-            continue;
-        }
-        let value = entry.read(image.inner())?.value;
-        let text = String::from_utf8_lossy(&value);
-        if layout.tracks.len() == MAX_TRACKS || layout.add(text.trim_end_matches('\0')).is_none() {
-            return Err("the CHD image has tracks that a Sega CD can't use".into());
-        }
-    }
-    let disc = Disc {
-        tracks: layout.tracks,
-        end: layout.end,
-        raw: layout.raw,
+    // The first sector identifies the disc and selects the BIOS. Don't use
+    // the drive's blank-block fallback to identify a damaged image.
+    image.frame(image.tracks()[0].data_start())?;
+    Ok(Disc {
+        tracks,
+        end,
+        raw,
         looped: false,
         source: Source::Chd {
-            hunks: Box::new(Hunks {
-                image,
-                hunk: None,
-                bytes: vec![0; size],
-                compressed: Vec::new(),
-            }),
-            offsets: layout.offsets,
+            hunks: Box::new(image),
+            offsets,
         },
-    };
-    if disc.tracks.is_empty() {
-        return Err("the CHD image has no tracks".into());
-    }
-    Ok(disc)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
+
+    /// Standalone uncompressed v5 image with a frame number in each channel.
+    fn image(descriptions: &[&str], frames: usize) -> File {
+        let hunk = 8 * FRAME_BYTES;
+        let count = frames.div_ceil(8);
+        let mut bytes = vec![0; (count + 1) * hunk];
+        bytes[..8].copy_from_slice(b"MComprHD");
+        for (at, value) in [(8, 124), (12, 5), (56, hunk), (60, FRAME_BYTES)] {
+            bytes[at..at + 4].copy_from_slice(&(value as u32).to_be_bytes());
+        }
+        let mut meta = 124 + count * 4;
+        for (at, value) in [(32, frames * FRAME_BYTES), (40, 124), (48, meta)] {
+            bytes[at..at + 8].copy_from_slice(&(value as u64).to_be_bytes());
+        }
+        for index in 0..count {
+            let at = 124 + index * 4;
+            bytes[at..at + 4].copy_from_slice(&((index + 1) as u32).to_be_bytes());
+        }
+        for (i, text) in descriptions.iter().enumerate() {
+            let next = meta + 16 + text.len();
+            bytes[meta..meta + 4].copy_from_slice(b"CHT2");
+            bytes[meta + 4..meta + 8].copy_from_slice(&(text.len() as u32).to_be_bytes());
+            if i + 1 < descriptions.len() {
+                bytes[meta + 8..meta + 16].copy_from_slice(&(next as u64).to_be_bytes());
+            }
+            bytes[meta + 16..next].copy_from_slice(text.as_bytes());
+            meta = next;
+        }
+        for (i, frame) in bytes[hunk..]
+            .as_chunks_mut::<FRAME_BYTES>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            for sample in frame.as_chunks_mut::<2>().0 {
+                sample.copy_from_slice(&(i as u16).to_be_bytes());
+            }
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
 
     #[test]
     fn pauses_count_whether_or_not_they_are_stored() {
-        let mut layout = Layout::default();
-        for description in [
-            "TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:301",
-            "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:100 PREGAP:150 PGTYPE:MODE1 PGSUB:RW POSTGAP:0",
-            "TRACK:3 TYPE:AUDIO SUBTYPE:NONE FRAMES:250 PREGAP:150 PGTYPE:VAUDIO PGSUB:RW POSTGAP:2",
-        ] {
-            layout.add(description).unwrap();
-        }
-        let spans: Vec<_> = layout.tracks.iter().map(|t| (t.start, t.end)).collect();
+        let file = image(
+            &[
+                "TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:301",
+                "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:100 PREGAP:150 PGTYPE:MODE1 PGSUB:RW POSTGAP:0",
+                "TRACK:3 TYPE:AUDIO SUBTYPE:NONE FRAMES:250 PREGAP:150 PGTYPE:VAUDIO PGSUB:RW POSTGAP:2",
+            ],
+            656,
+        );
+        let mut disc = Disc::open(file, None).unwrap();
+        let spans: Vec<_> = disc.tracks.iter().map(|t| (t.start, t.end)).collect();
         assert_eq!(spans, [(0, 301), (451, 551), (701, 801)]);
-        // The second and third tracks are stored after 304 and 404 blocks.
-        assert_eq!(layout.offsets, [0, 304 - 451, 404 + 150 - 701]);
-        assert_eq!(layout.end, 803);
-        assert!(layout.raw);
+        assert_eq!(disc.end, 803);
+        assert!(disc.raw);
+        let mut samples = [[0; 2]; 2];
+        disc.read_audio(1, 451 * super::super::FRAMES, &mut samples);
+        assert_eq!(samples[0], [304; 2]);
+        disc.read_audio(2, 703 * super::super::FRAMES - 1, &mut samples);
+        assert_eq!(samples, [[555; 2], [556; 2]]);
+    }
+
+    #[test]
+    fn stored_first_pause_precedes_the_header_and_bad_blocks_are_blank() {
+        let mut disc = open(image(
+            &["TRACK:1 TYPE:MODE1 FRAMES:8 PREGAP:2 PGTYPE:VMODE1"],
+            8,
+        ))
+        .unwrap();
+        assert_eq!(disc.track(0).start, 0);
+        assert_eq!(disc.end, 6);
+        assert_eq!(&disc.header()[..2], &[0, 2]);
+        let mut data = [1; 2048];
+        disc.read_data(6, None, &mut data);
+        assert_eq!(data, [0; 2048]);
     }
 
     #[test]
     fn impossible_sizes_are_refused_before_allocating() {
-        let header = |size: u64, hunk: u32, map: u32| {
-            let mut bytes = vec![0; 128];
-            bytes[..8].copy_from_slice(b"MComprHD");
-            bytes[12..16].copy_from_slice(&5_u32.to_be_bytes());
-            bytes[16..20].copy_from_slice(b"cdlz");
-            bytes[32..40].copy_from_slice(&size.to_be_bytes());
-            bytes[40..48].copy_from_slice(&124_u64.to_be_bytes());
-            bytes[56..60].copy_from_slice(&hunk.to_be_bytes());
-            bytes[124..].copy_from_slice(&map.to_be_bytes());
-            let mut file = tempfile::tempfile().unwrap();
-            std::io::Write::write_all(&mut file, &bytes).unwrap();
-            plausible(&file).unwrap()
-        };
-        let (disc, hunk) = (300_000 * BLOCK as u64, 8 * BLOCK as u32);
-        assert!(header(disc, hunk, 100));
-        assert!(!header(1 << 60, hunk, 100));
-        assert!(!header(disc, 1, 100));
-        assert!(!header(disc, hunk, u32::MAX));
+        let file = image(&["TRACK:1 TYPE:MODE1 FRAMES:8"], 8);
+        file.set_len(128).unwrap();
+        assert!(open(file).is_err());
+        for (at, value) in [(32, 1u64 << 60), (56, u64::MAX)] {
+            let mut file = image(&["TRACK:1 TYPE:MODE1 FRAMES:8"], 8);
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(at)).unwrap();
+            file.write_all(&value.to_be_bytes()).unwrap();
+            assert!(open(file).is_err());
+        }
     }
 
     #[test]
     fn only_the_first_track_can_be_data() {
-        let mut layout = Layout::default();
-        assert!(layout.add("TRACK:1 TYPE:MODE3 FRAMES:9").is_none());
-        assert!(layout.add("TRACK:1 TYPE:MODE1 FRAMES:9").is_some());
-        assert!(layout.add("TRACK:2 TYPE:MODE1 FRAMES:9").is_none());
-        assert!(layout.add("TRACK:2 TYPE:AUDIO FRAMES:-9").is_none());
+        let data = "TRACK:1 TYPE:MODE1 FRAMES:8";
+        assert!(open(image(&["TRACK:1 TYPE:MODE3 FRAMES:8"], 8)).is_err());
+        assert!(open(image(&[data, "TRACK:2 TYPE:MODE1 FRAMES:8"], 16)).is_err());
+        assert!(open(image(&[data, "TRACK:2 TYPE:AUDIO FRAMES:-9"], 16)).is_err());
     }
 }

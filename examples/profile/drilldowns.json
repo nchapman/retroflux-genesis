@@ -1,0 +1,6 @@
+[
+  {"counter": "m68k.dispatch", "groups": ["bus.access"]},
+  {"counter": "video.mapped_pixels", "groups": ["video.rows"]},
+  {"counter": "video.sprite_rows", "groups": ["video.rows"]},
+  {"counter": "video.tile_rows", "groups": ["video.rows"]}
+]

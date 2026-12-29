@@ -98,9 +98,10 @@ mise run bench:compare -- HEAD --pairs 4 --json
 ```
 
 This executes both revisions. Use Python 3, Git and tar on an idle machine.
-The [driver](../tools/bench_compare.py) builds the same current
-[probe](../examples/bench.rs) against the selected commit and worktree
-in separate release directories. It alternates order and reports the median
+The pinned Lab `bench-compare` command builds the same current
+[probe](../examples/bench.rs) and [workload helper](../examples/profile/workload.rs)
+against the selected commit and worktree in separate release directories.
+It alternates order and reports the median
 paired change (negative is faster). Each process warms up for 30 steps and
 times 600 more with counting sinks for each probe: the bar, SMS, GG, Genesis,
 Z80 prefixes and 68000 effective addresses.
@@ -119,9 +120,11 @@ at boundary cases. A matching digest is not a hardware correctness test.
 ## Profiling without release overhead
 
 Use a trusted checkout with the private paths configured for Lab. The
-[driver](../tools/profile_run.py) obtains verified frozen inputs from
-`suite workload`. Choose a new private directory for each run. Do not
-commit captures, HTML, or raw samples.
+Lab `profile capture` command obtains verified frozen inputs from
+`suite workload` (default: `genesis`). The [task](../mise.toml) also supplies the
+[drilldowns](../examples/profile/drilldowns.json) for bus activity and video rows.
+Choose a new private directory for each run. Do not commit captures, HTML,
+or raw samples.
 
 ```sh
 mise run profile -- --suite genesis --output target/profiles/md

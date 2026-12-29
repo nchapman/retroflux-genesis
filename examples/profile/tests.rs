@@ -62,7 +62,7 @@ impl Fixture {
             "cases": [{
                 "suite":mode, "mode":mode, "group":"acceptance", "id":"pad",
                 "content":cart, "content_id":blake3::Hash::from(hash).to_string(), "zip_member":null,
-                "recording":movie, "recording_checksum":blake3::Hash::from(verified.checksum).to_string(),
+                "recording":movie, "recording_checksum":blake3::Hash::from(verified.checksum()).to_string(),
                 "frames": frames.len(), "encoding": verified.encoding(),
                 "reference_options":{}, "candidate_options":[],
             }],
@@ -95,12 +95,36 @@ impl Fixture {
     }
 }
 
-#[test]
-fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
+fn genesis_rom() -> Vec<u8> {
     let mut rom = vec![0; 0x202];
     rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0, 0, 0, 2, 0]);
     rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS    ");
     rom[0x200..].copy_from_slice(&[0x60, 0xfe]);
+    rom
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn lab_drilldowns_reference_emitted_series_including_idle_buckets() -> Result<(), CoreError> {
+    let fixture = Fixture::cartridge("genesis", &genesis_rom())?;
+    let rows = fixture.rows("--mode summary")?;
+    let counts = rows[0]["counters"].as_object().unwrap();
+    let links: Vec<Value> = serde_json::from_str(include_str!("drilldowns.json"))?;
+    assert_eq!(links.len(), 4);
+    for link in links {
+        assert!(counts.contains_key(link["counter"].as_str().unwrap()));
+        for group in link["groups"].as_array().unwrap() {
+            let prefix = format!("dist.{}.", group.as_str().unwrap());
+            assert!(counts.keys().any(|key| key.starts_with(&prefix)));
+        }
+    }
+    assert_eq!(counts["dist.bus.access.write16"], json!([0, 0, 0]));
+    Ok(())
+}
+
+#[test]
+fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
+    let rom = genesis_rom();
     let mut fixture = Fixture::cartridge("genesis", &rom)?;
     let cases = fixture.workload["cases"].as_array_mut().unwrap();
     let mut frozen = cases[0].clone();
