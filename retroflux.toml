@@ -19,13 +19,13 @@ candidate_options = [
     "retroflux_genesis_region=usa",
     "retroflux_genesis_sms_fm=disabled",
 ]
-content = "MS"
+content = "Master System"
 presets = "suites/gameplay/presets/sms.json"
 player = "model"
 
 [modes.gg]
 candidate_options = ["retroflux_genesis_region=usa"]
-content = "GG"
+content = "Game Gear"
 presets = "suites/gameplay/presets/gg.json"
 player = "model"
 
@@ -34,7 +34,7 @@ candidate_options = [
     "retroflux_genesis_region=usa",
     "retroflux_genesis_audio_filter=disabled",
 ]
-content = "MD"
+content = "Sega Genesis"
 presets = "suites/gameplay/presets/genesis.json"
 player = "model"
 
