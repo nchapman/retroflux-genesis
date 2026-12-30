@@ -111,6 +111,11 @@ const LOCK_ON: &str = "retroflux_genesis_lock_on";
 const DISC: &str = "retroflux_genesis_disc";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
+/// The version of states that end with a cryptographic hash.
+const STATE: u16 = 2;
+/// The version of states that end with a CRC. A Sega CD has so much memory
+/// that hashing it takes longer than running it for a frame.
+const QUICK_STATE: u16 = 3;
 /// Marks a state whose digest gave up room to a Master System controller.
 const PLUGGED: u8 = 0x80;
 
@@ -136,6 +141,16 @@ pub struct Core {
     configured: AvInfo,
     audio: Vec<[i16; 2]>,
     disc_menu: disc_menu::Menu,
+}
+
+/// What tells whether a state of this version is damaged.
+fn check(version: u16, body: &[u8]) -> [u8; DIGEST] {
+    if version != QUICK_STATE {
+        return *blake3::hash(body).as_bytes();
+    }
+    let mut check = [0; DIGEST];
+    check[..4].copy_from_slice(&crc32fast::hash(body).to_le_bytes());
+    check
 }
 
 const fn bios(region: Region) -> FirmwareRequirement {
@@ -172,6 +187,14 @@ impl Hardware {
             DIGEST - 2 * controller::Plugs::SMALL
         } else {
             DIGEST
+        }
+    }
+
+    /// Which states this console makes.
+    fn state_version(&self) -> u16 {
+        match self {
+            Self::Sixteen(m) if m.bus.mcd.is_some() => QUICK_STATE,
+            _ => STATE,
         }
     }
 
@@ -682,7 +705,8 @@ impl Emulator for Core {
         let (body, hash) = bytes.split_at_mut(bytes.len() - self.hardware.digest());
         let mut w = Writer::new(&mut *body);
         w.bytes(b"RFLXSEGA")?;
-        w.version(2)?;
+        let version = self.hardware.state_version();
+        w.version(version)?;
         w.bytes(&self.image)?;
         w.write(&self.hardware.profile())?;
         match &self.hardware {
@@ -691,7 +715,7 @@ impl Emulator for Core {
             Hardware::Fixture(_) => unreachable!(),
         }
         w.finish()?;
-        hash.copy_from_slice(&blake3::hash(body).as_bytes()[..hash.len()]);
+        hash.copy_from_slice(&check(version, body)[..hash.len()]);
         Ok(())
     }
     // Both machines consume and validate the entire reader before committing.
@@ -708,14 +732,18 @@ impl Emulator for Core {
             return Ok(());
         }
         let (body, hash) = bytes.split_at(bytes.len() - self.hardware.digest());
-        if hash != &blake3::hash(body).as_bytes()[..hash.len()] {
-            return Err("damaged snapshot".into());
-        }
         let mut r = Reader::new(body);
         if r.bytes(8)? != b"RFLXSEGA" {
             return Err("not a Sega state".into());
         }
-        r.version(2)?;
+        // Sega CD states from before they had their own version still load.
+        let version: u16 = r.read()?;
+        if version != STATE && version != self.hardware.state_version() {
+            return Err("this state has an unknown version".into());
+        }
+        if hash != &check(version, body)[..hash.len()] {
+            return Err("damaged snapshot".into());
+        }
         if r.bytes(32)? != self.image || r.read::<u8>()? != self.hardware.profile() {
             return Err("wrong cartridge or profile".into());
         }

@@ -431,6 +431,31 @@ fn states_bring_back_the_disc_or_the_open_tray() {
 }
 
 #[test]
+fn damaged_states_are_refused_but_ones_with_the_old_hash_load() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut player = play(&disc(folder.path(), "game", 0));
+    let state = player.capture_state().unwrap();
+    player.run_frames(1).unwrap();
+    let later = player.capture_state().unwrap();
+    assert_ne!(state, later);
+
+    let hash = state.len() - 32;
+    for at in [8, 500, hash / 2, hash - 1, hash, state.len() - 1] {
+        let mut damaged = state.clone();
+        damaged[at] ^= 1;
+        assert!(player.restore_state(&damaged).is_err(), "{at}");
+        assert_eq!(player.capture_state().unwrap(), later, "{at}");
+    }
+
+    let mut old = state.clone();
+    old[8..10].copy_from_slice(&2u16.to_le_bytes());
+    let digest = blake3::hash(&old[..hash]);
+    old[hash..].copy_from_slice(digest.as_bytes());
+    player.restore_state(&old).unwrap();
+    assert_eq!(player.capture_state().unwrap(), state);
+}
+
+#[test]
 fn a_lone_disc_can_be_taken_out_and_put_back() {
     let folder = tempfile::tempdir().unwrap();
     let mut player = play(&disc(folder.path(), "game", 0));

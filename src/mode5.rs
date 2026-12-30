@@ -84,15 +84,21 @@ impl<const N: usize> Default for Words<N> {
 impl<const N: usize> State for Words<N> {
     const SIZE: usize = 2 * N;
     fn encode(&self, w: &mut Writer<'_>) -> Result<()> {
-        for word in self.0.iter() {
-            w.write(word)?;
+        // A word at a time, these would take most of the time to save a state.
+        for words in self.0.chunks(256) {
+            let mut bytes = [0; 512];
+            for (to, word) in bytes.as_chunks_mut().0.iter_mut().zip(words) {
+                *to = word.to_le_bytes();
+            }
+            w.bytes(&bytes[..2 * words.len()])?;
         }
         Ok(())
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let mut words = Self::default();
-        for word in words.0.iter_mut() {
-            *word = r.read()?;
+        let bytes = r.bytes(2 * N)?.as_chunks().0;
+        for (word, &from) in words.0.iter_mut().zip(bytes) {
+            *word = u16::from_le_bytes(from);
         }
         Ok(words)
     }
