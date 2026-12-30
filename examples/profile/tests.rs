@@ -124,6 +124,45 @@ fn lab_drilldowns_reference_emitted_series_including_idle_buckets() -> Result<()
 }
 
 #[test]
+fn cartridge_workloads_apply_the_project_startup_options() -> Result<(), CoreError> {
+    let project: Value = toml::from_str(include_str!("../../retroflux.toml"))?;
+    for mode in ["sms", "gg", "genesis"] {
+        let overrides = &project["modes"][mode]["candidate_options"];
+        let choices: Vec<_> = overrides
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option.as_str().unwrap().split_once('=').unwrap())
+            .collect();
+        let mut rom = genesis_rom();
+        if mode == "genesis" {
+            rom[0x1f0] = b'E';
+        } else {
+            rom = vec![0; 8192];
+            rom[..2].copy_from_slice(&[0x18, 0xfe]); // JR -2
+            rom[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
+            rom[0x1fff] = if mode == "sms" { 0x3a } else { 0x5a };
+        }
+        let mut fixture = Fixture::cartridge(mode, &rom)?;
+        fixture.workload["cases"][0]["candidate_options"] = overrides.clone();
+        let mut frames = [Frame::default(); 3];
+        frames[2].0[0] = 1;
+        let expected = bench::run::<Core>(
+            &format!("{mode}/pad"),
+            Load::path(workload::cartridge(&rom)?.path()).options(&choices),
+            bench::Inputs::Replay(&frames),
+        )?;
+        assert_ne!(fixture.digest, expected.digest, "{mode}");
+        assert_eq!(
+            fixture.rows("--mode time")?[0]["digest"],
+            expected.digest,
+            "{mode}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
     let rom = genesis_rom();
     let mut fixture = Fixture::cartridge("genesis", &rom)?;
@@ -148,6 +187,11 @@ fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
         json!([disabled, disabled]),
         json!([disabled, "option=value"]),
         json!(["retroflux_genesis_audio_filter=low-pass"]),
+        json!(["retroflux_genesis_region=japan", disabled]),
+        json!([
+            "retroflux_genesis_region=usa",
+            "retroflux_genesis_sms_fm=disabled"
+        ]),
     ] {
         fixture.workload["cases"][1]["candidate_options"] = invalid;
         assert!(fixture.rows("--mode time").is_err());

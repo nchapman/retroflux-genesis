@@ -134,7 +134,7 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
     for route in options.routes(&mut input)? {
         let (rom, script) = route.load_member(retroflux_archive::read_archive_member_exact)?;
         let file = workload::cartridge(&rom)?;
-        let load = workload::load(&file, &route);
+        let load = workload::load(&file, &route)?;
         let range = options.range(script.len())?;
         let prefix = &script[..range.start];
         let window = &script[range.clone()];

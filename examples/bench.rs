@@ -97,7 +97,7 @@ fn replay() -> Result<(), CoreError> {
         let (image, frames) = route.load_member(retroflux_archive::read_archive_member_exact)?;
         let name = format!("{}/{}", route.suite, route.id);
         let file = workload::cartridge(&image)?;
-        let load = workload::load(&file, &route);
+        let load = workload::load(&file, &route)?;
         bench::run::<Core>(&name, load, Inputs::Replay(&frames))?.print()?;
     }
     Ok(())

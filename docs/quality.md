@@ -121,9 +121,12 @@ Z80 prefixes and 68000 effective addresses.
 A fresh, untimed pass digests AV configuration, frames, audio, final machine
 state and persistent memory. The synthetic Genesis and 68000 probes explicitly
 use `retroflux_genesis_audio_filter=disabled` to preserve their original digests.
-The benchmark and profiler use the core default for empty workload options and
-accept only that single override on Genesis routes. Timing and verification
-use the same mix. Compare against revisions supporting the requested option.
+The benchmark and profiler apply the cartridge modes in [retroflux.toml](../retroflux.toml):
+US region for all three, FM disabled on SMS and the audio filter disabled
+on Genesis. Older exports can still select defaults with an empty list or
+just disable the Genesis filter. Other overrides are rejected. Timing and
+verification use the same settings. Compare against revisions supporting
+the requested options.
 
 Case order, step counts and digests must agree across trials. Check p95,
 p99 and the slowest 60-step window as well as throughput. Profile a slow
