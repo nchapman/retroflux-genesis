@@ -239,6 +239,17 @@ fn a_parked_cpu_unmasks_a_timer_interrupt_on_time() {
 }
 
 #[test]
+fn a_timer_counts_the_time_that_it_was_late() {
+    let mut console = console();
+    let io = &mut console.bus.mcd.as_mut().unwrap().io;
+    io.gate.set8(0x31, 1);
+    io.gate.timer = 3000;
+    let end = io.gate.clock + 3184;
+    io.advance(end, end);
+    assert_eq!(io.gate.timer, 2 * gate::TICK - 184);
+}
+
+#[test]
 fn a_pass_with_an_interrupt_is_not_a_wait() {
     // MOVE #$2000,SR; MOVE #$2700,SR; NOP...
     let body = [

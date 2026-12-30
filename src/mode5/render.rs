@@ -1,5 +1,5 @@
 //! Mode 5 rasterizer, ported from GX vdp_render.c (notice in mode5.rs).
-use super::{LINE, Vdp};
+use super::{LINE, Vdp, line::Margins};
 
 #[cfg(test)]
 #[path = "render_tests.rs"]
@@ -94,6 +94,13 @@ impl Vdp {
         let edge = (usize::from(h & 31) * 16).min(w);
         if h & 128 == 0 { (0, edge) } else { (edge, w) }
     }
+    /// How far a line of each plane moves to the right.
+    fn hscroll(&self, y: u16) -> [u16; 2] {
+        let mask = [0, 7, 248, 255][usize::from(self.reg[11] & 3)];
+        let at = (usize::from(self.reg[13] & 63) << 9) + 2 * (usize::from(y) & mask);
+        [self.vram.words()[at], self.vram.words()[at + 1]]
+    }
+
     /// Draw a plane on a cleared line.
     fn plane(&self, y: u16, plane: usize, pixels: &mut [u8; 320]) {
         let width = self.cols as usize;
@@ -127,9 +134,7 @@ impl Vdp {
         } else {
             ((self.reg[4] as usize) << 12) & 0x7000
         };
-        let hmask = [0, 7, 248, 255][self.reg[11] as usize & 3];
-        let table = (self.reg[13] as usize & 63) << 9;
-        let scroll = self.vram.words()[table + 2 * (y as usize & hmask) + plane] as usize;
+        let scroll = usize::from(self.hscroll(y)[plane]);
         let size = self.reg[16] as usize;
         let shift = [6, 7, 0, 8][size & 3];
         let col_mask = [31, 63, 31, 127][size & 3];
@@ -230,6 +235,27 @@ impl Vdp {
         }
         self.sprite_count[bank] = count as u8;
     }
+    /// Draw a tile that isn't wholly on screen. As in GX, the pixels beyond
+    /// the edges can collide too, even with those of an earlier line.
+    fn plot_edge_tile(pixels: &mut [u8], margins: &mut Margins, x: usize, tile: [u8; 8]) -> bool {
+        let mut collision = false;
+        for (dx, p) in tile.into_iter().enumerate() {
+            if p & 15 == 0 {
+                continue;
+            }
+            let pos = x + dx;
+            collision |= match pos.checked_sub(128).and_then(|pos| pixels.get_mut(pos)) {
+                Some(pixel) if *pixel == 0 => {
+                    *pixel = p;
+                    false
+                }
+                Some(_) => true,
+                None => margins.mark(pos, pixels.len()),
+            };
+        }
+        collision
+    }
+
     // Earlier sprites win opaque overlaps, but both trigger collision.
     fn plot_sprite_tile(pixels: &mut [u8], x: usize, tile: [u8; 8]) -> bool {
         if u64::from_ne_bytes(tile) & 0x0f0f_0f0f_0f0f_0f0f == 0 {
@@ -237,10 +263,10 @@ impl Vdp {
         }
         let mut collision = false;
         for (dx, p) in tile.into_iter().enumerate() {
-            let pos = (x + dx).wrapping_sub(128);
-            if pos >= pixels.len() || p & 15 == 0 {
+            if p & 15 == 0 {
                 continue;
             }
+            let pos = x + dx - 128;
             if pixels[pos] == 0 {
                 pixels[pos] = p;
             } else {
@@ -256,7 +282,17 @@ impl Vdp {
         let mut nonzero = self.pixel_limit;
         self.pixel_limit = false;
         let mut masked = false;
-        for &[attr, x, row, size] in &self.sprites[bank][..self.sprite_count[bank] as usize] {
+        // Sprites have a line buffer of their own in shadow mode.
+        let shadow = self.reg[12] & 8 != 0;
+        let mut margins = if shadow {
+            Margins::default()
+        } else {
+            self.indices.margins
+        };
+        let screen = 128..128 + usize::from(self.cols);
+        'sprites: for &[attr, x, row, size] in
+            &self.sprites[bank][..self.sprite_count[bank] as usize]
+        {
             count!(sprites);
             if x == 0 {
                 masked |= nonzero;
@@ -271,8 +307,11 @@ impl Vdp {
             } else {
                 ty
             };
+            let start = usize::from(x);
+            let shown =
+                !masked && start < screen.end && start + 8 * usize::from(cols) > screen.start;
             for col in 0..cols {
-                if !masked {
+                if shown {
                     let tx = if attr & 0x800 != 0 {
                         cols - 1 - col
                     } else {
@@ -280,17 +319,26 @@ impl Vdp {
                     };
                     let name = attr.wrapping_add(tx * rows).wrapping_add(ty) & 2047;
                     let tile = self.tile((attr & !2047) | name, row as usize);
-                    let left = x as usize + col as usize * 8;
-                    if Self::plot_sprite_tile(&mut pixels[..self.cols as usize], left, tile) {
+                    let left = start + usize::from(col) * 8;
+                    let pixels = &mut pixels[..usize::from(self.cols)];
+                    let collision = if screen.contains(&left) && left + 8 <= screen.end {
+                        Self::plot_sprite_tile(pixels, left, tile)
+                    } else {
+                        Self::plot_edge_tile(pixels, &mut margins, left, tile)
+                    };
+                    if collision {
                         self.flags |= 32;
                     }
                 }
                 used += 8;
                 if used >= limit {
                     self.pixel_limit = used >= self.cols;
-                    return;
+                    break 'sprites;
                 }
             }
+        }
+        if !shadow {
+            self.indices.margins = margins;
         }
     }
     pub(super) fn render(&mut self, y: u16, limit: u16) {
@@ -299,24 +347,39 @@ impl Vdp {
             self.plane(y, 0, &mut a);
             count!(active);
             self.plane(y, 1, &mut b);
+            let scroll = self.hscroll(y)[1];
+            self.indices.margins.draw_plane(scroll, self.cols);
             self.objects(y, limit, &mut sprites);
             let shadow = self.reg[12] & 8 != 0;
             let layers = a.iter().zip(&b).zip(&sprites);
-            let out = self.indices[..self.cols as usize].iter_mut().zip(layers);
+            let out = self.indices.pixels[..self.cols as usize]
+                .iter_mut()
+                .zip(layers);
             // Keep the mode test out of the loops so each can be vectorized.
             if shadow {
                 out.for_each(|(out, ((&a, &b), &s))| *out = merge_shadow(a, b, s));
             } else {
                 out.for_each(|(out, ((&a, &b), &s))| *out = merge(a, b, s));
             }
+            if self.wide() {
+                let line = &mut self.indices;
+                if shadow {
+                    line.margins.widen(|x| line.pixels[x] & 128 != 0);
+                } else {
+                    line.margins.widen(|x| sprites[x] != 0);
+                }
+            }
             if self.reg[0] & 32 != 0 {
-                self.indices[..8].fill(64);
+                self.indices.pixels[..8].fill(64);
             }
             if y + 1 < self.rows {
                 self.parse_sprites(y + 1, limit);
             }
         } else {
-            self.indices.fill(64);
+            self.indices.pixels.fill(64);
+            if self.wide() {
+                self.indices.margins.widen(|_| false);
+            }
             count!(blank);
         }
         self.remap(y);
@@ -330,9 +393,12 @@ impl Vdp {
             if x < self.cols as usize {
                 if self.enabled() {
                     self.render(y, self.mode_width());
-                    self.indices[..x].fill(64);
+                    self.indices.pixels[..x].fill(64);
                 } else {
-                    self.indices[x..].fill(64);
+                    self.indices.pixels[x..].fill(64);
+                    if self.wide() && x <= 256 {
+                        self.indices.margins.widen(|_| false);
+                    }
                 }
                 self.remap(y);
             }
@@ -349,7 +415,7 @@ impl Vdp {
         let palette = &self.palette.colors;
         for (out, &p) in self.image.0[start..start + width]
             .iter_mut()
-            .zip(&self.indices)
+            .zip(&self.indices.pixels)
         {
             *out = palette[p as usize];
         }

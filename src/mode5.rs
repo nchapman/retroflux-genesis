@@ -44,6 +44,7 @@
 // Genesis, no BIOS. Port of Genesis Plus GX 51348f65738b0c75f4b8b4488fbc67645e3769af.
 // The notice above also covers the submodules.
 mod dma;
+mod line;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -176,7 +177,7 @@ device! {
     sprites: [[[u16; 4]; 20]; 2] = [[[0; 4]; 20]; 2],
     sprite_count: [u8; 2] = [0; 2],
     pixel_limit: bool = false,
-    indices: [u8; 320] = [0; 320],
+    indices: line::Line = line::Line::default(),
     image: Words<{ 320 * 240 }> = Words::default(),
 }
 

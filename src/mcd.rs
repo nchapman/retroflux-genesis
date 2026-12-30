@@ -15,6 +15,7 @@ mod memory;
 mod model;
 mod pcm;
 mod sub;
+pub(crate) use sub::{Shared, meets_main};
 #[cfg(test)]
 mod tests;
 
@@ -80,9 +81,11 @@ pub(crate) struct Mcd {
     /// from, or below its own.
     base: u32,
     pub io: Io,
-    /// The sub CPU has started an instruction, so the main CPU's accesses
-    /// can't run it.
-    pub busy: bool,
+    /// The sub CPU has started an instruction and is away from here, so the
+    /// main CPU's accesses can't run it.
+    lent: bool,
+    /// The main CPU has reset it during that instruction.
+    was_reset: bool,
     /// How far a parked CPU's timeslices have reached.
     owed: u64,
 }
@@ -179,7 +182,8 @@ impl Mcd {
                 resume: None,
             },
             base: 0,
-            busy: false,
+            lent: false,
+            was_reset: false,
             owed: 0,
         };
         mcd.cpu.reset(&mut mcd.io);
@@ -336,6 +340,10 @@ impl Mcd {
     fn step(&mut self, target: u64) {
         self.io.until = target;
         self.cpu.step(&mut self.io);
+        self.after_step(target);
+    }
+
+    fn after_step(&mut self, target: u64) {
         if self.idle() {
             self.io.steady = 0;
         }
@@ -375,34 +383,50 @@ impl Mcd {
         self.released()
     }
 
-    /// Continue a timeslice by one instruction, as `run` does.
-    pub fn run_one(&mut self, target: u64) -> Option<u64> {
+    /// Lend out the CPU for its next instruction before `target`, during which
+    /// the main CPU can run.
+    pub fn begin_step(&mut self, target: u64) -> Option<SubM68k> {
         self.disturb();
         self.io.horizon = 0;
-        if self.cpu.ticks < target {
-            if self.idle() {
-                self.cpu.ticks = target;
-            } else {
-                self.step(target);
-            }
+        if self.cpu.ticks >= target {
+            return None;
         }
-        self.released()
+        if self.idle() {
+            self.cpu.ticks = target;
+            return None;
+        }
+        self.io.until = target;
+        self.lent = true;
+        self.was_reset = false;
+        let cpu = std::mem::take(&mut self.cpu);
+        // A reset starts from the time in here.
+        self.cpu.ticks = cpu.ticks;
+        Some(cpu)
+    }
+
+    pub fn end_step(&mut self, cpu: SubM68k, target: u64) {
+        self.lent = false;
+        // The main CPU may have reset this one in the meantime.
+        if !self.was_reset {
+            self.cpu = cpu;
+        }
+        self.after_step(target);
     }
 
     /// When the sub CPU released the main CPU, if it did.
-    fn released(&mut self) -> Option<u64> {
+    pub fn released(&mut self) -> Option<u64> {
         let at = self.io.woken.take()?;
         Some(self.io.timing.main_time(at))
     }
 
-    /// The sub CPU's clock in main ticks.
-    pub fn time(&self) -> u64 {
-        self.io.timing.main_time(self.cpu.ticks)
+    /// A time on the sub CPU's clock in main ticks.
+    pub fn main_time(&self, at: u64) -> u64 {
+        self.io.timing.main_time(at)
     }
 
     /// Let the sub CPU catch up with an access by the main CPU.
     fn sync(&mut self, at: u64) {
-        if !self.idle() && !self.busy {
+        if !self.idle() && !self.lent {
             // The main CPU is running, so there is nothing to release.
             let _ = self.run(self.io.timing.to_cd(at));
         }
@@ -530,9 +554,14 @@ impl Io {
         }
         let gate = &mut self.gate;
         if gate.timer > 0 {
-            gate.timer = gate.timer.saturating_sub(ran);
-            if gate.timer == 0 {
-                gate.timer = (u64::from(gate.get8(0x31)) + 1) * gate::TICK;
+            if gate.timer > ran {
+                gate.timer -= ran;
+            } else {
+                // One set during these cycles can already be over, which
+                // counts towards the next.
+                let over = ran - gate.timer;
+                let reload = (u64::from(gate.get8(0x31)) + 1) * gate::TICK;
+                gate.timer = reload.saturating_sub(over);
                 if gate.get8(0x33) & 8 != 0 {
                     gate.pending |= 1 << 3;
                 }

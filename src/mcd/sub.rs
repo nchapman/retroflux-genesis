@@ -240,7 +240,7 @@ impl Io {
                 self.gate.timer = if low == 0 {
                     0
                 } else {
-                    (u64::from(low) + 1) * TICK + at.saturating_sub(self.gate.clock)
+                    ((u64::from(low) + 1) * TICK + at).saturating_sub(self.gate.clock)
                 };
             }
             0x32 => {
@@ -319,6 +319,23 @@ impl Io {
         }
         self.gate.merge8(3, 0x1f, value);
     }
+}
+
+/// Whether this access waits for the main CPU to catch up, so that each CPU
+/// sees what the other had written by then.
+pub(crate) fn meets_main(a: u32, access: Shared) -> bool {
+    (a >> 16) & 15 == 15
+        && a & 0x8000 != 0
+        && match access {
+            Shared::ReadWord => (0x10..0x20).contains(&(a & 0x1ff)),
+            Shared::Write => matches!(a & 0x1ff, 0x02 | 0x03 | 0x0e | 0x0f | 0x20..0x30),
+        }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Shared {
+    ReadWord,
+    Write,
 }
 
 impl m68k::Bus for Io {

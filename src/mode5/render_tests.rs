@@ -253,3 +253,70 @@ fn a_kept_sprite_list_follows_the_table_and_the_mode() {
     }
     assert!(seen.len() > 300, "{} different lines", seen.len());
 }
+
+/// Draw a line with only an opaque sprite, 32 pixels wide.
+fn draw_sprite(v: &mut Vdp, y: u16, x: u16) -> bool {
+    let bank = usize::from(y & 1);
+    v.sprites[bank][0] = [1, x, 0, 12];
+    v.sprite_count[bank] = 1;
+    v.flags = 0;
+    v.render(y, v.cols);
+    v.flags & 32 != 0
+}
+
+fn sprites_only() -> Vdp {
+    let mut v = setup();
+    v.reg[1] = 0x44;
+    v.reg[5] = 0x40;
+    v.reg[13] = 0x20;
+    v.rows = 224;
+    v.cols = 320;
+    v.reg[12] = 0x81;
+    for word in 16..80 {
+        v.store_vram(word, 0x1111);
+    }
+    v
+}
+
+#[test]
+fn a_sprite_collides_with_an_earlier_line_only_past_the_edges() {
+    for (x, collides) in [
+        (128, false),
+        (120, true),
+        (128 + 312, true),
+        (97, true), // One pixel on screen, as far left as sprites are drawn.
+        (96, false),
+    ] {
+        let mut v = sprites_only();
+        assert!(!draw_sprite(&mut v, 10, x));
+        assert_eq!(draw_sprite(&mut v, 11, x), collides, "sprite at {x}");
+    }
+}
+
+#[test]
+fn a_scrolled_plane_clears_what_it_covers_past_the_edges() {
+    let mut v = sprites_only();
+    // Eight pixels past the left edge, which plane B's scroll by 8 covers.
+    assert!(!draw_sprite(&mut v, 10, 120));
+    v.store_vram(0x4001, 8);
+    assert!(!draw_sprite(&mut v, 11, 120));
+    v.store_vram(0x4001, 9);
+    assert!(draw_sprite(&mut v, 12, 120));
+}
+
+#[test]
+fn the_end_of_a_wide_line_is_past_the_edge_of_a_narrow_one() {
+    let mut v = sprites_only();
+    assert!(!draw_sprite(&mut v, 10, 128 + 256));
+    v.cols = 256;
+    v.reg[12] = 0;
+    assert!(draw_sprite(&mut v, 11, 128 + 248));
+}
+
+#[test]
+fn a_snapshot_keeps_what_is_past_the_edges() {
+    let mut v = sprites_only();
+    assert!(!draw_sprite(&mut v, 10, 120));
+    let mut restored = checkpoint(&v);
+    assert!(draw_sprite(&mut restored, 11, 120));
+}

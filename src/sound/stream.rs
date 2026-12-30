@@ -9,8 +9,9 @@ const CAPACITY: usize = 960;
 /// Snapshots hold this many. Between frames, the rest are zero.
 const SAVED: usize = 800;
 /// Output samples in each of the Sega CD PCM chip's, whose 50 MHz clock it
-/// divides by 1536.
-pub(crate) const PCM_FACTOR: u64 = (UNIT as u128 * 44_100 * 1536).div_ceil(50_000_000) as u64;
+/// divides by 1536. GX means to round this up, but its floating point rounds
+/// it down first. That moves a few samples in each minute by one step.
+pub(crate) const PCM_FACTOR: u64 = (UNIT as f64 * 44_100.0 / (50_000_000.0 / 1536.0)) as u64;
 /// CD audio already has the output rate.
 pub(crate) const CD_FACTOR: u64 = UNIT;
 
@@ -98,6 +99,12 @@ impl<const FACTOR: u64> State for Stream<FACTOR> {
         }
         Ok(stream)
     }
+}
+
+#[test]
+fn the_pcm_rate_rounds_as_in_gx() {
+    // What GX's blip_set_rates calculates.
+    assert_eq!(PCM_FACTOR, 6_101_260_602_379_434);
 }
 
 #[test]

@@ -177,6 +177,7 @@ impl Mcd {
             if self.io.gate.get8(1) & RUN == 0 {
                 self.io.gate.idle = 0;
                 self.cpu.reset(&mut self.io);
+                self.was_reset = true;
             }
             state = value & (RUN | HOLD);
         }

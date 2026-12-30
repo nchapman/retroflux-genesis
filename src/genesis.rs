@@ -1,5 +1,7 @@
 //! Genesis motherboard. Port of GX genesis.c, mem68k.c, memz80.c, io_ctrl.c
 //! and system_frame_gen (see NOTICE-Genesis-Plus-GX.md).
+mod paired;
+
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics::{
     Action, Address, Event, Owner, Probe,
@@ -26,6 +28,7 @@ use crate::{
     ym2612::Ym2612,
     z80::{self, Z80},
 };
+use paired::Paired;
 use retroflux_state::{Reader, State, Writer};
 
 pub(crate) struct Genesis {
@@ -408,9 +411,9 @@ impl Genesis {
             let (main_end, sub_end) = mcd.next_stop(end, last);
             self.run_main::<true>(main_end);
             let Some(mcd) = &mut self.bus.mcd else { return };
-            let woken = mcd.run(sub_end);
-            if woken.is_some() {
-                self.interleave(woken, main_end, sub_end);
+            if let Some(at) = mcd.run(sub_end) {
+                self.wake_main(at);
+                self.finish_sub_slice(sub_end);
             }
             if let Some(mcd) = &mut self.bus.mcd {
                 mcd.advance(sub_end);
@@ -422,29 +425,26 @@ impl Genesis {
         }
     }
 
-    /// The sub CPU has just released the main CPU from a polling loop. Run
-    /// them together for the rest of the timeslice.
-    fn interleave(&mut self, mut woken: Option<u64>, main_end: u64, sub_end: u64) {
-        while let Some(mcd) = &mut self.bus.mcd {
-            if let Some(at) = woken {
-                self.main.ticks = at;
-                self.bus.video.rewind(at);
+    /// The sub CPU has released the main CPU from a polling loop.
+    fn wake_main(&mut self, at: u64) {
+        self.main.ticks = at;
+        self.bus.video.rewind(at);
+    }
+
+    /// Run the rest of the sub CPU's timeslice once it has released the main
+    /// CPU. As in GX, the main CPU only catches up when the sub CPU uses a
+    /// register that they share, and has its own turn afterwards.
+    fn finish_sub_slice(&mut self, sub_end: u64) {
+        while let Some(mcd) = &mut self.bus.mcd
+            && let Some(mut cpu) = mcd.begin_step(sub_end)
+        {
+            if let Some(mut bus) = Paired::new(self) {
+                cpu.step(&mut bus);
             }
-            let now = mcd.time().min(main_end);
-            if mcd.caught_up_to(sub_end) {
-                break;
+            if let Some(mcd) = &mut self.bus.mcd {
+                mcd.end_step(cpu, sub_end);
             }
-            mcd.busy = true;
-            self.run_main::<true>(now);
-            woken = match &mut self.bus.mcd {
-                Some(mcd) => mcd.run_one(sub_end),
-                None => None,
-            };
         }
-        if let Some(mcd) = &mut self.bus.mcd {
-            mcd.busy = false;
-        }
-        self.run_main::<true>(main_end);
     }
 
     /// Whether the main CPU sleeps for the whole of a new timeslice.

@@ -23,10 +23,6 @@ Those are the original 100 cases. Acceptance also requires the
 pinned firmware. Some titles have multiple routes. Pico has neutral boots
 only, not frozen gameplay. A successful launch is not gameplay parity.
 
-The CD unit's two 68000s take turns more finely than the reference's once the
-sub CPU has released the main one from polling. That moves some sub CPU writes
-by under a scanline, as in *Time Gal*'s audio.
-
 Standard cartridges and saves, stock timing, SMS FM off, **with** Genesis FM.
 PAL timing works but has no frozen suite. Defer exotic boards and other peripherals. Count each title once
 per system, not once per route or controller. Missing coverage is blocked.
