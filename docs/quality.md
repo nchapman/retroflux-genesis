@@ -78,6 +78,15 @@ The first Lab run builds the pinned revision with Cargo and caches it across
 projects. No global install or sibling checkout is needed. For a trusted
 development build, set `RETROFLUX_LAB` to its executable path.
 
+## Native loads
+
+Use `Load::path(&absolute_path).options(&choices).firmware(&files)` for a
+cartridge or disc, or `Content::None` for the diagnostic bar. For a save key,
+`NativeSession::load_with_metadata(load, Core::save_identity)` returns the
+session and its snapshot content key. For Sega CD the key uses the BIOS,
+first disc header and track layout, not a hash of every sector. It stays
+fixed when the player switches discs. Do not use it as a recording ID.
+
 ## Native diagnostics
 
 Enable `--features diagnostics` and pass a mutable reference to a
@@ -99,8 +108,9 @@ mise run bench:compare -- HEAD --pairs 4 --json
 
 This executes both revisions. Use Python 3, Git and tar on an idle machine.
 The pinned Lab `bench-compare` command builds the same current
-[probe](../examples/bench.rs) and [workload helper](../examples/profile/workload.rs)
-against the selected commit and worktree in separate release directories.
+[probe](../examples/bench.rs), [workload helper](../examples/profile/workload.rs)
+and [image helper](../examples/profile/image.rs) against the selected commit
+and worktree in separate release directories.
 It alternates order and reports the median
 paired change (negative is faster). Each process warms up for 30 steps and
 times 600 more with counting sinks for each probe: the bar, SMS, GG, Genesis,
@@ -207,8 +217,9 @@ for confidence intervals, missing data and limits on combined inputs.
 
 Use the private workspace described in [gameplay verification](../suites/gameplay/README.md).
 The native benchmark uses the pinned SDK's bounded workload reader and
-Lab's single-member ZIP resolver. Pipe the workload directly: it contains
-private paths. The second command times the release export.
+checks the exact exported archive member name and content identity.
+Pipe the workload directly: it contains private paths. The second command
+times the release export.
 
 ```sh
 mise run lab -- --local retroflux.local.toml suite workload --suite genesis --case sonic-md --json \

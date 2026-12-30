@@ -9,6 +9,7 @@ mod cartridge;
 mod cdc;
 mod cdd;
 mod console;
+mod drive;
 mod gate;
 mod gfx;
 mod memory;

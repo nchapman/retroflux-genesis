@@ -1,8 +1,8 @@
 //! Load CD images and cartridges from real files, with the BIOS and device
 //! files that a frontend finds.
 use native_retroflux_genesis::Core;
-use retroflux_core::AvSink;
-use retroflux_sdk::{AvInfo, Content, CoreError, NativeSession};
+use retroflux_sdk::host::AvSink;
+use retroflux_sdk::{AvInfo, CoreError, Load, NativeSession};
 use retroflux_test_host::TestHost;
 use std::path::{Path, PathBuf};
 
@@ -59,14 +59,7 @@ fn disc(folder: &Path, name: &str, region: u8) -> PathBuf {
 }
 
 fn load(path: &Path, firmware: &[(&str, &[u8])]) -> Result<TestHost<Core>, CoreError> {
-    let session = NativeSession::load_path(path, &[], firmware)?;
-    let empty = TestHost::<Core>::load(Content::None)?;
-    Ok(TestHost::from_session(
-        session,
-        empty.video,
-        empty.audio,
-        empty.av,
-    ))
+    TestHost::load(Load::path(path).firmware(firmware))
 }
 
 /// Run every region's BIOS that a frontend could have.
@@ -181,9 +174,7 @@ fn run_cartridge(
     let path = folder.path().join("game.md");
     std::fs::write(&path, rom).unwrap();
     let options = [("retroflux_genesis_lock_on", option)];
-    let session = NativeSession::load_path(&path, &options, files)?;
-    let empty = TestHost::<Core>::load(Content::None)?;
-    let mut host = TestHost::from_session(session, empty.video, empty.audio, empty.av);
+    let mut host = TestHost::load(Load::path(&path).options(&options).firmware(files))?;
     host.run_frames(3).unwrap();
     Ok(host)
 }
@@ -194,6 +185,8 @@ fn a_bios_on_a_cartridge_starts_with_an_empty_drive() {
     rom[0x180..0x182].copy_from_slice(b"BR");
     let mut host = run_cartridge(&rom, "disabled", &[]).unwrap();
     assert_eq!(work_ram(&mut host)[0], b'C');
+    let drive = host.session_mut().disc_drive().unwrap();
+    assert_eq!((drive.count(), drive.selected()), (0, None));
     let save = host.save_ram().unwrap();
     assert_eq!(save[CARTRIDGE], 0x5a, "the unit's backup cartridge works");
 }
@@ -331,7 +324,7 @@ type Player =
 fn play(path: &Path) -> Player {
     let bios = bios(b'U');
     let files = REGIONS.map(|(_, name)| (name, &bios[..]));
-    let session = NativeSession::load_path(path, &[], &files).unwrap();
+    let session = NativeSession::load(Load::path(path).firmware(&files)).unwrap();
     let mut player = TestHost::from_session(
         session,
         Default::default(),
@@ -344,7 +337,7 @@ fn play(path: &Path) -> Player {
 
 /// Choose from the disc option. Returns what the player is told.
 fn choose(player: &mut Player, value: &str) -> String {
-    let session = player.session();
+    let session = player.session_mut();
     session.set_option("retroflux_genesis_disc", value).unwrap();
     player.run_frames(1).unwrap();
     std::mem::take(&mut player.av.0).join(" ")
@@ -362,6 +355,76 @@ fn set(folder: &Path) -> PathBuf {
     let list = folder.join("game.m3u");
     std::fs::write(&list, "one.cue\ntwo.cue\nthree.cue\n").unwrap();
     list
+}
+
+#[test]
+fn native_disc_selection_preserves_the_playlist_and_legacy_menu() {
+    let folder = tempfile::tempdir().unwrap();
+    let list = set(folder.path());
+    let second = folder.path().join("two.cue");
+    let bios = bios(b'U');
+    let files = [("bios_CD_U.bin", &bios[..])];
+    let options = [("retroflux_genesis_disc", "open")];
+    let load = Load::path(&list).options(&options).firmware(&files);
+    let (session, key) = NativeSession::load_with_metadata(load, Core::save_identity).unwrap();
+    let mut host = TestHost::recording(session);
+    let session = host.session_mut();
+    let drive = session.disc_drive().expect("a loaded Sega CD");
+    assert_eq!(
+        (drive.count(), drive.selected(), drive.ejected()),
+        (3, Some(0), false)
+    );
+    assert_eq!(drive.image(1).unwrap().path, second.to_str());
+    session
+        .set_initial_disc(1, second.to_str().unwrap())
+        .unwrap();
+    assert_eq!(session.disc_drive().unwrap().selected(), Some(1));
+    assert!(session.select_disc(None).is_err());
+    host.run_frames(1).unwrap();
+    let state = host.capture_state().unwrap();
+    let (session, reloaded) = NativeSession::load_with_metadata(load, Core::save_identity).unwrap();
+    assert_eq!(key, reloaded);
+    let (_, separate) = NativeSession::load_with_metadata(
+        Load::path(&second).firmware(&files),
+        Core::save_identity,
+    )
+    .unwrap();
+    assert_ne!(key, separate, "the standalone disc has a different TOC");
+    let mut other = TestHost::recording(session);
+    other.restore_state(&state).unwrap();
+    let session = other.session_mut();
+    session.set_disc_ejected(true).unwrap();
+    assert!(session.select_disc(Some(2)).is_err(), "missing file");
+    let drive = session.disc_drive().unwrap();
+    assert!(drive.ejected());
+    assert_eq!(drive.selected(), Some(1));
+    session.select_disc(None).unwrap();
+    session.set_disc_ejected(false).unwrap();
+    assert_eq!(session.disc_drive().unwrap().selected(), None);
+    session.set_option("retroflux_genesis_disc", "1").unwrap();
+    assert_eq!(session.disc_drive().unwrap().selected(), Some(0));
+}
+
+#[test]
+fn native_disc_control_only_offers_slots_that_fit_in_a_snapshot() {
+    let folder = tempfile::tempdir().unwrap();
+    disc(folder.path(), "game", 0);
+    let list = folder.path().join("game.m3u");
+    std::fs::write(&list, "game.cue\n".repeat(16)).unwrap();
+    let mut host = play(&list);
+    let session = host.session_mut();
+    assert_eq!(session.disc_drive().unwrap().count(), 15);
+    session.set_disc_ejected(true).unwrap();
+    assert!(session.select_disc(Some(15)).is_err());
+    session.select_disc(Some(14)).unwrap();
+    session.set_disc_ejected(false).unwrap();
+    let state = host.capture_state().unwrap();
+    let mut other = play(&list);
+    other.restore_state(&state).unwrap();
+    assert_eq!(
+        other.session_mut().disc_drive().unwrap().selected(),
+        Some(14)
+    );
 }
 
 #[test]
@@ -471,6 +534,7 @@ fn a_console_without_a_drive_says_so() {
     let path = folder.path().join("game.md");
     std::fs::write(&path, cartridge(b'C')).unwrap();
     let mut player = play(&path);
+    assert!(player.session_mut().disc_drive().is_none());
     assert_eq!(
         choose(&mut player, "open"),
         "This console has no disc drive."

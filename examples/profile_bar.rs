@@ -10,17 +10,8 @@ const FRAMES: usize = 120;
 fn main() -> Result<(), CoreError> {
     let mut args = std::env::args_os().skip(1);
     let mut host = TestHost::<Core>::load_counting(Content::None)?;
-    // The public SDK pin provides the verification replay through bench::run.
-    // Discard its aggregate timing; only the separate timing build supplies trials.
-    let digest = bench::run::<Core>(
-        "bar",
-        Content::None,
-        bench::Inputs::Synthetic {
-            warmup: 0,
-            frames: FRAMES,
-        },
-    )?
-    .digest;
+    let frames = [retroflux_test_host::conformance::Frame::default(); FRAMES];
+    let digest = bench::replay_digest::<Core>("bar", Content::None, &frames)?;
     let mut capture = json!({
         "schema": "retroflux.profile.v1",
         "project": env!("CARGO_PKG_NAME"),
@@ -68,7 +59,7 @@ fn main() -> Result<(), CoreError> {
     #[cfg(feature = "profile")]
     let mut counters = std::collections::BTreeMap::<_, Vec<_>>::new();
     #[cfg(feature = "profile")]
-    native_retroflux_genesis::profile::take(); // Discard the benchmark and verification passes.
+    native_retroflux_genesis::profile::take(); // Discard the verification pass.
     #[cfg(not(feature = "profile"))]
     let mut times = Vec::new();
     for _ in 0..FRAMES {

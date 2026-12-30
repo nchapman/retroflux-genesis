@@ -1,5 +1,5 @@
-//! Changing discs during play. The SDK has no disk control interface, so this
-//! is a core option. It gives commands to the drive and doesn't show its state.
+//! Legacy commands for frontends without disc control. They operate the
+//! same drive, but the option value does not track the current tray state.
 use crate::mcd::Mcd;
 use retroflux_sdk::CoreError;
 

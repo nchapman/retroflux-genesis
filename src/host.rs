@@ -1,6 +1,8 @@
 //! What each player holds, read from the host and put on the guest's lines.
 use crate::{gun::Aim, pico::Tablet};
-use retroflux_sdk::{Button, Control, Device, FrameContext, InputDescriptor, Joypad};
+use retroflux_sdk::{
+    AnalogAxis, AnalogStick, Button, Control, Device, FrameContext, InputDescriptor, Joypad,
+};
 
 /// One player's controls for a frame, for devices that use more than a pad.
 #[derive(Clone, Copy, Default)]
@@ -47,19 +49,11 @@ const PORTS: usize = 8;
 /// The frontend only offers a choice of controllers if every description is
 /// of a joypad's button. The host still reports the rest.
 pub const DESCRIPTORS: [InputDescriptor; PORTS * BUTTONS.len()] = {
-    let mut labels = [InputDescriptor {
-        port: 0,
-        control: Button::Up.control(),
-        description: "",
-    }; PORTS * BUTTONS.len()];
+    let mut labels = [InputDescriptor::button(0, Button::Up, ""); PORTS * BUTTONS.len()];
     let mut i = 0;
     while i < labels.len() {
         let (button, description) = BUTTONS[i % BUTTONS.len()];
-        labels[i] = InputDescriptor {
-            port: (i / BUTTONS.len()) as u32,
-            control: button.control(),
-            description,
-        };
+        labels[i] = InputDescriptor::button((i / BUTTONS.len()) as u32, button, description);
         i += 1;
     }
     labels
@@ -97,9 +91,8 @@ fn read(frame: &FrameContext<'_>, player: u32, device: Device, id: u32) -> i16 {
     frame.input(player, Control { device, index, id })
 }
 
-fn stick(frame: &FrameContext<'_>, player: u32, index: u32) -> [i16; 2] {
-    let device = Device::Analog;
-    [0, 1].map(|id| frame.input(player, Control { device, index, id }))
+fn stick(frame: &FrameContext<'_>, player: u32, stick: AnalogStick) -> [i16; 2] {
+    [AnalogAxis::X, AnalogAxis::Y].map(|axis| frame.input(player, Control::analog(stick, axis)))
 }
 
 pub fn aim(frame: &FrameContext<'_>, player: u32) -> Aim {
@@ -121,8 +114,8 @@ impl Host {
         Self {
             pad: buttons(pad),
             triggers: [Button::L2, Button::R2].map(|b| pad.pressed(b)),
-            stick: stick(frame, player, 0),
-            right_stick: stick(frame, player, 1),
+            stick: stick(frame, player, AnalogStick::Left),
+            right_stick: stick(frame, player, AnalogStick::Right),
             aim: aim(frame, player),
             pointer: [0, 1].map(pointer),
             pen: pointer(POINTER_PRESSED) != 0 || mouse(MOUSE_LEFT) != 0,

@@ -20,20 +20,16 @@ pub(crate) const CHOICES: &[&str] = &[
     "sonic-and-knuckles",
 ];
 
-const fn file(name: &'static str, size: usize) -> FirmwareRequirement {
-    FirmwareRequirement {
-        name,
-        size,
-        required: false,
-    }
-}
-pub(crate) const GENIE: FirmwareRequirement = file("ggenie.bin", 0x8000);
+pub(crate) const GENIE: FirmwareRequirement = FirmwareRequirement::optional("ggenie.bin", 0x8000);
 // GX calls either size areplay.bin, but a file here can only have one, and
 // one of another size would stop every game from loading.
-pub(crate) const REPLAY: FirmwareRequirement = file("areplay_32k.bin", 0x8000);
-pub(crate) const PRO_REPLAY: FirmwareRequirement = file("areplay_64k.bin", 0x10000);
-pub(crate) const KNUCKLES: FirmwareRequirement = file("sk.bin", 0x200000);
-pub(crate) const KNUCKLES_CHIP: FirmwareRequirement = file("sk2chip.bin", 0x40000);
+pub(crate) const REPLAY: FirmwareRequirement =
+    FirmwareRequirement::optional("areplay_32k.bin", 0x8000);
+pub(crate) const PRO_REPLAY: FirmwareRequirement =
+    FirmwareRequirement::optional("areplay_64k.bin", 0x10000);
+pub(crate) const KNUCKLES: FirmwareRequirement = FirmwareRequirement::optional("sk.bin", 0x200000);
+pub(crate) const KNUCKLES_CHIP: FirmwareRequirement =
+    FirmwareRequirement::optional("sk2chip.bin", 0x40000);
 
 const PAGE: usize = 0x10000;
 

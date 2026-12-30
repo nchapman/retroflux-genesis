@@ -106,28 +106,22 @@ fn profile_counts_reverse_steps_and_drains_to_zero() {
 #[cfg(feature = "diagnostics")]
 #[test]
 fn observed_step_reports_the_display_store_without_changing_output() {
-    use retroflux_core::Host;
-    use retroflux_sdk::{Location, NativeSession};
+    use retroflux_sdk::Location;
     use retroflux_trace::watch::Watch;
 
-    let mut observed = NativeSession::<Core>::load(Content::None).unwrap();
     let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
     let mut watch = Watch::new(Location {
         region: "display",
         offset: 0,
     });
-    let mut host = Host {
-        input: &mut sinks.input,
-        video: &mut sinks.video,
-        audio: &mut sinks.audio,
-        av: &mut sinks.av,
-    };
+    let (observed, mut host) = sinks.parts();
     observed.step_observed(&mut host, &mut watch).unwrap();
     let store = watch.last_change().unwrap();
     assert_eq!((store.frame, store.before, store.after), (1, 0, 1));
     let pixels = sinks.video.last_frame().unwrap().data.to_vec();
-    sinks.run_frames(1).unwrap();
-    assert_eq!(sinks.video.last_frame().unwrap().data, pixels);
+    let mut plain = TestHost::<Core>::load(Content::None).unwrap();
+    plain.run_frames(1).unwrap();
+    assert_eq!(plain.video.last_frame().unwrap().data, pixels);
 }
 
 #[test]

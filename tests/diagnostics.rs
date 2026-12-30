@@ -5,19 +5,8 @@ use native_retroflux_genesis::{
     Core,
     diagnostics::{Action, Address, Owner, Trace, Value},
 };
-use retroflux_core::{Host, Session};
 use retroflux_sdk::{Content, Location};
-use retroflux_test_host::TestHost;
 use retroflux_trace::watch::Watch;
-
-fn host(sinks: &mut TestHost<Core>) -> Host<'_> {
-    Host {
-        input: &mut sinks.input,
-        video: &mut sinks.video,
-        audio: &mut sinks.audio,
-        av: &mut sinks.av,
-    }
-}
 
 fn sms(code: &[u8]) -> Vec<u8> {
     let mut rom = vec![0; 65536];
@@ -36,15 +25,13 @@ fn genesis(code: &[u16]) -> Vec<u8> {
 }
 
 fn observe(rom: &[u8], offset: u64) -> Watch {
-    let mut session = support::session::<Core>(Content::Bytes(rom), &[]).unwrap();
-    let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
+    let mut sinks = support::host::<Core>(Content::Bytes(rom)).unwrap();
+    let (session, mut services) = sinks.parts();
     let mut watch = Watch::new(Location {
         region: "system",
         offset,
     });
-    session
-        .step_observed(&mut host(&mut sinks), &mut watch)
-        .unwrap();
+    session.step_observed(&mut services, &mut watch).unwrap();
     watch
 }
 
@@ -95,12 +82,10 @@ fn impossible_capture_size_does_not_panic() {
 }
 
 fn trace(rom: &[u8], limit: usize) -> Trace {
-    let mut session = support::session::<Core>(Content::Bytes(rom), &[]).unwrap();
-    let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
+    let mut sinks = support::host::<Core>(Content::Bytes(rom)).unwrap();
+    let (session, mut services) = sinks.parts();
     let mut trace = Trace::new(limit).unwrap();
-    session
-        .step_observed(&mut host(&mut sinks), &mut trace)
-        .unwrap();
+    session.step_observed(&mut services, &mut trace).unwrap();
     trace
 }
 
@@ -247,16 +232,15 @@ fn observers_preserve_outputs_storage_and_continuation() {
         banked_guest(),
     ] {
         let mut plain = support::host::<Core>(Content::Bytes(&rom)).unwrap();
-        let mut session = support::session::<Core>(Content::Bytes(&rom), &[]).unwrap();
-        let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
-        let mut state = vec![0; session.state_bytes()];
+        let mut sinks = support::host::<Core>(Content::Bytes(&rom)).unwrap();
+        let mut state = vec![0; sinks.session().state_bytes()];
         let mut watch = Watch::new(Location {
             region: "system",
             offset: 5,
         });
         let mut trace = Trace::new(8).unwrap();
         for step in 0..3 {
-            let mut h = host(&mut sinks);
+            let (session, mut h) = sinks.parts();
             match step {
                 0 => session.step_observed(&mut h, &mut watch),
                 1 => session.step_observed(&mut h, &mut trace),
@@ -291,14 +275,10 @@ fn invalid_watch_is_rejected_before_collecting_evidence() {
             offset: 8192,
         },
     ] {
-        let mut session = support::session::<Core>(Content::Bytes(&sms(&[0x76])), &[]).unwrap();
-        let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
+        let mut sinks = support::host::<Core>(Content::Bytes(&sms(&[0x76]))).unwrap();
+        let (session, mut services) = sinks.parts();
         let mut watch = Watch::new(target);
-        assert!(
-            session
-                .step_observed(&mut host(&mut sinks), &mut watch)
-                .is_err()
-        );
+        assert!(session.step_observed(&mut services, &mut watch).is_err());
         assert_eq!(watch, Watch::new(target));
         assert_eq!(sinks.video.presentations(), 0);
     }
@@ -338,13 +318,11 @@ fn dma_source_and_wait_are_not_cpu_reads() {
 fn genesis_interrupts_report_changes_not_repeated_samples() {
     // Enable VINT, then STOP with interrupts masked so the line stays high.
     let rom = genesis(&[0x33fc, 0x8120, 0xc0, 4, 0x4e72, 0x2700]);
-    let mut session = support::session::<Core>(Content::Bytes(&rom), &[]).unwrap();
-    let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
+    let mut sinks = support::host::<Core>(Content::Bytes(&rom)).unwrap();
+    let (session, mut services) = sinks.parts();
     let mut capture = Trace::new(16).unwrap();
-    session.step(&mut host(&mut sinks)).unwrap();
-    session
-        .step_observed(&mut host(&mut sinks), &mut capture)
-        .unwrap();
+    session.step(&mut services).unwrap();
+    session.step_observed(&mut services, &mut capture).unwrap();
     let start = 262 * 3420;
     let edges: Vec<_> = capture
         .events()

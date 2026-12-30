@@ -3,17 +3,18 @@
 //! Supply a verified workload on stdin and select --mode time|instrument|summary|sample.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::ops::Range;
 use std::time::Instant;
 
 #[path = "profile/workload.rs"]
 mod workload;
 
-use retroflux_core::{Host, Session};
-use retroflux_sdk::{Content, CoreError, NativeSession, Step};
+use native_retroflux_genesis::Core;
+use retroflux_sdk::{CoreError, Load, Step};
+use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount, bench,
+    AudioCount, LatestAv, TestHost, VideoCount, bench,
     conformance::Frame,
     workload::{Limits, Route},
 };
@@ -90,24 +91,12 @@ impl Options {
     }
 
     fn range(&self, total: usize) -> Result<Range<usize>, CoreError> {
-        let start = self.first - 1;
-        let end = self.frames.map_or(total, |n| start + n);
-        if start >= end || end > total {
-            return Err("requested window outside recorded frames".into());
-        }
-        Ok(start..end)
+        worker::window(self.first, self.frames, total)
     }
 
     fn routes(&self, input: &mut impl BufRead) -> Result<Vec<Route>, CoreError> {
         let routes = if matches!(self.mode, Mode::Sample(_)) {
-            // Leave stdin open for the sampler's start signal.
-            let mut line = Vec::new();
-            input
-                .take(LIMITS.max_json + 1)
-                .read_until(b'\n', &mut line)?;
-            if line.pop() != Some(b'\n') {
-                return Err("sampling needs one bounded newline-terminated workload".into());
-            }
+            let line = worker::workload_line(input, LIMITS.max_json)?;
             let routes = workload::read(&line[..], LIMITS)?;
             if routes.len() != 1 {
                 return Err("sampling needs a single case".into());
@@ -129,25 +118,11 @@ impl Options {
     }
 }
 
-struct Replay {
-    core: NativeSession<workload::Filtered>,
-    video: VideoCount,
-    audio: AudioCount,
-    av: LatestAv,
-}
+struct Replay(TestHost<Core, VideoCount, AudioCount, LatestAv>);
 
 impl Replay {
-    fn preroll(
-        content: Content<'_>,
-        prefix: &[Frame],
-        choices: &[(&str, &str)],
-    ) -> Result<Self, CoreError> {
-        let mut replay = Self {
-            core: NativeSession::load_with_options(content, choices)?,
-            video: VideoCount::default(),
-            audio: AudioCount::default(),
-            av: LatestAv::default(),
-        };
+    fn preroll(load: Load<'_>, prefix: &[Frame]) -> Result<Self, CoreError> {
+        let mut replay = Self(TestHost::load_counting(load)?);
         for &frame in prefix {
             replay.step::<false>(frame)?;
         }
@@ -156,14 +131,11 @@ impl Replay {
 
     fn step<const TIME: bool>(&mut self, mut frame: Frame) -> Result<u64, CoreError> {
         // Match the pinned test host's bench::run timing boundary and sinks.
-        let mut host = std::hint::black_box(Host {
-            input: &mut frame,
-            video: &mut self.video,
-            audio: &mut self.audio,
-            av: &mut self.av,
-        });
+        let (session, mut host) = self.0.parts();
+        host.input = &mut frame;
+        let mut host = std::hint::black_box(host);
         let clock = TIME.then(Instant::now);
-        let status = self.core.step(&mut host)?;
+        let status = session.step(&mut host)?;
         let elapsed = clock.map(|start| start.elapsed().as_nanos());
         if status != Step::Continue {
             return Err("core stopped during replay".into());
@@ -211,17 +183,13 @@ fn profile_window(replay: &mut Replay, window: &[Frame]) -> Result<(), CoreError
 
 fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Result<(), CoreError> {
     for route in options.routes(&mut input)? {
-        let (rom, script) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
-        let content = Content::Bytes(&rom);
+        let (rom, script) = route.load_member(retroflux_libretro::read_archive_member_exact)?;
+        let file = workload::cartridge(&rom)?;
+        let load = workload::load(&file, &route);
         let range = options.range(script.len())?;
         let prefix = &script[..range.start];
-        let window = &script[range];
-        let choices = if route.candidate_options.is_empty() {
-            &[][..]
-        } else {
-            workload::DISABLED
-        };
-        let mut replay = Replay::preroll(content, prefix, choices)?;
+        let window = &script[range.clone()];
+        let mut replay = Replay::preroll(load, prefix)?;
         let name = format!("{}/{}", route.suite, route.id);
         let mut row = json!({
             "name": name, "first": options.first,
@@ -229,23 +197,14 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
         });
         match options.mode {
             Mode::Sample(repeat) => {
-                output.write_all(b"READY\n")?;
-                output.flush()?;
-                let mut signal = [0];
-                input.read_exact(&mut signal)?;
-                if signal != *b"\n" {
-                    return Err("sampler must send a newline".into());
-                }
-                for pass in 0..repeat {
-                    if pass != 0 {
-                        drop(replay);
-                        replay = Replay::preroll(content, prefix, choices)?;
-                    }
-                    profile_window(&mut replay, window)?;
-                }
-                output.write_all(b"DONE\n")?;
-                output.flush()?;
-                return Ok(());
+                let mut first = Some(replay);
+                return worker::sample(input, output, repeat, range.end, |_| {
+                    let mut replay = match first.take() {
+                        Some(replay) => replay,
+                        None => Replay::preroll(load, prefix)?,
+                    };
+                    profile_window(&mut replay, window)
+                });
             }
             Mode::Time => {
                 let times = window
@@ -258,12 +217,7 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
             Mode::Counters => row["counters"] = replay.counters(window)?,
         }
         drop(replay);
-        row["digest"] = if choices.is_empty() {
-            bench::replay_digest::<workload::Filtered>(&name, content, &script)?
-        } else {
-            bench::replay_digest::<workload::Unfiltered>(&name, content, &script)?
-        }
-        .into();
+        row["digest"] = bench::replay_digest::<Core>(&name, load, &script)?.into();
         serde_json::to_writer(&mut output, &row)?;
         writeln!(output)?;
     }

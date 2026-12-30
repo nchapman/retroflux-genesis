@@ -85,13 +85,13 @@ use host::Host;
 use machine::{HEIGHT, Machine, WIDTH};
 use region::Region;
 use retroflux_sdk::{
-    AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Device, Emulator, Firmware,
-    FirmwareRequirement, FrameContext, Geometry, InputDescriptor, PathContent, Pixels, Step,
-    StereoSample,
+    AvInfo, Button, Control, CoreError, CoreInfo, CoreOption, DiscControl, DiscDrive, Emulator,
+    FirmwareRequirement, FrameContext, Geometry, InputDescriptor, LoadConfig, LoadContent,
+    PixelFormat, Pixels, Step, StereoSample, Video,
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
-use std::{cell::Cell, path::Path};
+use std::path::Path;
 use timing::{Locale, Timing};
 
 /// Zeroed memory that never passes through the stack.
@@ -120,11 +120,7 @@ const QUICK_STATE: u16 = 3;
 const PLUGGED: u8 = 0x80;
 
 /// Joypad B reverses the no-content diagnostic bar.
-pub const REVERSE: Control = Control {
-    device: Device::Joypad,
-    index: 0,
-    id: 0,
-};
+pub const REVERSE: Control = Button::B.control();
 
 enum Hardware {
     Fixture(Machine),
@@ -132,7 +128,7 @@ enum Hardware {
     Sixteen(Box<Genesis>),
 }
 
-/// One loaded cartridge or the no-content SDK diagnostic fixture.
+/// One loaded cartridge, Sega CD or the no-content SDK diagnostic fixture.
 pub struct Core {
     hardware: Hardware,
     image: [u8; 32],
@@ -154,11 +150,7 @@ fn check(version: u16, body: &[u8]) -> [u8; DIGEST] {
 }
 
 const fn bios(region: Region) -> FirmwareRequirement {
-    FirmwareRequirement {
-        name: mcd::bios_name(region),
-        size: mcd::BIOS_BYTES,
-        required: false,
-    }
+    FirmwareRequirement::optional(mcd::bios_name(region), mcd::BIOS_BYTES)
 }
 
 impl Hardware {
@@ -294,44 +286,25 @@ struct Startup<'a> {
 }
 
 impl<'a> Startup<'a> {
-    fn new(options: &[(&str, &'a str)]) -> Result<Self, CoreError> {
-        let mut startup = Self {
-            system: "auto",
-            pad: "auto",
-            region: None,
-            fifty: None,
-            sms_fm: None,
-            low_pass: true,
-            lock_on: "disabled",
-            disc_menu: "status",
-        };
-        for &(key, value) in options {
-            if !Core::OPTIONS
-                .iter()
-                .any(|opt| opt.key == key && opt.values.contains(&value))
-            {
-                return Err("invalid Sega startup option".into());
-            }
-            match key {
-                SYSTEM => startup.system = value,
-                PAD => startup.pad = value,
-                REGION => {
-                    startup.region = match value {
-                        "usa" => Some(Region::America),
-                        "japan" => Some(Region::Japan),
-                        "europe" => Some(Region::Europe),
-                        _ => None,
-                    }
-                }
-                VIDEO => startup.fifty = (value != "auto").then_some(value == "50hz"),
-                SMS_FM => startup.sms_fm = (value != "auto").then_some(value == "enabled"),
-                AUDIO_FILTER => startup.low_pass = value == "low-pass",
-                LOCK_ON => startup.lock_on = value,
-                DISC => startup.disc_menu = value,
-                _ => return Err("unknown Sega option".into()),
-            }
-        }
-        Ok(startup)
+    fn new(config: &LoadConfig<'a>) -> Result<Self, CoreError> {
+        let choice = |key| config.option(key).ok_or("missing Sega option declaration");
+        let video = choice(VIDEO)?;
+        let fm = choice(SMS_FM)?;
+        Ok(Self {
+            system: choice(SYSTEM)?,
+            pad: choice(PAD)?,
+            region: match choice(REGION)? {
+                "usa" => Some(Region::America),
+                "japan" => Some(Region::Japan),
+                "europe" => Some(Region::Europe),
+                _ => None,
+            },
+            fifty: (video != "auto").then_some(video == "50hz"),
+            sms_fm: (fm != "auto").then_some(fm == "enabled"),
+            low_pass: choice(AUDIO_FILTER)? == "low-pass",
+            lock_on: choice(LOCK_ON)?,
+            disc_menu: choice(DISC)?,
+        })
     }
 
     /// Whether to connect six-button pads to a game with this header.
@@ -349,7 +322,7 @@ impl<'a> Startup<'a> {
         rom: &[u8],
         path: Option<&Path>,
         locale: Locale,
-        firmware: Option<&Firmware<'_>>,
+        config: &LoadConfig<'_>,
     ) -> Result<(Genesis, [u8; 32]), CoreError> {
         let six = self.six(rom);
         let mut image = blake3::Hasher::new();
@@ -358,7 +331,7 @@ impl<'a> Startup<'a> {
             let console = Genesis::sega_cd(&mcd::cartridge_bios(rom), Disc::none(), locale, six);
             return Ok((console, *image.finalize().as_bytes()));
         }
-        let file = |name: &str| firmware?.get(name);
+        let file = |name: &str| config.firmware(name);
         let lock_on = lock_on::LockOn::choose(self.lock_on, file)?;
         if let Some(device) = &lock_on {
             device.identify(&mut image);
@@ -407,20 +380,15 @@ fn identify_disc(image: &mut blake3::Hasher, disc: &mut Disc) {
     }
 }
 
-/// Copy between memory and the host's save RAM, which are the same size.
-fn load_cells(memory: &mut [u8], cells: &[Cell<u8>]) {
-    for (byte, cell) in memory.iter_mut().zip(cells) {
-        *byte = cell.get();
-    }
-}
-
-fn store_cells(cells: &[Cell<u8>], memory: &[u8]) {
-    for (cell, &byte) in cells.iter().zip(memory) {
-        cell.set(byte);
-    }
-}
-
 impl Core {
+    /// The content key used by snapshots, available to native save managers
+    /// via `NativeSession::load_with_metadata`. For a Sega CD this includes
+    /// the BIOS, first disc header and track layout, not every sector. Changing
+    /// discs keeps the same key. This is not a recording or integrity digest.
+    pub fn save_identity(&self) -> [u8; 32] {
+        self.image
+    }
+
     fn new(hardware: Hardware, image: [u8; 32], startup: &Startup<'_>) -> Self {
         Self {
             configured: hardware.mode(),
@@ -433,15 +401,14 @@ impl Core {
 
     fn build_cd(
         (mut disc, shelf): (Disc, Shelf),
-        options: &[(&str, &str)],
-        firmware: &Firmware<'_>,
+        startup: &Startup<'_>,
+        config: &LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
-        let startup = Startup::new(options)?;
         let header = disc.header();
         let region = startup.region.unwrap_or(Region::of_disc(&header));
         let name = mcd::bios_name(region);
-        let bios = firmware
-            .get(name)
+        let bios = config
+            .firmware(name)
             .ok_or_else(|| format!("this Sega CD game needs the BIOS file {name}"))?;
         let mut image = blake3::Hasher::new();
         image.update(bios);
@@ -450,67 +417,46 @@ impl Core {
         let locale = Locale::new(region, startup.fifty);
         let mut console = Genesis::sega_cd(bios, disc, locale, startup.six(&header));
         console.stock(shelf);
-        Ok(Self::new(startup.console(console), image, &startup))
+        Ok(Self::new(startup.console(console), image, startup))
     }
 
-    /// `image` pairs a dump with where it is, if known.
-    fn build(
-        image: Option<(&[u8], Option<&Path>)>,
-        options: &[(&str, &str)],
-        firmware: Option<&Firmware<'_>>,
+    fn build_cartridge(
+        bytes: &[u8],
+        path: Option<&Path>,
+        startup: &Startup<'_>,
+        config: &LoadConfig<'_>,
     ) -> Result<Self, CoreError> {
-        let startup = Startup::new(options)?;
         let system = startup.system;
-        let (hardware, image) = match image {
-            None => (Hardware::Fixture(Machine::default()), [0; 32]),
-            Some((bytes, path)) => {
-                let extension = &media::extension(path);
-                let decoded = media::decode(bytes, system, extension);
-                let rom = decoded.as_ref();
-                let mut image = *blake3::hash(rom).as_bytes();
-                let hw = match System::resolve(rom, system, extension)? {
-                    System::Eight(model) => {
-                        let kit = Kit::for_image(
-                            rom,
-                            model,
-                            system != "auto",
-                            startup.region,
-                            startup.fifty,
-                            startup.sms_fm,
-                        );
-                        Hardware::Eight(Box::new(Sms::new(rom, kit)))
-                    }
-                    System::Genesis => {
-                        let region = startup.region.unwrap_or(Region::of_cartridge(rom));
-                        let locale = Locale::new(region, startup.fifty);
-                        let console;
-                        (console, image) = startup.cartridge(rom, path, locale, firmware)?;
-                        startup.console(console)
-                    }
-                    System::Pico => {
-                        let region = startup.region.unwrap_or_else(|| pico::region(rom));
-                        let locale = Locale::new(region, startup.fifty);
-                        startup.console(Genesis::pico(rom, locale))
-                    }
-                };
-                (hw, image)
+        let extension = &media::extension(path);
+        let decoded = media::decode(bytes, system, extension);
+        let rom = decoded.as_ref();
+        let mut image = *blake3::hash(rom).as_bytes();
+        let hw = match System::resolve(rom, system, extension)? {
+            System::Eight(model) => {
+                let kit = Kit::for_image(
+                    rom,
+                    model,
+                    system != "auto",
+                    startup.region,
+                    startup.fifty,
+                    startup.sms_fm,
+                );
+                Hardware::Eight(Box::new(Sms::new(rom, kit)))
+            }
+            System::Genesis => {
+                let region = startup.region.unwrap_or(Region::of_cartridge(rom));
+                let locale = Locale::new(region, startup.fifty);
+                let console;
+                (console, image) = startup.cartridge(rom, path, locale, config)?;
+                startup.console(console)
+            }
+            System::Pico => {
+                let region = startup.region.unwrap_or_else(|| pico::region(rom));
+                let locale = Locale::new(region, startup.fifty);
+                startup.console(Genesis::pico(rom, locale))
             }
         };
-        Ok(Self::new(hardware, image, &startup))
-    }
-}
-
-impl Core {
-    fn load_bytes(
-        content: Content<'_>,
-        options: &[(&str, &str)],
-        firmware: Option<&Firmware<'_>>,
-    ) -> Result<Self, CoreError> {
-        let image = match content {
-            Content::None => None,
-            Content::Bytes(bytes) => Some((bytes, None)),
-        };
-        Self::build(image, options, firmware)
+        Ok(Self::new(hw, image, startup))
     }
 }
 
@@ -542,11 +488,11 @@ impl Emulator for Core {
         }
     }
     const OPTIONS: &'static [CoreOption] = &[
-        CoreOption {
-            key: SYSTEM,
-            description: "Cartridge system",
-            default: "auto",
-            values: &[
+        CoreOption::new(
+            SYSTEM,
+            "Cartridge system (restart)",
+            "auto",
+            &[
                 "auto",
                 "sms",
                 "gg",
@@ -560,49 +506,88 @@ impl Emulator for Core {
                 "mark-iii",
                 "power-base",
             ],
-        },
-        CoreOption {
-            key: REGION,
-            description: "Console region",
-            default: "auto",
-            values: &["auto", "usa", "japan", "europe"],
-        },
-        CoreOption {
-            key: VIDEO,
-            description: "Frame rate",
-            default: "auto",
-            values: &["auto", "60hz", "50hz"],
-        },
-        CoreOption {
-            key: SMS_FM,
-            description: "Master System FM sound",
-            default: "auto",
-            values: &["auto", "enabled", "disabled"],
-        },
-        CoreOption {
-            key: PAD,
-            description: "Genesis controller",
-            default: "auto",
-            values: &["auto", "3-button", "6-button"],
-        },
-        CoreOption {
-            key: AUDIO_FILTER,
-            description: "Genesis audio filter (Model 1)",
-            default: "low-pass",
-            values: &["low-pass", "disabled"],
-        },
-        CoreOption {
-            key: LOCK_ON,
-            description: "Genesis lock-on device",
-            default: "disabled",
-            values: lock_on::CHOICES,
-        },
-        CoreOption {
-            key: DISC,
-            description: "Sega CD disc",
-            default: "status",
-            values: disc_menu::CHOICES,
-        },
+        )
+        .labels(&[
+            "Auto",
+            "Master System",
+            "Game Gear",
+            "Genesis",
+            "SG-1000",
+            "SG-1000 II",
+            "SG-1000 II with RAM",
+            "Game Gear (SMS mode)",
+            "Master System II",
+            "Pico",
+            "Mark III",
+            "Power Base Converter",
+        ])
+        .startup_only(),
+        CoreOption::new(
+            REGION,
+            "Console region (restart)",
+            "auto",
+            &["auto", "usa", "japan", "europe"],
+        )
+        .labels(&["Auto", "USA", "Japan", "Europe"])
+        .startup_only(),
+        CoreOption::new(
+            VIDEO,
+            "Frame rate (restart)",
+            "auto",
+            &["auto", "60hz", "50hz"],
+        )
+        .labels(&["Auto", "60 Hz", "50 Hz"])
+        .startup_only(),
+        CoreOption::new(
+            SMS_FM,
+            "Master System FM sound (restart)",
+            "auto",
+            &["auto", "enabled", "disabled"],
+        )
+        .labels(&["Auto", "Enabled", "Disabled"])
+        .startup_only(),
+        CoreOption::new(
+            PAD,
+            "Genesis controller (restart)",
+            "auto",
+            &["auto", "3-button", "6-button"],
+        )
+        .labels(&["Auto", "3-button", "6-button"])
+        .startup_only(),
+        CoreOption::new(
+            AUDIO_FILTER,
+            "Genesis audio filter (Model 1) (restart)",
+            "low-pass",
+            &["low-pass", "disabled"],
+        )
+        .labels(&["Low-pass", "Disabled"])
+        .startup_only(),
+        CoreOption::new(
+            LOCK_ON,
+            "Genesis lock-on device (restart)",
+            "disabled",
+            lock_on::CHOICES,
+        )
+        .labels(&[
+            "Disabled",
+            "Game Genie",
+            "Action Replay",
+            "Sonic & Knuckles",
+        ])
+        .startup_only(),
+        CoreOption::new(DISC, "Sega CD disc", "status", disc_menu::CHOICES).labels(&[
+            "Status",
+            "Open tray",
+            "Close empty tray",
+            "Disc 1",
+            "Disc 2",
+            "Disc 3",
+            "Disc 4",
+            "Disc 5",
+            "Disc 6",
+            "Disc 7",
+            "Disc 8",
+        ]),
     ];
     /// Only a disc from the same region, or a lock-on device, needs each file.
     const FIRMWARE: &'static [FirmwareRequirement] = &[
@@ -617,34 +602,39 @@ impl Emulator for Core {
     ];
     // Consoles are told apart by file name, and discs refer to other files.
     const NEED_FULLPATH: bool = true;
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] =
-        &[SYSTEM, PAD, REGION, VIDEO, SMS_FM, AUDIO_FILTER, LOCK_ON];
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        Self::load_configured(content, &[])
-    }
-    fn load_path(
-        content: PathContent,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
+    const VIDEO: Video = Video::software(PixelFormat::Rgb565);
+
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let startup = Startup::new(&config)?;
+        let content = match content {
+            LoadContent::None => {
+                return Ok(Self::new(
+                    Hardware::Fixture(Machine::default()),
+                    [0; 32],
+                    &startup,
+                ));
+            }
+            LoadContent::Path(content) => content,
+            LoadContent::Bytes(_) => return Err("Sega content requires a path".into()),
+        };
         let path = media::path(&content.file);
         let extension = media::extension(path.as_deref());
-        if let Some(discs) = Disc::load(&content.file, path.as_deref(), &extension)? {
-            return Self::build_cd(discs, options, &firmware);
+        if let Some(discs) =
+            Disc::load(&content.file, path.as_deref(), &extension, &content.source)?
+        {
+            return Self::build_cd(discs, &startup, &config);
         }
         let image = media::read(content)?;
-        Self::build(Some((&image, path.as_deref())), options, Some(&firmware))
+        Self::build_cartridge(&image, path.as_deref(), &startup, &config)
     }
-    fn load_with_firmware(
-        content: Content<'_>,
-        options: &[(&str, &str)],
-        firmware: Firmware<'_>,
-    ) -> Result<Self, CoreError> {
-        Self::load_bytes(content, options, Some(&firmware))
+    const DISC_CONTROL: DiscControl = DiscControl::Fixed;
+    fn disc_drive(&mut self) -> Option<&mut dyn DiscDrive> {
+        let Hardware::Sixteen(console) = &mut self.hardware else {
+            return None;
+        };
+        Some(console.bus.mcd.as_deref_mut()?)
     }
-    fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
-        Self::load_bytes(content, options, None)
-    }
+
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         if key != DISC {
             return Err("this option needs a restart".into());
@@ -758,7 +748,7 @@ impl Emulator for Core {
             frame.message(&message, 180);
         }
         if let Hardware::Fixture(m) = &mut self.hardware {
-            frame.present(Pixels::Rgb565(&m.step(frame.input(0, REVERSE) != 0)));
+            frame.present(Pixels::Rgb565(&m.step(frame.input(0, REVERSE) != 0)))?;
             let samples: [_; 800] = std::array::from_fn(|i| {
                 let left = if i % 100 < 50 { 2048 } else { -2048 };
                 StereoSample { left, right: -left }
@@ -790,13 +780,13 @@ impl Emulator for Core {
                 let (cartridge, unit) = frame.save_ram().split_at(sizes[0]);
                 let cells = [cartridge, unit];
                 for (memory, cells) in m.save_ram_mut().into_iter().zip(cells) {
-                    load_cells(memory, cells);
+                    retroflux_sdk::read_cells(cells, memory)?;
                 }
                 m.frame(pads, &mut self.audio);
                 // Copying half a megabyte takes a while.
                 for (memory, cells) in m.take_unsaved().into_iter().zip(cells) {
                     if let Some(memory) = memory {
-                        store_cells(cells, memory);
+                        retroflux_sdk::write_cells(cells, memory)?;
                     }
                 }
             }
@@ -819,11 +809,12 @@ impl Emulator for Core {
         frame.write_audio_pairs(&self.audio)?;
         Ok(Step::Continue)
     }
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         match &mut self.hardware {
             Hardware::Fixture(m) => *m = Machine::default(),
             Hardware::Eight(m) => m.reset(),
             Hardware::Sixteen(m) => m.reset(),
         }
+        Ok(())
     }
 }

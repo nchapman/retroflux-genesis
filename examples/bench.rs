@@ -2,7 +2,8 @@
 #[path = "profile/workload.rs"]
 mod workload;
 
-use retroflux_sdk::{Content, CoreError};
+use native_retroflux_genesis::Core;
+use retroflux_sdk::{Content, CoreError, Load};
 use retroflux_test_host::{
     bench::{self, Inputs},
     workload::Limits,
@@ -93,25 +94,25 @@ fn replay() -> Result<(), CoreError> {
         if !matches!(route.mode.as_str(), "sms" | "gg" | "genesis") {
             return Err("unexpected workload mode".into());
         }
-        let (image, frames) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+        let (image, frames) = route.load_member(retroflux_libretro::read_archive_member_exact)?;
         let name = format!("{}/{}", route.suite, route.id);
-        let content = Content::Bytes(&image);
-        let inputs = Inputs::Replay(&frames);
-        if route.candidate_options.is_empty() {
-            bench::run::<workload::Filtered>(&name, content, inputs)?
-        } else {
-            bench::run::<workload::Unfiltered>(&name, content, inputs)?
-        }
-        .print()?;
+        let file = workload::cartridge(&image)?;
+        let load = workload::load(&file, &route);
+        bench::run::<Core>(&name, load, Inputs::Replay(&frames))?.print()?;
     }
     Ok(())
 }
 
+#[cfg(test)]
+fn probe(rom: &[u8]) -> retroflux_test_host::TestHost<Core> {
+    let file = workload::cartridge(rom).unwrap();
+    retroflux_test_host::TestHost::load(Load::path(file.path())).unwrap()
+}
+
 #[test]
 fn probes_run_guest_code_on_the_expected_machine() {
-    use retroflux_test_host::TestHost;
     for (rom, width) in [(eight_bit(4), 256), (eight_bit(6), 160), (genesis(), 320)] {
-        let mut host = TestHost::<workload::Filtered>::load(Content::Bytes(&rom)).unwrap();
+        let mut host = probe(&rom);
         host.run_frames(3).unwrap();
         assert_eq!(host.video.last_frame().unwrap().width, width);
         assert_ne!(&host.session().system_ram()[..2], &[0, 0]);
@@ -120,9 +121,8 @@ fn probes_run_guest_code_on_the_expected_machine() {
 
 #[test]
 fn cpu_probes_keep_processing_ram() {
-    use retroflux_test_host::TestHost;
-    let mut sms = TestHost::<workload::Filtered>::load(Content::Bytes(&z80_prefix())).unwrap();
-    let mut md = TestHost::<workload::Filtered>::load(Content::Bytes(&m68k_ea())).unwrap();
+    let mut sms = probe(&z80_prefix());
+    let mut md = probe(&m68k_ea());
     let mut iterations = 0;
     let mut pair = [0; 2];
     let mut table = [0; 32];
@@ -159,7 +159,7 @@ fn main() -> Result<(), CoreError> {
         warmup: 30,
         frames: 600,
     };
-    bench::run::<workload::Filtered>("bar", Content::None, inputs)?.print()?;
+    bench::run::<Core>("bar", Content::None, inputs)?.print()?;
     for (name, rom) in [
         ("sms", eight_bit(4)),
         ("gg", eight_bit(6)),
@@ -167,14 +167,13 @@ fn main() -> Result<(), CoreError> {
         ("z80-prefix", z80_prefix()),
         ("m68k-ea", m68k_ea()),
     ] {
-        let content = Content::Bytes(&rom);
+        let file = workload::cartridge(&rom)?;
         // Preserve the original Genesis snapshot and audio digests.
+        let mut load = Load::path(file.path());
         if matches!(name, "genesis" | "m68k-ea") {
-            bench::run::<workload::Unfiltered>(name, content, inputs)?
-        } else {
-            bench::run::<workload::Filtered>(name, content, inputs)?
+            load = load.options(workload::DISABLED);
         }
-        .print()?;
+        bench::run::<Core>(name, load, inputs)?.print()?;
     }
     Ok(())
 }

@@ -108,7 +108,7 @@ fn genesis_auto_follows_peripherals_and_startup_choices_override_it() {
         } else {
             "3-button"
         };
-        assert!(host.session().set_option(PAD, other).is_err());
+        assert!(host.session_mut().set_option(PAD, other).is_err());
         let ram = frame(&mut host, &[Button::Up, Button::B, Button::Y, Button::L]);
         assert_eq!(&ram[..9], &expected, "header={header}, pad={option}");
     }
@@ -159,10 +159,10 @@ fn genesis_six_button_timeout_restores_directions_without_a_th_edge() {
 fn only_consoles_with_ports_offer_other_controllers() {
     for mut host in [z80_probe(6), TestHost::load(Content::None).unwrap()] {
         assert!(host.session().joypad_subclasses().is_empty());
-        assert!(host.session().set_joypad_subclass(0, Some(0)).is_err());
+        assert!(host.session_mut().set_joypad_subclass(0, Some(0)).is_err());
     }
     for mut host in [genesis_probe(b"J6", "auto", false), z80_probe(4)] {
-        let session = host.session();
+        let session = host.session_mut();
         let names = session.joypad_subclasses();
         assert_eq!(names.len(), 17);
         assert_eq!(names[..2], ["MD Joypad 3 Button", "MD Joypad 6 Button"]);
@@ -196,7 +196,7 @@ fn each_player_reaches_their_own_master_system_port() {
     let mut host = port_probe(4, 0xdc);
     assert_eq!(up_from(&mut host, [0, 1, 2]), [0xfe, 0xbf, 0xff]);
     // A tap on the first port holds four players.
-    host.session().set_joypad_subclass(0, Some(7)).unwrap();
+    host.session_mut().set_joypad_subclass(0, Some(7)).unwrap();
     assert_eq!(up_from(&mut host, [0, 1, 4]), [0xfe, 0xff, 0xbf]);
 }
 
@@ -210,7 +210,7 @@ fn returning_to_retropad_uses_the_loaded_default() {
     ] {
         let mut host = genesis_probe(header.as_bytes(), option, false);
         for choice in [Some(0), None, Some(1), None] {
-            host.session().set_joypad_subclass(0, choice).unwrap();
+            host.session_mut().set_joypad_subclass(0, choice).unwrap();
             let six = choice.map_or(default_six, |id| id == 1);
             assert_eq!(
                 frame(&mut host, &[Button::L])[6],
@@ -297,25 +297,21 @@ fn light_gun_reports_its_buttons_and_latches_the_beam_position() {
     assert_eq!(aim(&[(off_screen, 1), (y, 0x4000)]), [0x13, 0, 112, 0]);
 
     // A pad on the port unplugs the gun until the default device returns.
-    let session = host.session();
+    let session = host.session_mut();
     session.set_joypad_subclass(1, Some(0)).unwrap();
     host.run_frames(2).unwrap();
     assert_eq!(host.session().system_ram()[2..4], [112, 0]);
-    host.session().set_joypad_subclass(1, None).unwrap();
+    host.session_mut().set_joypad_subclass(1, None).unwrap();
     host.run_frames(2).unwrap();
     assert_eq!(host.session().system_ram()[2..4], [112, 64]);
 }
 
 #[test]
 fn states_keep_their_size_and_refuse_other_controllers() {
-    let save = |host: &mut TestHost<Core>| {
-        let mut state = vec![0; host.session().state_bytes()];
-        host.session().serialize(&mut state).unwrap();
-        state
-    };
+    let save = |host: &mut TestHost<Core>| host.capture_state().unwrap();
     let with = |choice: Option<u8>| {
         let mut host = port_probe(4, 0xdc);
-        host.session().set_joypad_subclass(0, choice).unwrap();
+        host.session_mut().set_joypad_subclass(0, choice).unwrap();
         host.run_frames(2).unwrap();
         host
     };
@@ -327,7 +323,7 @@ fn states_keep_their_size_and_refuse_other_controllers() {
             let mut host = with(choice);
             host.run_frames(1).unwrap();
             let before = save(&mut host);
-            let loaded = host.session().unserialize(state).is_ok();
+            let loaded = host.restore_state(state).is_ok();
             assert_eq!(loaded, i == j, "{choice:?} from {:?}", choices[j]);
             assert!(save(&mut host) == *if loaded { state } else { &before });
         }

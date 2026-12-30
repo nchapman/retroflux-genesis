@@ -138,7 +138,7 @@ impl Disc {
         extensions.iter().find_map(|extension| {
             let path = cartridge.with_extension(extension);
             let file = File::open(&path).ok()?;
-            Self::load(&file, Some(&path), extension).ok()?
+            Self::load(&file, Some(&path), extension, &path).ok()?
         })
     }
 
@@ -148,11 +148,12 @@ impl Disc {
         file: &File,
         path: Option<&Path>,
         extension: &str,
+        source: &Path,
     ) -> Result<Option<(Self, Shelf)>, CoreError> {
         let shelf = if extension == "m3u" {
-            Shelf::listed(file)?
+            Shelf::listed(file, source)?
         } else if recognise(file, extension)? {
-            Shelf::one(file, path)?
+            Shelf::one(file, path, source)?
         } else {
             return Ok(None);
         };

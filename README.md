@@ -55,14 +55,19 @@ Open one of these. Unpack zipped discs first.
   stereo Vorbis.
 - An `.iso` or `.bin` data track. Numbered `.ogg` or `.wav` files beside it are
   its audio tracks, such as `game 02.ogg` and `game 03.ogg` for `game.iso`.
-- An `.m3u` playlist for a game with several discs. It starts with the first.
+- An `.m3u` playlist for a game with several discs. The first disc determines
+  the BIOS and save identity, even if the frontend resumes on another disc.
 
 For the CD player's graphics on a CD+G disc, put its subcode beside it in a
 `.sub` file with the same name. This doesn't work with a `.chd`.
 
 ### Changing discs
 
-When a game asks for the next disc, use the core option `retroflux_genesis_disc`
+Use the frontend's disc controls to open the tray, select an image and close
+it. The playlist is fixed during play. Disc control exposes the first 15
+entries, the limit of the save-state format.
+
+If the frontend has no disc controls, use the `retroflux_genesis_disc` option
 during play. Choose `open`, unless the game opens the tray itself, and then the
 disc's number in the playlist, up to `8`. `empty` closes the tray without a disc,
 and `status` tells what is in it. The option gives commands and doesn't follow
@@ -277,7 +282,7 @@ private inputs, binaries, saves and credentials out of Git.
 ## CPU execution
 
 [Master System and Game Gear](src/sms.rs) and [Genesis](src/genesis.rs) share
-one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/655818ac76ba708111c8a20aeb2397050bbb9985/CORE_SDK.md)
+one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/7a420b039e894439bbb07da92de230f6a24feb1a/CORE_SDK.md)
 [adapter](src/lib.rs). The [libretro export](libretro/) runs the same machines.
 See [PLAN.md](PLAN.md) for the architecture.
 

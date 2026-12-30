@@ -465,7 +465,10 @@ fn mixed_pads() {
     let mut native = host::<Core>(content).unwrap();
     support::load(content);
     let select = |native: &mut Native, port, choice| {
-        native.session().set_joypad_subclass(port, choice).unwrap();
+        native
+            .session_mut()
+            .set_joypad_subclass(port, choice)
+            .unwrap();
         support::controller(
             port,
             match choice {
@@ -506,7 +509,10 @@ fn mixed_pads() {
     // The export remembers host selections, not the previous guest's TH phase.
     support::load(content);
     let mut native = host::<Core>(content).unwrap();
-    native.session().set_joypad_subclass(1, Some(0)).unwrap();
+    native
+        .session_mut()
+        .set_joypad_subclass(1, Some(0))
+        .unwrap();
     read(&mut native, [0x30, 0x33]);
     select(&mut native, 0, None);
     select(&mut native, 1, None);

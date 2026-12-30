@@ -13,8 +13,8 @@ pub(crate) fn extension(path: Option<&Path>) -> String {
         .unwrap_or_default()
 }
 
-/// Where an open file is, or nothing if the platform can't say. The SDK checks
-/// the name but passes on only the handle.
+/// Where an open file is, or nothing if the platform can't say. Use the handle,
+/// not the SDK metadata path, to locate companion files.
 #[cfg(target_os = "macos")]
 pub(crate) fn path(file: &File) -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStringExt;

@@ -2,7 +2,7 @@
 mod support;
 
 use native_retroflux_genesis::Core;
-use retroflux_sdk::{Content, Emulator};
+use retroflux_sdk::{Content, Emulator, Load};
 use retroflux_test_host::TestHost;
 
 const VIDEO: &str = "retroflux_genesis_video";
@@ -61,11 +61,11 @@ fn a_european_console_plays_fifty_longer_frames_a_second() {
 #[test]
 fn the_frame_rate_can_be_switched_without_changing_the_clock() {
     for (region, video, expected) in [("europe", "60hz", 59.3762), ("usa", "50hz", 50.1590)] {
-        let mut host = host("genesis", &[(REGION, region), (VIDEO, video)]);
+        let host = host("genesis", &[(REGION, region), (VIDEO, video)]);
         let rate = host.session().av_info().frames_per_second;
         assert!((rate - expected).abs() < 0.001, "{region} {video}: {rate}");
     }
-    let mut unnamed = support::host::<Core>(Content::Bytes(&genesis())).unwrap();
+    let unnamed = support::host::<Core>(Content::Bytes(&genesis())).unwrap();
     let rate = unnamed.session().av_info().frames_per_second;
     assert!((rate - 59.9227).abs() < 0.001, "{rate}");
 }
@@ -107,6 +107,15 @@ fn a_snapshot_continues_exactly_but_only_at_the_same_rate() {
 
 #[test]
 fn the_frame_rate_is_chosen_before_loading() {
-    assert!(Core::STARTUP_ONLY_OPTIONS.contains(&VIDEO));
-    assert!(Core::load_configured(Content::None, &[(VIDEO, "55hz")]).is_err());
+    assert!(
+        Core::OPTIONS
+            .iter()
+            .any(|o| o.key == VIDEO && o.startup_only)
+    );
+    assert!(
+        Load::content(Content::None)
+            .options(&[(VIDEO, "55hz")])
+            .build::<Core>()
+            .is_err()
+    );
 }

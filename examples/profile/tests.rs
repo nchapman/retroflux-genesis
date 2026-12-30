@@ -28,7 +28,7 @@ fn reject_invalid_commands() {
 }
 
 struct Fixture {
-    _files: tempfile::TempDir,
+    files: tempfile::TempDir,
     workload: Value,
     digest: String,
 }
@@ -45,7 +45,7 @@ impl Fixture {
 
     fn cartridge(mode: &str, rom: &[u8]) -> Result<Self, CoreError> {
         let dir = tempfile::tempdir()?;
-        let cart = dir.path().join(format!("pad.{mode}"));
+        let cart = dir.path().join("pad.bin");
         let movie = dir.path().join("pad.rfr");
         std::fs::write(&cart, rom)?;
         let hash = content_id(Some(rom))?;
@@ -67,14 +67,14 @@ impl Fixture {
                 "reference_options":{}, "candidate_options":[],
             }],
         });
-        let digest = bench::run::<workload::Filtered>(
+        let digest = bench::run::<Core>(
             &format!("{mode}/pad"),
-            Content::Bytes(rom),
+            Load::path(&cart),
             bench::Inputs::Replay(&frames),
         )?
         .digest;
         Ok(Self {
-            _files: dir,
+            files: dir,
             workload,
             digest,
         })
@@ -135,9 +135,9 @@ fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
     let rows = fixture.rows("--mode time --first 2")?;
     let mut frames = [Frame::default(); 3];
     frames[2].0[0] = 1;
-    let expected = bench::run::<workload::Unfiltered>(
+    let expected = bench::run::<Core>(
         "genesis/frozen",
-        Content::Bytes(&rom),
+        Load::path(workload::cartridge(&rom)?.path()).options(workload::DISABLED),
         bench::Inputs::Replay(&frames),
     )?;
     assert_ne!(expected.digest, fixture.digest);
@@ -247,5 +247,25 @@ fn both_counter_modes_exclude_preroll_and_prior_passes() -> Result<(), CoreError
         assert_eq!(values.as_array().unwrap().len(), 3);
         assert_eq!(tail["counters"][name], json!([values[1], values[2]]));
     }
+    Ok(())
+}
+
+#[test]
+fn profile_loads_only_the_named_zstd_cartridge() -> Result<(), CoreError> {
+    let rom = genesis_rom();
+    let mut fixture = Fixture::cartridge("genesis", &rom)?;
+    let path = fixture.files.path().join("pad.bin.zst");
+    // Single-segment Zstandard frame with one final raw block.
+    let size = u32::try_from(rom.len())?;
+    let mut frame = b"\x28\xb5\x2f\xfd\xa0".to_vec();
+    frame.extend(size.to_le_bytes());
+    frame.extend(&((size << 3) | 1).to_le_bytes()[..3]);
+    frame.extend(rom);
+    std::fs::write(&path, frame)?;
+    fixture.workload["cases"][0]["content"] = json!(path);
+    fixture.workload["cases"][0]["zip_member"] = json!("pad.bin");
+    assert_eq!(fixture.rows("--mode time")?[0]["digest"], fixture.digest);
+    fixture.workload["cases"][0]["zip_member"] = json!("other.bin");
+    assert!(fixture.rows("--mode time").is_err());
     Ok(())
 }

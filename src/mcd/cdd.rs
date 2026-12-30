@@ -201,10 +201,18 @@ impl Io {
     /// closed it already and be waiting for the disc, so then the drive carries
     /// on with the new one.
     pub(super) fn insert(&mut self, number: u8, disc: Disc) {
-        self.cdd.disc = number;
+        self.select_disc(number, disc);
+        self.close_tray();
+    }
+
+    pub(super) fn close_tray(&mut self) {
         if self.cdd.tray_open() {
-            self.cdd.status = at_rest(&disc);
+            self.cdd.status = at_rest(&self.disc);
         }
+    }
+
+    pub(super) fn select_disc(&mut self, number: u8, disc: Disc) {
+        self.cdd.disc = number;
         // The new disc can have fewer tracks.
         self.cdd.track = self.cdd.track.min(disc.tracks().len() as u8);
         self.disc = disc;

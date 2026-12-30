@@ -53,8 +53,9 @@ self-match alone proves none of these. When adding routes:
    A region label alone does not establish timing or controller behavior.
 2. Select one cartridge per ZIP and identify the member bytes, not the
    container. Check `.sms`, `.gg` and `.md` dispatch on the reference.
-   The SDK candidate receives bytes, not the filename. Pin an explicit
-   startup machine choice per mode and test ambiguous input separately.
+   The SDK candidate requires a full path. The native benchmark and profiler
+   stage verified member bytes as a neutral `.bin` before loading, so check
+   ambiguous input separately and pin the startup machine where needed.
 3. Record the resolved region, boot ROM policy, geometry, frame rate,
    audio rate and pad mapping. Verify SMS Pause versus GG Start, and
    exercise the Genesis six-button handshake separately from the Sonic pilot.

@@ -2,7 +2,7 @@
 mod support;
 
 use native_retroflux_genesis::Core;
-use retroflux_sdk::{Content, Emulator};
+use retroflux_sdk::{Content, Emulator, Load};
 
 const FILTER: &str = "retroflux_genesis_audio_filter";
 
@@ -44,14 +44,19 @@ fn low_pass_is_startup_only() {
     let option = Core::OPTIONS.iter().find(|o| o.key == FILTER).unwrap();
     assert_eq!(option.default, "low-pass");
     assert_eq!(option.values, ["low-pass", "disabled"]);
-    assert!(Core::STARTUP_ONLY_OPTIONS.contains(&FILTER));
+    assert!(option.startup_only);
     let rom = tone();
-    assert!(Core::load_configured(Content::Bytes(&rom), &[(FILTER, "EQ")]).is_err());
-    let direct = Core::load(Content::Bytes(&rom)).unwrap();
-    let explicit = Core::load_configured(Content::Bytes(&rom), &[(FILTER, "low-pass")]).unwrap();
+    let image = support::file(&rom);
+    let load = Load::path(image.path());
+    assert!(load.options(&[(FILTER, "EQ")]).build::<Core>().is_err());
+    let direct = load.build::<Core>().unwrap();
+    let explicit = load
+        .options(&[(FILTER, "low-pass")])
+        .build::<Core>()
+        .unwrap();
     assert_eq!(direct.state_bytes(), explicit.state_bytes());
     let mut host = support::host::<Core>(Content::Bytes(&rom)).unwrap();
-    assert!(host.session().set_option(FILTER, "disabled").is_err());
+    assert!(host.session_mut().set_option(FILTER, "disabled").is_err());
 }
 
 #[test]
