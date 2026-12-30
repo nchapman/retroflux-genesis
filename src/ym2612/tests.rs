@@ -168,8 +168,12 @@ fn checkpoint_continues_pending_audio_and_envelopes() {
     write(&mut ym, 0, 0x90, 14);
     write(&mut ym, 0, 0xb0, 45);
     ym.advance(123 * SAMPLE + 1);
-    let mut bytes = vec![0; Ym2612::SIZE];
+    let mut bytes = vec![0xff; Ym2612::SIZE];
     retroflux_state::encode(&ym, &mut bytes).unwrap();
+    let used = Chip::SIZE + u16::SIZE + ym.pending.len() * <[i32; 2]>::SIZE;
+    assert!(bytes[used..].iter().all(|&b| b == 0));
+    // Only the declared samples participate in restore.
+    bytes[used..].fill(0xaa);
     let mut copy: Ym2612 = retroflux_state::decode(&bytes).unwrap();
     for device in [&mut ym, &mut copy] {
         write(device, 230 * SAMPLE, 0x28, 0);

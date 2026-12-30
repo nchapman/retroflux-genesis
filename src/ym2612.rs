@@ -527,8 +527,7 @@ impl State for Ym2612 {
         for sample in &self.pending {
             w.write(sample)?;
         }
-        let padding = (CAPACITY - self.pending.len()) * <[i32; 2]>::SIZE;
-        w.bytes(&[0; CAPACITY * 8][..padding])
+        w.zeros((CAPACITY - self.pending.len()) * <[i32; 2]>::SIZE)
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let chip: Chip = r.read()?;
