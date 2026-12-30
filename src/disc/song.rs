@@ -28,6 +28,16 @@ pub(super) struct Song {
     ready: Vec<[i16; 2]>,
     start: u64,
     length: u64,
+    /// The block that the last seek was for.
+    sought: Option<u64>,
+    /// A block, and where in the song the damage that a seek for it runs into
+    /// starts. Searching a damaged part can take longer than a frame.
+    damage: Option<(u64, u64)>,
+}
+
+/// Seeks for any sample in the same block do the same.
+fn block(at: u64) -> u64 {
+    at / BACK
 }
 
 fn open(file: &File) -> Option<Packets> {
@@ -79,6 +89,8 @@ impl Song {
             ready: Vec::new(),
             start: 0,
             length,
+            sought: None,
+            damage: None,
         })
     }
 
@@ -91,9 +103,11 @@ impl Song {
     /// Get ready to decode from `at` or a little earlier.
     fn seek(&mut self, file: &File, at: u64) -> Option<()> {
         self.lose_place();
+        self.sought = Some(block(at));
+        let from = block(at) * BACK;
         let mut back = BACK;
-        while back < at {
-            if let Some(start) = self.seek_page(at - back)
+        while back < from {
+            if let Some(start) = self.seek_page(from - back)
                 && start <= at
             {
                 self.start = start;
@@ -101,10 +115,12 @@ impl Song {
             }
             back *= 4;
         }
-        if at > OPENING {
+        if from > OPENING {
             return None;
         }
-        *self = Self::open(file, self.length)?;
+        self.packets = open(file)?;
+        self.ready.clear();
+        self.start = 0;
         Some(())
     }
 
@@ -125,8 +141,13 @@ impl Song {
     /// Read from a sample onwards. What is past the end or damaged is silent.
     pub fn read(&mut self, file: &File, at: u64, to: &mut [[i16; 2]]) {
         to.fill([0; 2]);
+        let known = |(place, from)| place == block(at) && at >= from;
+        if at >= self.length || self.damage.is_some_and(known) {
+            return;
+        }
         let far = self.start + self.ready.len() as u64 + BACK;
-        if at >= self.length || ((at < self.start || at > far) && self.seek(file, at).is_none()) {
+        if (at < self.start || at > far) && self.seek(file, at).is_none() {
+            self.damage = Some((block(at), 0));
             return;
         }
         let end = self.length.min(at + to.len() as u64);
@@ -148,6 +169,11 @@ impl Song {
             *to = sample;
         }
         if damaged {
+            // After a seek for an earlier block, one for this block could
+            // still get past the damage.
+            if self.sought == Some(block(at)) {
+                self.damage = Some((block(at), self.start + self.ready.len() as u64));
+            }
             self.lose_place();
         }
     }
@@ -231,6 +257,22 @@ mod tests {
         assert_eq!(whole[9000..9600], expected);
         assert_eq!(whole[132_000..], [[0; 2]; 300]);
         assert_eq!(read(&mut song, &bad, 9000, 600), expected);
+    }
+
+    #[test]
+    fn a_damaged_song_sounds_the_same_from_anywhere() {
+        let mut bytes = TONE.to_vec();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 600].fill(0);
+        // Songs that share a file would move each other's place in it.
+        let (bad, other) = (file(&bytes), file(&bytes));
+        let mut played = Song::open(&bad, 132_300).unwrap();
+        for step in (0..180).chain((0..180).rev()) {
+            let at = step * 735;
+            let mut fresh = Song::open(&other, 132_300).unwrap();
+            let expected = read(&mut fresh, &other, at, 735);
+            assert!(read(&mut played, &bad, at, 735) == expected, "{at}");
+        }
     }
 
     #[test]
