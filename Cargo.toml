@@ -47,6 +47,7 @@ retroflux-cpu.workspace = true
 blake3 = "1.8"
 retroflux-disc.workspace = true
 crc32fast = "1.5"
+lewton = "0.10.2"
 retroflux-state.workspace = true
 retroflux-trace = { workspace = true, optional = true }
 retroflux-sdk.workspace = true

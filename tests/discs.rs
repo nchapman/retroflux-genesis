@@ -1,7 +1,8 @@
 //! Load CD images and cartridges from real files, with the BIOS and device
 //! files that a frontend finds.
 use native_retroflux_genesis::Core;
-use retroflux_sdk::{Content, CoreError, NativeSession};
+use retroflux_core::AvSink;
+use retroflux_sdk::{AvInfo, Content, CoreError, NativeSession};
 use retroflux_test_host::TestHost;
 use std::path::{Path, PathBuf};
 
@@ -307,4 +308,146 @@ fn a_cartridge_ignores_a_disc_that_it_cannot_use() {
         assert_eq!(work_ram(&mut host)[0], b'C');
         assert_eq!(unit_save(&mut host), 0, "{text}");
     }
+}
+
+/// Keeps what the core tells the player.
+#[derive(Default)]
+struct Messages(Vec<String>);
+
+impl AvSink for Messages {
+    fn configure(&mut self, _: AvInfo) -> bool {
+        true
+    }
+
+    fn message(&mut self, text: &str, _: u32) -> bool {
+        self.0.push(text.into());
+        true
+    }
+}
+
+type Player =
+    TestHost<Core, retroflux_test_host::VideoCount, retroflux_test_host::AudioCount, Messages>;
+
+fn play(path: &Path) -> Player {
+    let bios = bios(b'U');
+    let files = REGIONS.map(|(_, name)| (name, &bios[..]));
+    let session = NativeSession::load_path(path, &[], &files).unwrap();
+    let mut player = TestHost::from_session(
+        session,
+        Default::default(),
+        Default::default(),
+        Messages::default(),
+    );
+    player.run_frames(3).unwrap();
+    player
+}
+
+/// Choose from the disc option. Returns what the player is told.
+fn choose(player: &mut Player, value: &str) -> String {
+    let session = player.session();
+    session.set_option("retroflux_genesis_disc", value).unwrap();
+    player.run_frames(1).unwrap();
+    std::mem::take(&mut player.av.0).join(" ")
+}
+
+/// Two discs of different lengths, then one that is missing.
+fn set(folder: &Path) -> PathBuf {
+    disc(folder, "one", 0);
+    disc(folder, "two", 0);
+    let two = std::fs::OpenOptions::new()
+        .write(true)
+        .open(folder.join("two.bin"))
+        .unwrap();
+    two.set_len(400 * 2048).unwrap();
+    let list = folder.join("game.m3u");
+    std::fs::write(&list, "one.cue\ntwo.cue\nthree.cue\n").unwrap();
+    list
+}
+
+#[test]
+fn the_player_opens_the_tray_and_changes_discs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut player = play(&set(folder.path()));
+    assert_eq!(choose(&mut player, "status"), "", "that is the default");
+    for (value, told) in [
+        ("open", "Disc tray open."),
+        ("open", ""), // Frontends can send the same choice again.
+        ("2", "Disc 2 inserted."),
+        ("open", "Disc tray open."),
+        ("empty", "Disc tray empty."),
+        ("open", "Disc tray open."),
+        ("1", "Disc 1 inserted."),
+        ("status", "Disc 1 inserted."),
+    ] {
+        assert_eq!(choose(&mut player, value), told, "{value}");
+    }
+}
+
+#[test]
+fn a_disc_that_does_not_open_leaves_the_tray_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut player = play(&set(folder.path()));
+    choose(&mut player, "open");
+    assert!(choose(&mut player, "3").contains("can't open three.cue"));
+    assert!(choose(&mut player, "4").contains("there is no disc 4"));
+    assert_eq!(choose(&mut player, "status"), "Disc tray open.");
+    assert_eq!(choose(&mut player, "2"), "Disc 2 inserted.");
+}
+
+#[test]
+fn states_bring_back_the_disc_or_the_open_tray() {
+    let folder = tempfile::tempdir().unwrap();
+    let list = set(folder.path());
+    let mut player = play(&list);
+    let mut states = vec![(player.capture_state().unwrap(), "Disc 1 inserted.")];
+    for (value, told) in [
+        ("open", "Disc tray open."),
+        ("2", "Disc 2 inserted."),
+        ("open", "Disc tray open."),
+        ("empty", "Disc tray empty."),
+    ] {
+        choose(&mut player, value);
+        states.push((player.capture_state().unwrap(), told));
+    }
+    let mut other = play(&list);
+    // Go through them so that every kind follows another.
+    for step in [1, 2, 3] {
+        for i in 0..states.len() {
+            let (state, told) = &states[i * step % states.len()];
+            for player in [&mut player, &mut other] {
+                player.restore_state(state).unwrap();
+                assert_eq!(player.capture_state().unwrap(), *state);
+                assert!(choose(player, "8").contains("there is no disc 8"));
+                assert_eq!(choose(player, "status"), *told);
+            }
+        }
+    }
+
+    // One with a disc that is gone changes nothing.
+    std::fs::remove_file(folder.path().join("two.bin")).unwrap();
+    player.restore_state(&states[0].0).unwrap();
+    assert!(player.restore_state(&states[2].0).is_err());
+    assert_eq!(player.capture_state().unwrap(), states[0].0);
+}
+
+#[test]
+fn a_lone_disc_can_be_taken_out_and_put_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut player = play(&disc(folder.path(), "game", 0));
+    choose(&mut player, "open");
+    choose(&mut player, "empty");
+    choose(&mut player, "open");
+    assert_eq!(choose(&mut player, "1"), "Disc 1 inserted.");
+}
+
+#[test]
+fn a_console_without_a_drive_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("game.md");
+    std::fs::write(&path, cartridge(b'C')).unwrap();
+    let mut player = play(&path);
+    assert_eq!(
+        choose(&mut player, "open"),
+        "This console has no disc drive."
+    );
 }

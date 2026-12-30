@@ -12,7 +12,7 @@ use crate::{
     boxed,
     cartridge::Linear,
     controller::{Device, Plugs},
-    disc::Disc,
+    disc::{Disc, Shelf},
     gun::{Aim, Gun},
     lock_on::LockOn,
     m68k::{self, M68k},
@@ -136,6 +136,13 @@ impl Genesis {
         self.bus.mcd = Some(Box::new(Mcd::beside_cartridge(bios, disc, timing)));
         self.bus.io[0] &= !0x20;
         self.bus.gun = self.bus.gun.map(Gun::on_disc);
+    }
+
+    /// Tell the drive which discs the player has.
+    pub fn stock(&mut self, shelf: Shelf) {
+        if let Some(unit) = &mut self.bus.mcd {
+            unit.shelf = shelf;
+        }
     }
 
     fn build(

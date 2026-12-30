@@ -45,6 +45,7 @@ mod controller;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod disc;
+mod disc_menu;
 mod genesis;
 mod gun;
 mod host;
@@ -78,7 +79,7 @@ mod z80;
 
 use cartridge::System;
 use catalog::Kit;
-use disc::Disc;
+use disc::{Disc, Shelf};
 use genesis::Genesis;
 use host::Host;
 use machine::{HEIGHT, Machine, WIDTH};
@@ -107,6 +108,7 @@ const VIDEO: &str = "retroflux_genesis_video";
 const SMS_FM: &str = "retroflux_genesis_sms_fm";
 const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
 const LOCK_ON: &str = "retroflux_genesis_lock_on";
+const DISC: &str = "retroflux_genesis_disc";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
 /// Marks a state whose digest gave up room to a Master System controller.
@@ -133,6 +135,7 @@ pub struct Core {
     // this mode until the next frame can call configure.
     configured: AvInfo,
     audio: Vec<[i16; 2]>,
+    disc_menu: disc_menu::Menu,
 }
 
 const fn bios(region: Region) -> FirmwareRequirement {
@@ -264,6 +267,7 @@ struct Startup<'a> {
     sms_fm: Option<bool>,
     low_pass: bool,
     lock_on: &'a str,
+    disc_menu: &'a str,
 }
 
 impl<'a> Startup<'a> {
@@ -276,6 +280,7 @@ impl<'a> Startup<'a> {
             sms_fm: None,
             low_pass: true,
             lock_on: "disabled",
+            disc_menu: "status",
         };
         for &(key, value) in options {
             if !Core::OPTIONS
@@ -299,6 +304,7 @@ impl<'a> Startup<'a> {
                 SMS_FM => startup.sms_fm = (value != "auto").then_some(value == "enabled"),
                 AUDIO_FILTER => startup.low_pass = value == "low-pass",
                 LOCK_ON => startup.lock_on = value,
+                DISC => startup.disc_menu = value,
                 _ => return Err("unknown Sega option".into()),
             }
         }
@@ -338,11 +344,12 @@ impl<'a> Startup<'a> {
         // Without its BIOS, a unit is no use.
         if rom.len() <= mcd::LARGEST_PARTNER
             && let Some(bios) = file(mcd::bios_name(locale.region))
-            && let Some(mut disc) = disc_for(rom, path)
+            && let Some((mut disc, shelf)) = disc_for(rom, path)
         {
             image.update(bios);
             identify_disc(&mut image, &mut disc);
             console.attach_cd(bios, disc);
+            console.stock(shelf);
         }
         Ok((console, *image.finalize().as_bytes()))
     }
@@ -356,13 +363,13 @@ impl<'a> Startup<'a> {
 }
 
 /// What to put in a Sega CD below a cartridge, if it uses one.
-fn disc_for(rom: &[u8], path: Option<&Path>) -> Option<Disc> {
+fn disc_for(rom: &[u8], path: Option<&Path>) -> Option<(Disc, Shelf)> {
     let beside = |extensions: &[&str]| Disc::beside(path?, extensions);
     let wanted = mcd::wanted_by(rom);
-    let disc = beside(&["cue", "chd"]).filter(|disc| wanted || !disc.looped);
+    let disc = beside(&["cue", "chd"]).filter(|(disc, _)| wanted || !disc.looped);
     if wanted {
         disc.or_else(|| beside(&["iso"]))
-            .or_else(|| Some(Disc::none()))
+            .or_else(|| Some((Disc::none(), Shelf::default())))
     } else {
         disc
     }
@@ -391,17 +398,18 @@ fn store_cells(cells: &[Cell<u8>], memory: &[u8]) {
 }
 
 impl Core {
-    fn new(hardware: Hardware, image: [u8; 32]) -> Self {
+    fn new(hardware: Hardware, image: [u8; 32], startup: &Startup<'_>) -> Self {
         Self {
             configured: hardware.mode(),
             hardware,
             image,
             audio: Vec::with_capacity(960),
+            disc_menu: disc_menu::Menu::new(startup.disc_menu),
         }
     }
 
     fn build_cd(
-        mut disc: Disc,
+        (mut disc, shelf): (Disc, Shelf),
         options: &[(&str, &str)],
         firmware: &Firmware<'_>,
     ) -> Result<Self, CoreError> {
@@ -417,8 +425,9 @@ impl Core {
         identify_disc(&mut image, &mut disc);
         let image = *image.finalize().as_bytes();
         let locale = Locale::new(region, startup.fifty);
-        let console = Genesis::sega_cd(bios, disc, locale, startup.six(&header));
-        Ok(Self::new(startup.console(console), image))
+        let mut console = Genesis::sega_cd(bios, disc, locale, startup.six(&header));
+        console.stock(shelf);
+        Ok(Self::new(startup.console(console), image, &startup))
     }
 
     /// `image` pairs a dump with where it is, if known.
@@ -464,7 +473,7 @@ impl Core {
                 (hw, image)
             }
         };
-        Ok(Self::new(hardware, image))
+        Ok(Self::new(hardware, image, &startup))
     }
 }
 
@@ -565,6 +574,12 @@ impl Emulator for Core {
             default: "disabled",
             values: lock_on::CHOICES,
         },
+        CoreOption {
+            key: DISC,
+            description: "Sega CD disc",
+            default: "status",
+            values: disc_menu::CHOICES,
+        },
     ];
     /// Only a disc from the same region, or a lock-on device, needs each file.
     const FIRMWARE: &'static [FirmwareRequirement] = &[
@@ -591,8 +606,8 @@ impl Emulator for Core {
     ) -> Result<Self, CoreError> {
         let path = media::path(&content.file);
         let extension = media::extension(path.as_deref());
-        if let Some(disc) = Disc::load(&content.file, path.as_deref(), &extension)? {
-            return Self::build_cd(disc, options, &firmware);
+        if let Some(discs) = Disc::load(&content.file, path.as_deref(), &extension)? {
+            return Self::build_cd(discs, options, &firmware);
         }
         let image = media::read(content)?;
         Self::build(Some((&image, path.as_deref())), options, Some(&firmware))
@@ -606,6 +621,17 @@ impl Emulator for Core {
     }
     fn load_configured(content: Content<'_>, options: &[(&str, &str)]) -> Result<Self, CoreError> {
         Self::load_bytes(content, options, None)
+    }
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        if key != DISC {
+            return Err("this option needs a restart".into());
+        }
+        let unit = match &mut self.hardware {
+            Hardware::Sixteen(m) => m.bus.mcd.as_deref_mut(),
+            _ => None,
+        };
+        self.disc_menu.select(unit, value);
+        Ok(())
     }
     fn av_info(&self) -> AvInfo {
         self.configured
@@ -700,6 +726,9 @@ impl Emulator for Core {
         }
     }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        if let Some(message) = self.disc_menu.notice.take() {
+            frame.message(&message, 180);
+        }
         if let Hardware::Fixture(m) = &mut self.hardware {
             frame.present(Pixels::Rgb565(&m.step(frame.input(0, REVERSE) != 0)));
             let samples: [_; 800] = std::array::from_fn(|i| {

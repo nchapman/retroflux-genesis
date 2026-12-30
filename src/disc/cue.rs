@@ -1,9 +1,9 @@
 //! Cue sheets and the files that they name. See the parent module for its
 //! license.
-use super::{AUDIO_BYTES, Disc, Extent, Kind, Source, Track, read_at};
+use super::{AUDIO_BYTES, Disc, Extent, FRAMES, Kind, Medium, Source, Track, read_at, song};
 use retroflux_disc::{CueSheet, RelativeFile};
 use retroflux_sdk::CoreError;
-use std::fs::File;
+use std::{fs::File, path::Path};
 
 pub(super) fn open(mut descriptor: RelativeFile) -> Result<Disc, CoreError> {
     let sheet = CueSheet::parse(&descriptor.text(1 << 20)?)?;
@@ -19,15 +19,19 @@ pub(super) fn open(mut descriptor: RelativeFile) -> Result<Disc, CoreError> {
     let mut extents = Vec::new();
     let mut end = 0_i32;
     for (id, spec) in sheet.files.iter().enumerate() {
-        // Sheets can hold paths from the computer that made them.
-        let name = spec.name.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = file_name(&spec.name);
         let file = descriptor
             .relative(name)
             .map_err(|error| format!("can't open {name}, which the cue sheet needs: {error}"))?
             .file;
+        let mut song = None;
         let data = match spec.format.as_str() {
             "BINARY" | "MOTOROLA" => 0,
             _ => wave_data(&file)
+                .or_else(|| {
+                    song = song::length(&file);
+                    song.map(|_| 0)
+                })
                 .ok_or_else(|| format!("{name} is not in an audio format that this core plays"))?,
         };
         // GX counts whole blocks to EOF, including for WAVE. Only the first
@@ -35,9 +39,12 @@ pub(super) fn open(mut descriptor: RelativeFile) -> Result<Disc, CoreError> {
         let size = if id == 0 && first == Kind::Mode1 && !raw {
             2048
         } else {
-            AUDIO_BYTES
+            AUDIO_BYTES as u64
         };
-        let blocks = (file.metadata()?.len() as i64 - data) / size;
+        let blocks = match song {
+            Some(samples) => samples / u64::from(FRAMES),
+            None => (file.metadata()?.len().saturating_sub(data as u64)) / size,
+        };
         let blocks = i32::try_from(blocks).map_err(|_| "the CD image is too large")?;
         let mut base = end;
         let mut previous: Option<&mut Track> = None;
@@ -66,26 +73,41 @@ pub(super) fn open(mut descriptor: RelativeFile) -> Result<Disc, CoreError> {
                 offset: i64::from(base) * AUDIO_BYTES - data,
             }));
         }
-        files.push(file);
+        files.push(Medium { file, song });
     }
     let looped = sheet
         .remarks
         .iter()
         .any(|r| r.starts_with("LOOP") || r.starts_with("NOLOOP"));
+    // GX names it after the last file. Dumps can also name it after the sheet.
+    let last = sheet.files.last().map(|spec| file_name(&spec.name));
+    let subcode = [last.map(Path::new), Some(&descriptor.name)]
+        .into_iter()
+        .flatten()
+        .find_map(|path| {
+            let name = path.with_extension("sub");
+            Some(descriptor.relative(name.to_str()?).ok()?.file)
+        });
     Ok(Disc {
         tracks,
         end,
         raw,
         looped,
-        source: Source::Files { files, extents },
+        subcode,
+        source: Source::files(files, extents),
     })
+}
+
+/// Sheets can hold paths from the computer that made them.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
 /// How many chunks of a WAVE file to look through for its samples.
 const WAVE_CHUNKS: usize = 1000;
 
 /// Where the samples start in a WAVE file.
-fn wave_data(file: &File) -> Option<i64> {
+pub(super) fn wave_data(file: &File) -> Option<i64> {
     let mut head = [0; 12];
     read_at(file, 0, &mut head).ok()?;
     if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
@@ -236,5 +258,35 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("gone.bin"), "{error}");
+    }
+
+    #[test]
+    fn a_song_plays_at_its_tracks_times() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("game.cue");
+        std::fs::write(folder.path().join("data.bin"), [0; 10 * 2352]).unwrap();
+        std::fs::write(folder.path().join("two.ogg"), song::TONE).unwrap();
+        std::fs::write(
+            &path,
+            "FILE data.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n\
+             FILE two.ogg OGG\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let mut disc = Disc::open(File::open(&path).unwrap(), Some(&path)).unwrap();
+        // Three seconds.
+        assert_eq!(spans(&disc), [(0, 10), (10, 235)]);
+        let mut late = [[0; 2]; 8];
+        disc.read_audio(1, 200 * FRAMES, &mut late);
+        assert!(late.iter().any(|sample| *sample != [0; 2]));
+    }
+
+    #[test]
+    fn subcode_is_named_after_the_last_file_or_the_sheet() {
+        for name in ["two.sub", "game.sub"] {
+            let sheet = "FILE one.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+                         FILE two.bin BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n";
+            let disc = disc(sheet, &[("one.bin", 2), ("two.bin", 2), (name, 1)]);
+            assert_eq!(disc.read_subcode(0), Some([0; 96]), "{name}");
+        }
     }
 }

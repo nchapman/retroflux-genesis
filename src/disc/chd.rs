@@ -53,6 +53,7 @@ pub(super) fn open(file: File) -> Result<Disc, CoreError> {
         end,
         raw,
         looped: false,
+        subcode: None,
         source: Source::Chd {
             hunks: Box::new(image),
             offsets,

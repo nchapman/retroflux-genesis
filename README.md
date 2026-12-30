@@ -48,10 +48,29 @@ Put the BIOS for the disc's region in the frontend's system folder:
 | Americas | `bios_CD_U.bin` |
 | Europe | `bios_CD_E.bin` |
 
-Open a `.chd`, a `.cue` with its `.bin` or `.wav` files, a lone `.iso` or
-`.bin` data track, or an `.m3u` playlist, which plays its first disc. Unpack
-zipped discs first. There is no way to change discs during play, so a set
-stops where it asks for the next one.
+Open one of these. Unpack zipped discs first.
+
+- A `.chd`.
+- A `.cue` with its `.bin`, `.wav` or `.ogg` files. Ogg files must be 44.1 kHz
+  stereo Vorbis.
+- An `.iso` or `.bin` data track. Numbered `.ogg` or `.wav` files beside it are
+  its audio tracks, such as `game 02.ogg` and `game 03.ogg` for `game.iso`.
+- An `.m3u` playlist for a game with several discs. It starts with the first.
+
+For the CD player's graphics on a CD+G disc, put its subcode beside it in a
+`.sub` file with the same name. This doesn't work with a `.chd`.
+
+### Changing discs
+
+When a game asks for the next disc, use the core option `retroflux_genesis_disc`
+during play. Choose `open`, unless the game opens the tray itself, and then the
+disc's number in the playlist, up to `8`. `empty` closes the tray without a disc,
+and `status` tells what is in it. The option gives commands and doesn't follow
+the drive, so to repeat a command, choose `status` first.
+
+Save states remember the disc and can only load while its files are there.
+
+### Files and saves
 
 Use standalone CD CHDs (versions 3–5). The reader now checks hunk checksums
 where present and rejects damaged layouts and cyclic references. For CUE and
@@ -66,7 +85,7 @@ with its CD player. BIOS files from the Wondermega, X'Eye and CDX work too, with
 their own volume control.
 
 Save RAM holds the console's 8 KiB, then a 512 KiB backup cartridge. The
-following aren't supported: 32X discs, CD graphics and Ogg audio.
+core doesn't support 32X discs.
 
 ### With a cartridge
 
@@ -87,7 +106,7 @@ play alone, although Genesis Plus GX gives them a Sega CD.
 
 ## Settings
 
-Set these core options before loading a cartridge:
+Set these core options before loading a game. Only the disc can change during play:
 
 | Option | Values |
 | --- | --- |
@@ -98,6 +117,7 @@ Set these core options before loading a cartridge:
 | `retroflux_genesis_sms_fm` | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
 | `retroflux_genesis_audio_filter` | `low-pass` (default), `disabled` |
 | `retroflux_genesis_lock_on` | `disabled` (default), `game-genie`, `action-replay`, `sonic-and-knuckles`; see [Lock-on devices](#lock-on-devices) |
+| `retroflux_genesis_disc` | `status` (default), `open`, `empty`, `1` to `8`; see [Changing discs](#changing-discs) |
 
 On Genesis, switch either port during play to MD Joypad 3 Button (257) or
 6 Button (513). RetroPad (1) returns that port to the startup choice.

@@ -20,18 +20,19 @@ pub(crate) use sub::{Shared, meets_main};
 mod tests;
 
 use crate::{
-    disc::Disc,
+    disc::{Disc, Shelf},
     m68k::{Bus as _, SubM68k},
     region::Region,
     sound::{CD_FACTOR, PCM_FACTOR, Stream},
     timing::Timing,
 };
 use cdc::Cdc;
-use cdd::Cdd;
+use cdd::{Cdd, NO_DISC};
 use gate::Gate;
 use gfx::Gfx;
 use model::Model;
 use pcm::Pcm;
+use retroflux_sdk::CoreError;
 use retroflux_state::{Reader, State, Writer};
 
 pub(crate) use cartridge::format_save;
@@ -81,6 +82,8 @@ pub(crate) struct Mcd {
     /// from, or below its own.
     base: u32,
     pub io: Io,
+    /// The discs that can go in the drive.
+    pub shelf: Shelf,
     /// The sub CPU has started an instruction and is away from here, so the
     /// main CPU's accesses can't run it.
     lent: bool,
@@ -141,6 +144,8 @@ pub(crate) struct Snapshot<'a> {
     prg: &'a [u8],
     word: &'a [u8],
     hint: [u8; 2],
+    /// The disc to put in, if it isn't the one in the drive.
+    disc: Option<Disc>,
 }
 
 /// The level 4 vector that the main CPU sees, which it can also replace.
@@ -181,6 +186,7 @@ impl Mcd {
                 woken: None,
                 resume: None,
             },
+            shelf: Shelf::default(),
             base: 0,
             lent: false,
             was_reset: false,
@@ -199,6 +205,36 @@ impl Mcd {
         mcd.base = 0x400000;
         mcd.io.save = mcd.io.save[..cartridge::INTERNAL].into();
         mcd
+    }
+
+    pub fn tray_open(&self) -> bool {
+        self.io.cdd.tray_open()
+    }
+
+    /// The number of the disc in the drive, from one.
+    pub fn inserted_disc(&self) -> Option<u8> {
+        (!self.io.disc.is_none()).then_some(self.io.cdd.disc + 1)
+    }
+
+    pub fn open_tray(&mut self) {
+        self.disturb();
+        self.io.open_tray();
+    }
+
+    /// Put in a disc, by its number from one, and close the tray.
+    pub fn insert(&mut self, number: Option<u8>) -> Result<(), CoreError> {
+        let index = number.map_or(NO_DISC, |number| number - 1);
+        let disc = self.open_disc(index)?;
+        self.disturb();
+        self.io.insert(index, disc);
+        Ok(())
+    }
+
+    fn open_disc(&self, index: u8) -> Result<Disc, CoreError> {
+        match index {
+            NO_DISC => Ok(Disc::none()),
+            index => self.shelf.open(index.into()),
+        }
     }
 
     pub fn base(&self) -> u32 {
@@ -454,12 +490,8 @@ impl Mcd {
         w.bytes(&self.io.bios[HINT..HINT + 2])
     }
 
-    pub fn decode<'a>(
-        &self,
-        r: &mut Reader<'a>,
-        deadline: u64,
-    ) -> Result<Snapshot<'a>, retroflux_sdk::CoreError> {
-        let snapshot = Snapshot {
+    pub fn decode<'a>(&self, r: &mut Reader<'a>, deadline: u64) -> Result<Snapshot<'a>, CoreError> {
+        let mut snapshot = Snapshot {
             cpu: r.read()?,
             gate: r.read()?,
             cdc: r.read()?,
@@ -469,7 +501,12 @@ impl Mcd {
             prg: r.bytes(PRG_BYTES)?,
             word: r.bytes(WORD_BYTES)?,
             hint: r.read()?,
+            disc: None,
         };
+        let index = snapshot.cdd.disc;
+        if index != self.io.cdd.disc {
+            snapshot.disc = Some(self.open_disc(index)?);
+        }
         // Leave room to convert between the clocks.
         if deadline > u64::MAX / 8192 {
             return Err("inconsistent Sega CD state".into());
@@ -489,7 +526,9 @@ impl Mcd {
             || clocks.iter().any(|&clock| clock > ahead)
             || !(now..=now + frame).contains(&snapshot.cpu.ticks)
             || !snapshot.pcm.at_boundary(now)
-            || !snapshot.cdd.fits(&self.io.disc)
+            || !snapshot
+                .cdd
+                .fits(snapshot.disc.as_ref().unwrap_or(&self.io.disc))
         {
             return Err("inconsistent Sega CD state".into());
         }
@@ -503,6 +542,9 @@ impl Mcd {
         io.gate = snapshot.gate;
         io.cdc = snapshot.cdc;
         io.cdd = snapshot.cdd;
+        if let Some(disc) = snapshot.disc {
+            io.disc = disc;
+        }
         io.gfx = snapshot.gfx;
         io.pcm = snapshot.pcm;
         io.prg.copy_from_slice(snapshot.prg);

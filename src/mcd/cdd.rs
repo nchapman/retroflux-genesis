@@ -1,10 +1,8 @@
 //! CD drive and its controller, from GX cdd.c. See the parent module for its
 //! license.
-//!
-//! Subchannel data isn't emulated.
 use super::Io;
 use crate::{
-    disc::{Disc, FRAMES, Kind as TrackKind},
+    disc::{Disc, FRAMES, Kind as TrackKind, SUBCODE},
     sound::{CD_FACTOR, Stream},
 };
 use retroflux_state::{Error, Kind, Reader, State, Writer};
@@ -24,6 +22,8 @@ const SEEK: (u32, u32) = (120, 270_000);
 /// Blocks skipped at a time while scanning.
 const SCAN: i32 = 30;
 const FULL_VOLUME: u16 = 0x400;
+/// Stands for no disc, where there could be one.
+pub(super) const NO_DISC: u8 = 15;
 /// More than the samples in a video frame.
 const BATCH: usize = 1024;
 
@@ -43,6 +43,8 @@ const INVALID: u8 = 15;
 
 pub(super) struct Cdd {
     clock: i64,
+    /// Which of the player's discs is in the drive.
+    pub disc: u8,
     status: u8,
     /// The status to take once a seek begins.
     pending: Option<u8>,
@@ -63,6 +65,7 @@ impl Default for Cdd {
     fn default() -> Self {
         Self {
             clock: 0,
+            disc: 0,
             status: status::TOC,
             pending: None,
             latency: 0,
@@ -76,6 +79,24 @@ impl Default for Cdd {
             stream: Stream::default(),
         }
     }
+}
+
+/// Where the sub CPU finds a block's subcode, in a ring of 128 bytes, and the
+/// register that tells where the newest block starts.
+const SUBCODE_RING: u32 = 0x100;
+const SUBCODE_AT: u32 = 0x69;
+/// A block's subcode in the ring, with the two bytes that mark its start.
+const SUBCODE_STEP: u8 = 98;
+const SUBCODE_LEVEL: u8 = 6;
+
+/// Gather a block's channels, P to W, into bytes with one bit of each.
+fn interleave(channels: &[u8; SUBCODE]) -> [u8; SUBCODE] {
+    std::array::from_fn(|i| {
+        (0..8).fold(0, |byte, channel| {
+            let bits = channels[channel * SUBCODE / 8 + i / 8];
+            byte << 1 | (bits >> (7 - i % 8) & 1)
+        })
+    })
 }
 
 /// Two decimal digits, one in each byte.
@@ -105,6 +126,7 @@ fn at_rest(disc: &Disc) -> u8 {
 impl Cdd {
     pub fn reset(&mut self, clock: u64, now: u64, disc: &Disc) {
         *self = Self {
+            disc: self.disc,
             status: at_rest(disc),
             clock: (clock as i64 - now as i64) * 3,
             stream: std::mem::take(&mut self.stream),
@@ -129,6 +151,10 @@ impl Cdd {
 
     pub fn fade_to(&mut self, volume: u16) {
         self.fade_to = volume;
+    }
+
+    pub fn tray_open(&self) -> bool {
+        self.status == status::OPEN
     }
 
     pub fn fits(&self, disc: &Disc) -> bool {
@@ -165,6 +191,25 @@ impl Io {
         self.gate.set8(0x36, muted.into());
     }
 
+    /// The player opens the tray, which a game can also do.
+    pub(super) fn open_tray(&mut self) {
+        self.mute(true);
+        self.cdd.status = status::OPEN;
+    }
+
+    /// Put in one of the player's discs and close the tray. A game can have
+    /// closed it already and be waiting for the disc, so then the drive carries
+    /// on with the new one.
+    pub(super) fn insert(&mut self, number: u8, disc: Disc) {
+        self.cdd.disc = number;
+        if self.cdd.tray_open() {
+            self.cdd.status = at_rest(&disc);
+        }
+        // The new disc can have fewer tracks.
+        self.cdd.track = self.cdd.track.min(disc.tracks().len() as u8);
+        self.disc = disc;
+    }
+
     fn disc_end(&mut self) {
         self.cdd.track = self.disc.tracks().len() as u8;
         self.cdd.status = status::END;
@@ -193,6 +238,7 @@ impl Io {
     }
 
     fn play_block(&mut self, now: u64) {
+        self.deliver_subcode();
         let track = self.disc.track(self.cdd.track);
         if track.kind == TrackKind::Audio {
             if self.cdd.block >= track.start {
@@ -208,6 +254,22 @@ impl Io {
             self.cdd.track += 1;
             self.cdd.seek_audio(self.disc.track(self.cdd.track).start);
             self.mute(true);
+        }
+    }
+
+    /// Give the sub CPU the block's subcode, for CD graphics.
+    fn deliver_subcode(&mut self) {
+        let Some(channels) = self.disc.read_subcode(self.cdd.block) else {
+            return;
+        };
+        let start = self.gate.get8(SUBCODE_AT).wrapping_add(SUBCODE_STEP) & 0x7e;
+        self.gate.set8(SUBCODE_AT, start);
+        for (i, byte) in (0..).zip(interleave(&channels)) {
+            let at = (u32::from(start) + i) & 0x7f;
+            self.gate.set8(SUBCODE_RING + at, byte);
+        }
+        if self.gate.enabled(SUBCODE_LEVEL) {
+            self.gate.pending |= 1 << SUBCODE_LEVEL;
         }
     }
 
@@ -465,7 +527,8 @@ impl State for Cdd {
         + Stream::<CD_FACTOR>::SIZE;
     fn encode(&self, w: &mut Writer<'_>) -> retroflux_state::Result<()> {
         w.write(&self.clock)?;
-        w.write(&self.status)?;
+        // Older versions had only the first disc, and so zero.
+        w.write(&(self.status | self.disc << 4))?;
         w.write(&self.pending.unwrap_or(0))?;
         w.write(&self.track)?;
         w.write(&self.latency)?;
@@ -478,9 +541,12 @@ impl State for Cdd {
         w.write(&self.stream)
     }
     fn decode(r: &mut Reader<'_>) -> retroflux_state::Result<Self> {
+        let clock = r.read()?;
+        let drive: u8 = r.read()?;
         let cdd = Self {
-            clock: r.read()?,
-            status: r.read()?,
+            clock,
+            disc: drive >> 4,
+            status: drive & 15,
             pending: Some(r.read::<u8>()?).filter(|&status| status != 0),
             track: r.read()?,
             latency: r.read()?,
@@ -521,6 +587,44 @@ mod tests {
     }
 
     #[test]
+    fn subcode_bytes_hold_one_bit_of_each_channel() {
+        let mut channels = [0; SUBCODE];
+        channels[0] = 0x80; // P, first bit
+        channels[12] = 0x40; // Q, second bit
+        channels[95] = 0x01; // W, last bit
+        let bytes = interleave(&channels);
+        assert_eq!((bytes[0], bytes[1], bytes[95]), (0x80, 0x40, 0x01));
+        assert_eq!(bytes.iter().filter(|&&byte| byte != 0).count(), 3);
+    }
+
+    #[test]
+    fn each_block_moves_its_subcode_on_and_interrupts_if_enabled() {
+        let mut subcode = vec![0; 3 * SUBCODE];
+        subcode[SUBCODE] = 0xff; // P of the second block
+        let disc = Disc::with_subcode(&subcode);
+        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], disc, Default::default());
+        let io = &mut mcd.io;
+        io.cdd.status = status::PLAY;
+        io.cdd_update(0);
+        assert_eq!((io.gate.get8(0x69), io.gate.pending & 0x40), (98, 0));
+        io.gate.set8(0x33, 0x40);
+        io.cdd_update(0);
+        // 196, less the ring's 128.
+        assert_eq!((io.gate.get8(0x69), io.gate.pending & 0x40), (68, 0x40));
+        let ring = |a: u32| io.gate.get8(0x100 + a);
+        assert_eq!([67, 68, 75, 76].map(ring), [0, 0x80, 0x80, 0]);
+    }
+
+    #[test]
+    fn a_disc_without_subcode_leaves_its_registers_alone() {
+        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank(), Default::default());
+        mcd.io.gate.set8(0x33, 0x40);
+        mcd.io.cdd.status = status::PLAY;
+        mcd.io.cdd_update(0);
+        assert_eq!((mcd.io.gate.get8(0x69), mcd.io.gate.pending & 0x40), (0, 0));
+    }
+
+    #[test]
     fn a_stopped_drive_tells_whether_it_has_a_disc() {
         for (disc, status) in [(Disc::none(), status::EMPTY), (Disc::blank(), status::TOC)] {
             let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], disc, Default::default());
@@ -534,5 +638,54 @@ mod tests {
             // At power-on, then after both commands that stop it.
             assert_eq!([0, 1, 12].map(&mut report), [status; 3]);
         }
+    }
+
+    /// What the drive answers to a command, and a question for the second.
+    fn ask(mcd: &mut Mcd, command: u8, question: u8) -> [u8; 8] {
+        mcd.io.gate.set8(0x42, command);
+        mcd.io.gate.set8(0x45, question);
+        mcd.io.cdd_command();
+        std::array::from_fn(|i| mcd.io.gate.get8(0x38 + i as u32))
+    }
+
+    #[test]
+    fn a_game_sees_the_tray_open_and_the_new_disc_after_it() {
+        let mut long = Disc::blank();
+        long.lengthen(75);
+        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank(), Default::default());
+        mcd.io.cdd.status = status::PLAY;
+        mcd.io.mute(false);
+        let before = ask(&mut mcd, 2, 3);
+        mcd.open_tray();
+        assert_eq!(ask(&mut mcd, 0, 0)[0], status::OPEN);
+        assert_eq!(mcd.io.gate.get8(0x36), 1, "muted");
+        mcd.io.insert(1, long);
+        assert_eq!(ask(&mut mcd, 0, 0)[0], status::TOC);
+        // The disc's length in minutes, seconds and blocks.
+        let after = ask(&mut mcd, 2, 3);
+        assert_eq!(after[5], before[5] + 1);
+    }
+
+    #[test]
+    fn a_disc_can_go_in_after_the_game_has_closed_the_tray() {
+        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank(), Default::default());
+        mcd.open_tray();
+        ask(&mut mcd, 1, 0);
+        mcd.io.cdd.track = 1;
+        mcd.io.cdd.status = status::PLAY;
+        mcd.io.insert(1, Disc::none());
+        assert_eq!(mcd.io.cdd.status, status::PLAY);
+        mcd.io.cdd_update(0);
+        assert_eq!(mcd.io.cdd.status, status::END, "there is nothing to play");
+    }
+
+    #[test]
+    fn a_reset_keeps_the_disc_and_closes_the_tray() {
+        let mut mcd = Mcd::new(&vec![0; BIOS_BYTES], Disc::blank(), Default::default());
+        mcd.open_tray();
+        mcd.io.insert(1, Disc::blank());
+        mcd.open_tray();
+        mcd.io.reset_devices(0);
+        assert_eq!((mcd.tray_open(), mcd.inserted_disc()), (false, Some(2)));
     }
 }

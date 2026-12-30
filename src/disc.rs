@@ -2,21 +2,28 @@
 //! Copyright (C) 2012–2026 Eke-Eke (Genesis Plus GX).
 //! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
 //!
-//! GX can also play Ogg audio and find audio files without a cue sheet, which
-//! this can't.
+//! GX also knows the track lengths of six games, for images that lost their
+//! audio. Here, those get the same silent tracks as any other game.
 mod chd;
 mod cue;
+mod loose;
+mod shelf;
+mod song;
 
-use retroflux_disc::{Chd, Playlist, RelativeFile};
+use retroflux_disc::{Chd, RelativeFile};
 use retroflux_sdk::CoreError;
+pub(crate) use shelf::Shelf;
+use song::Song;
 use std::{
     fs::File,
     io::{Read as _, Seek as _, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Stereo samples in a block.
 pub(crate) const FRAMES: u32 = 588;
+/// Bytes of subcode in a block.
+pub(crate) const SUBCODE: usize = 96;
 const AUDIO_BYTES: i64 = 2352;
 /// Sync pattern and address at the start of a raw block.
 const RAW_HEADER: usize = 16;
@@ -47,7 +54,8 @@ pub(crate) struct Track {
 }
 
 /// Where a track's bytes are in one of the image's files. A block is at its
-/// size times its number, less the offset.
+/// size times its number, less the offset. In a song, that counts the bytes
+/// that it decodes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Extent {
     file: usize,
@@ -61,10 +69,29 @@ enum Source {
         offsets: Vec<i32>,
     },
     Files {
-        files: Vec<File>,
+        files: Vec<Medium>,
         /// Nothing for a track that is missing from the image.
         extents: Vec<Option<Extent>>,
+        /// The song that is playing, and which file it is.
+        song: Option<(usize, Box<Song>)>,
     },
+}
+
+/// A file with some of a disc's tracks.
+struct Medium {
+    file: File,
+    /// The samples in an Ogg song.
+    song: Option<u64>,
+}
+
+impl Source {
+    fn files(files: Vec<Medium>, extents: Vec<Option<Extent>>) -> Self {
+        Self::Files {
+            files,
+            extents,
+            song: None,
+        }
+    }
 }
 
 pub(crate) struct Disc {
@@ -75,6 +102,8 @@ pub(crate) struct Disc {
     /// Whether its cue sheet has loops, for a flash cartridge to play
     /// without a Sega CD.
     pub looped: bool,
+    /// The channels P to W of each block, for a disc with CD graphics.
+    subcode: Option<File>,
     source: Source,
 }
 
@@ -107,7 +136,7 @@ fn magic(file: &File) -> Result<[u8; 16], CoreError> {
 impl Disc {
     /// The disc with a cartridge's name and one of these extensions, if there
     /// is one that works. The cartridge can start without it.
-    pub fn beside(cartridge: &Path, extensions: &[&str]) -> Option<Self> {
+    pub fn beside(cartridge: &Path, extensions: &[&str]) -> Option<(Self, Shelf)> {
         extensions.iter().find_map(|extension| {
             let path = cartridge.with_extension(extension);
             let file = File::open(&path).ok()?;
@@ -115,27 +144,21 @@ impl Disc {
         })
     }
 
-    /// Open a file, if it is a disc. `path` is where it is, for the files
-    /// beside it.
+    /// Open a file, if it is a disc or a list of them, and tell where to find
+    /// the others. `path` is where it is, for the files beside it.
     pub fn load(
         file: &File,
         path: Option<&Path>,
         extension: &str,
-    ) -> Result<Option<Self>, CoreError> {
-        if extension == "m3u" {
-            let mut list = RelativeFile::from_file(file.try_clone()?)?;
-            let playlist = Playlist::parse(&list.text(128 * 1024)?, MAX_DISCS)?;
-            // No disc changes: later files need not be present.
-            let name = &playlist.entries[0];
-            let first = list
-                .relative(name)
-                .map_err(|error| format!("can't open {name}: {error}"))?;
-            return Self::open_relative(first).map(Some);
-        }
-        if !recognise(file, extension)? {
+    ) -> Result<Option<(Self, Shelf)>, CoreError> {
+        let shelf = if extension == "m3u" {
+            Shelf::listed(file)?
+        } else if recognise(file, extension)? {
+            Shelf::one(file, path)?
+        } else {
             return Ok(None);
-        }
-        Self::open(file.try_clone()?, path).map(Some)
+        };
+        Ok(Some((shelf.open(0)?, shelf)))
     }
 
     fn open_relative(image: RelativeFile) -> Result<Self, CoreError> {
@@ -146,9 +169,13 @@ impl Disc {
         if magic.starts_with(b"MComprHD") {
             return chd::open(image.file)?.validate();
         }
+        let beside = |suffix: &str| {
+            let name = beside(&image.name, suffix)?;
+            Some(image.relative(name.to_str()?).ok()?.file)
+        };
         let sheet = image.name.with_extension("cue");
         let companion = sheet.to_str().and_then(|name| image.relative(name).ok());
-        Self::open_data(image.file, magic, companion)?.validate()
+        Self::open_data(image.file.try_clone()?, magic, companion, &beside)?.validate()
     }
 
     fn open(file: File, path: Option<&Path>) -> Result<Self, CoreError> {
@@ -164,7 +191,12 @@ impl Disc {
             .and_then(|path| File::open(&path).ok().map(|file| (file, path)))
             .map(|(file, path)| RelativeFile::verify(file, &path))
             .transpose()?;
-        Self::open_data(file, magic, companion)?.validate()
+        let beside = |suffix: &str| {
+            let path = beside(path?, suffix)?;
+            let file = File::open(&path).ok()?;
+            Some(RelativeFile::verify(file, &path).ok()?.file)
+        };
+        Self::open_data(file, magic, companion, &beside)?.validate()
     }
 
     fn validate(self) -> Result<Self, CoreError> {
@@ -186,6 +218,7 @@ impl Disc {
         file: File,
         magic: [u8; 16],
         companion: Option<RelativeFile>,
+        find: loose::Find<'_>,
     ) -> Result<Self, CoreError> {
         let (kind, raw) = match magic {
             m if m.starts_with(b"SEGADISCSYSTEM") => (Kind::Mode1, false),
@@ -205,12 +238,13 @@ impl Disc {
             end,
             kind,
         }];
+        let mut files = vec![Medium { file, song: None }];
+        let mut extents = vec![Some(Extent { file: 0, offset: 0 })];
+        loose::add(find, &mut tracks, &mut files, &mut extents);
         // Games play audio tracks without checking for them, so give them
         // silent ones of the shortest length.
-        while kind == Kind::Mode1
-            && tracks.len() < MAX_TRACKS
-            && tracks[tracks.len() - 1].end < 56 * 60 * 75
-        {
+        let silent = kind == Kind::Mode1 && tracks.len() == 1;
+        while silent && tracks.len() < MAX_TRACKS && tracks[tracks.len() - 1].end < 56 * 60 * 75 {
             let start = tracks[tracks.len() - 1].end + SHORTEST;
             tracks.push(Track {
                 start,
@@ -218,17 +252,14 @@ impl Disc {
                 kind: Kind::Audio,
             });
         }
-        let mut extents = vec![None; tracks.len()];
-        extents[0] = Some(Extent { file: 0, offset: 0 });
+        extents.resize(tracks.len(), None);
         Ok(Self {
             end: tracks[tracks.len() - 1].end,
             tracks,
             raw,
             looped: false,
-            source: Source::Files {
-                files: vec![file],
-                extents,
-            },
+            subcode: find(".sub"),
+            source: Source::files(files, extents),
         })
     }
 
@@ -239,10 +270,8 @@ impl Disc {
             end: 0,
             raw: false,
             looped: false,
-            source: Source::Files {
-                files: Vec::new(),
-                extents: Vec::new(),
-            },
+            subcode: None,
+            source: Source::files(Vec::new(), Vec::new()),
         }
     }
 
@@ -262,10 +291,25 @@ impl Disc {
             end: SHORTEST,
             raw: false,
             looped: false,
-            source: Source::Files {
-                files: Vec::new(),
-                extents: vec![None],
-            },
+            subcode: None,
+            source: Source::files(Vec::new(), vec![None]),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn lengthen(&mut self, blocks: i32) {
+        self.end += blocks;
+    }
+
+    /// A blank one with a subcode file.
+    #[cfg(test)]
+    pub fn with_subcode(subcode: &[u8]) -> Self {
+        use std::io::Write as _;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(subcode).unwrap();
+        Self {
+            subcode: Some(file),
+            ..Self::blank()
         }
     }
 
@@ -308,11 +352,11 @@ impl Disc {
                 .and_then(|bytes| bytes.get(skip..skip + to.len()))
                 .map(|bytes| to.copy_from_slice(bytes))
                 .is_some(),
-            Source::Files { files, extents } => {
+            Source::Files { files, extents, .. } => {
                 extents.first().copied().flatten().is_some_and(|extent| {
                     let size = if self.raw { 2352 } else { 2048 };
                     let at = i64::from(block) * size + skip as i64;
-                    read_at(&files[extent.file], at, to).is_ok()
+                    read_at(&files[extent.file].file, at, to).is_ok()
                 })
             }
         };
@@ -360,24 +404,70 @@ impl Disc {
                     to = later;
                 }
             }
-            Source::Files { files, extents } => {
-                // A file may end partway through. The rest is silent.
-                let mut bytes = Vec::with_capacity(4 * to.len());
-                if let Some(extent) = extents[track]
-                    && let Ok(at) = u64::try_from(i64::from(sample) * 4 - extent.offset)
-                {
-                    let mut file = &files[extent.file];
-                    let read = file
-                        .seek(SeekFrom::Start(at))
-                        .and_then(|_| file.take(4 * to.len() as u64).read_to_end(&mut bytes));
-                    if read.is_err() {
-                        bytes.clear();
+            Source::Files {
+                files,
+                extents,
+                song,
+            } => {
+                let Some(extent) = extents[track] else {
+                    to.fill([0; 2]);
+                    return;
+                };
+                let medium = &files[extent.file];
+                let at = u64::try_from(i64::from(sample) * 4 - extent.offset).ok();
+                match (medium.song, at) {
+                    (Some(length), Some(at)) => {
+                        play_song(song, extent.file, medium, length, at / 4, to);
                     }
+                    (None, Some(at)) => read_samples(&medium.file, at, to),
+                    (_, None) => to.fill([0; 2]),
                 }
-                bytes.resize(4 * to.len(), 0);
-                decode_audio(Some(&bytes), i16::from_le_bytes, to);
             }
         }
+    }
+
+    /// Read the subcode that goes with a block: 12 bytes for each of the
+    /// channels P to W. What is missing is blank. Nothing if the image has
+    /// none at all.
+    pub fn read_subcode(&self, block: i32) -> Option<[u8; SUBCODE]> {
+        let file = self.subcode.as_ref()?;
+        let mut channels = [0; SUBCODE];
+        if read_at(file, i64::from(block) * SUBCODE as i64, &mut channels).is_err() {
+            channels.fill(0);
+        }
+        Some(channels)
+    }
+}
+
+/// Read uncompressed samples. A file may end partway through. The rest is
+/// silent.
+fn read_samples(mut file: &File, at: u64, to: &mut [[i16; 2]]) {
+    let mut bytes = Vec::with_capacity(4 * to.len());
+    let read = file
+        .seek(SeekFrom::Start(at))
+        .and_then(|_| file.take(4 * to.len() as u64).read_to_end(&mut bytes));
+    if read.is_err() {
+        bytes.clear();
+    }
+    bytes.resize(4 * to.len(), 0);
+    decode_audio(Some(&bytes), i16::from_le_bytes, to);
+}
+
+/// Only the playing song stays open, since each takes a lot of memory.
+fn play_song(
+    playing: &mut Option<(usize, Box<Song>)>,
+    id: usize,
+    medium: &Medium,
+    length: u64,
+    at: u64,
+    to: &mut [[i16; 2]],
+) {
+    if playing.as_ref().is_none_or(|(open, _)| *open != id) {
+        *playing = Song::open(&medium.file, length).map(|song| (id, Box::new(song)));
+    }
+    match playing {
+        Some((_, song)) => song.read(&medium.file, at, to),
+        None => to.fill([0; 2]),
     }
 }
 
@@ -389,6 +479,13 @@ fn decode_audio(bytes: Option<&[u8]>, word: fn([u8; 2]) -> i16, to: &mut [[i16; 
     for (sample, bytes) in to.iter_mut().zip(bytes.as_chunks::<4>().0) {
         *sample = [word([bytes[0], bytes[1]]), word([bytes[2], bytes[3]])];
     }
+}
+
+/// The path with `suffix` in place of its extension.
+fn beside(path: &Path, suffix: &str) -> Option<PathBuf> {
+    let mut name = path.file_stem()?.to_os_string();
+    name.push(suffix);
+    Some(path.with_file_name(name))
 }
 
 fn has_extension(path: &Path, extension: &str) -> bool {
