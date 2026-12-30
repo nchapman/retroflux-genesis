@@ -94,7 +94,7 @@ fn replay() -> Result<(), CoreError> {
         if !matches!(route.mode.as_str(), "sms" | "gg" | "genesis") {
             return Err("unexpected workload mode".into());
         }
-        let (image, frames) = route.load_member(retroflux_libretro::read_archive_member_exact)?;
+        let (image, frames) = route.load_member(retroflux_archive::read_archive_member_exact)?;
         let name = format!("{}/{}", route.suite, route.id);
         let file = workload::cartridge(&image)?;
         let load = workload::load(&file, &route);

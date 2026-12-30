@@ -132,7 +132,7 @@ fn profile_window(replay: &mut Replay, window: &[Frame]) -> Result<(), CoreError
 
 fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Result<(), CoreError> {
     for route in options.routes(&mut input)? {
-        let (rom, script) = route.load_member(retroflux_libretro::read_archive_member_exact)?;
+        let (rom, script) = route.load_member(retroflux_archive::read_archive_member_exact)?;
         let file = workload::cartridge(&rom)?;
         let load = workload::load(&file, &route);
         let range = options.range(script.len())?;

@@ -110,9 +110,12 @@ This executes both revisions. Use Python 3, Git and tar on an idle machine.
 The pinned Lab `bench-compare` command builds the same current
 [probe](../examples/bench.rs), [workload helper](../examples/profile/workload.rs)
 and [image helper](../examples/profile/image.rs) against the selected commit
-and worktree in separate release directories.
-It alternates order and reports the median
-paired change (negative is faster). Each process warms up for 30 steps and
+and worktree in separate release directories. Both the benchmark and profiler
+need a base with `retroflux-archive` as a direct dev-dependency. Older manifests
+that only included the decoder through `retroflux-libretro` cannot build the
+current examples.
+
+Lab alternates order and reports the median paired change (negative is faster). Each process warms up for 30 steps and
 times 600 more with counting sinks for each probe: the bar, SMS, GG, Genesis,
 Z80 prefixes and 68000 effective addresses.
 A fresh, untimed pass digests AV configuration, frames, audio, final machine
