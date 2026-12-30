@@ -1,0 +1,551 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=auto",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled",
+    "genesis_plus_gx_cd_latency=enabled",
+    "genesis_plus_gx_cd_precache=disabled"
+  ],
+  "cases": [
+    {
+      "id": "sonic-cd",
+      "content": "roms/Sonic CD (USA) (RE125).chd",
+      "recording": "recordings/sonic-cd.rfr",
+      "goal": "Run right through Palmtree Panic, jump over obstacles and collect rings.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 7254,
+          "label": "Sonic jumps above the end-of-zone sign between the palm trees in Palmtree Panic."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "final-fight-cd",
+      "content": "roms/Final Fight CD (USA).chd",
+      "recording": "recordings/final-fight-cd.rfr",
+      "goal": "Fight through the first group of enemies on the city street.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3990,
+          "label": "A high kick connects outside the building beside the phone booth."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim",
+      "content": "roms/Earthworm Jim - Special Edition (USA) (RE).chd",
+      "recording": "recordings/earthworm-jim.rfr",
+      "goal": "Jump through the junkyard and use the overhead cable to cross the gap.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4161,
+          "label": "Jim hangs from the overhead cable between two heaps of junk."
+        }
+      ]
+    },
+    {
+      "id": "robo-aleste",
+      "content": "roms/Robo Aleste (USA).chd",
+      "recording": "recordings/robo-aleste.rfr",
+      "goal": "Fly up the river and fire at targets along the banks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3249,
+          "label": "The blue mech fires paired shots upward beside the river."
+        }
+      ]
+    },
+    {
+      "id": "android-assault",
+      "content": "roms/Android Assault - The Revenge of Bari-Arm (USA).chd",
+      "recording": "recordings/android-assault.rfr",
+      "goal": "Fly through the trees and fire at enemies ahead.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4332,
+          "label": "The ship fires a horizontal beam through the trees."
+        }
+      ]
+    },
+    {
+      "id": "terminator",
+      "content": "roms/Terminator, The (USA).chd",
+      "recording": "recordings/terminator.rfr",
+      "goal": "Advance through the burning ruins and jump over the fires.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3420,
+          "label": "The armed player jumps over a floor fire."
+        }
+      ]
+    },
+    {
+      "id": "mickey-mania",
+      "content": "roms/Mickey Mania - The Timeless Adventures of Mickey Mouse (USA).chd",
+      "recording": "recordings/mickey-mania.rfr",
+      "goal": "Jump between the steamboat platforms and crates.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5928,
+          "label": "Mickey jumps off the steamboat roof toward the crates."
+        }
+      ]
+    },
+    {
+      "id": "sol-feace",
+      "content": "roms/Sol-Feace (USA) (RE2).chd",
+      "recording": "recordings/sol-feace.rfr",
+      "goal": "Move through the opening wave of ships and shoot down enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4560,
+          "label": "The ship moves right and fires blue shots beneath the planet."
+        }
+      ]
+    },
+    {
+      "id": "chuck-rock",
+      "content": "roms/Chuck Rock (USA).chd",
+      "recording": "recordings/chuck-rock.rfr",
+      "goal": "Cross the rocky terrain and avoid enemies on the lower path.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4788,
+          "label": "Chuck drops into the gap beside a palm tree."
+        }
+      ]
+    },
+    {
+      "id": "lords-of-thunder",
+      "content": "roms/Lords of Thunder (USA).chd",
+      "recording": "recordings/lords-of-thunder.rfr",
+      "goal": "Dodge incoming fire and attack enemies in the first stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2679,
+          "label": "The blue knight moves left below three spreading fireballs."
+        }
+      ]
+    },
+    {
+      "id": "samurai-shodown",
+      "content": "roms/Samurai Shodown (USA) (RE).chd",
+      "recording": "recordings/samurai-shodown.rfr",
+      "goal": "Close the distance to the opposing fighter and land a strike.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5415,
+          "label": "A hit flashes as the fighters clash at the right edge."
+        }
+      ]
+    },
+    {
+      "id": "nba-jam",
+      "content": "roms/NBA Jam (USA).chd",
+      "recording": "recordings/nba-jam.rfr",
+      "goal": "Bring the ball up the court and attack the basket.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6669,
+          "label": "The ball handler dribbles across midcourt toward the right basket."
+        }
+      ]
+    },
+    {
+      "id": "three-ninjas",
+      "content": "roms/3 Ninjas Kick Back (USA).chd",
+      "recording": "recordings/three-ninjas.rfr",
+      "goal": "Cross the spikes and move past the crates on the first stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4731,
+          "label": "The ninja jumps across the spiked pit."
+        }
+      ]
+    },
+    {
+      "id": "batman-returns",
+      "content": "roms/Batman Returns (USA).chd",
+      "recording": "recordings/batman-returns.rfr",
+      "goal": "Steer the Batmobile through city traffic and pursue the motorcycles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2793,
+          "label": "The Batmobile drives alongside a motorcycle on the city street."
+        }
+      ]
+    },
+    {
+      "id": "keio-flying-squadron",
+      "content": "roms/Keio Flying Squadron (USA).chd",
+      "recording": "recordings/keio-flying-squadron.rfr",
+      "goal": "Fly beneath the airship and shoot approaching enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4674,
+          "label": "The rider flies beneath the airship and fires to the right."
+        }
+      ]
+    },
+    {
+      "id": "eternal-champions",
+      "content": "roms/Eternal Champions - Challenge from the Dark Side (USA) (RE).chd",
+      "recording": "recordings/eternal-champions.rfr",
+      "goal": "Engage the opposing fighter and trade blows.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3648,
+          "label": "The green-clad fighter is knocked airborne to the right."
+        }
+      ]
+    },
+    {
+      "id": "nhl-94",
+      "content": "roms/NHL '94 (USA).chd",
+      "recording": "recordings/nhl-94.rfr",
+      "goal": "Skate up the boards and bring the puck toward the opposing goal.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4104,
+          "label": "The marked skater drives up the right boards toward the goal line."
+        }
+      ]
+    },
+    {
+      "id": "flink",
+      "content": "roms/Flink (USA) (En,Fr,De,Es,Nl).chd",
+      "recording": "recordings/flink.rfr",
+      "goal": "Jump past the first enemies and cross the forest.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4959,
+          "label": "Flink jumps beside a tall tree to the right of the forest hut."
+        }
+      ]
+    },
+    {
+      "id": "wolfchild",
+      "content": "roms/Wolfchild (USA).chd",
+      "recording": "recordings/wolfchild.rfr",
+      "goal": "Advance across the deck and shoot at the armed guards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4275,
+          "label": "A shot crosses the deck between the player and two armed guards."
+        }
+      ]
+    },
+    {
+      "id": "ultraverse-prime",
+      "content": "roms/Ultraverse Prime (USA).chd",
+      "recording": "recordings/ultraverse-prime.rfr",
+      "goal": "Fight off the attackers in the alley.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3990,
+          "label": "Prime trades blows with two attackers beside the lamppost."
+        }
+      ]
+    },
+    {
+      "id": "hook",
+      "content": "roms/Hook (USA).chd",
+      "recording": "recordings/hook.rfr",
+      "goal": "Move through the forest and jump toward the pirates on the upper ledges.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6156,
+          "label": "Peter leaps toward the armed pirate on the raised ledge."
+        }
+      ]
+    },
+    {
+      "id": "puggsy",
+      "content": "roms/Puggsy (USA).chd",
+      "recording": "recordings/puggsy.rfr",
+      "goal": "Climb the rocks along the beach and avoid the enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3648,
+          "label": "Puggsy jumps above a pile of rocks on the beach."
+        }
+      ]
+    },
+    {
+      "id": "wonder-dog",
+      "content": "roms/Wonder Dog (USA) (RE).chd",
+      "recording": "recordings/wonder-dog.rfr",
+      "goal": "Run along the slopes in Bunny Hop Meadow and dodge the enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3591,
+          "label": "Wonder Dog runs up the grassy slope toward an enemy."
+        }
+      ]
+    },
+    {
+      "id": "brutal",
+      "content": "roms/Brutal - Paws of Fury (USA).chd",
+      "recording": "recordings/brutal.rfr",
+      "goal": "Approach the opponent on the beach and trade attacks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4959,
+          "label": "A low kick catches the rabbit on the beach."
+        }
+      ]
+    },
+    {
+      "id": "pitfall",
+      "content": "roms/Pitfall - The Mayan Adventure (USA).chd",
+      "recording": "recordings/pitfall.rfr",
+      "goal": "Run through the jungle and avoid the hazards on the ground.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3534,
+          "label": "Harry runs right across the gray strip on the jungle floor."
+        }
+      ]
+    },
+    {
+      "id": "silpheed",
+      "content": "roms/Silpheed (USA).chd",
+      "recording": "recordings/silpheed.rfr",
+      "goal": "Fly over the planet and destroy the first wave of enemy ships.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4047,
+          "label": "Explosions above the planet bring the score to 1,550."
+        }
+      ]
+    },
+    {
+      "id": "bouncers",
+      "content": "roms/Bouncers (USA).chd",
+      "recording": "recordings/bouncers.rfr",
+      "goal": "Challenge the opponent for control of the court and try to score.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2223,
+          "label": "The two bouncers collide at center court in the first quarter."
+        }
+      ]
+    },
+    {
+      "id": "radical-rex",
+      "content": "roms/Radical Rex (USA).chd",
+      "recording": "recordings/radical-rex.rfr",
+      "goal": "Cross the ledges and attack enemies with fire.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3363,
+          "label": "Rex breathes fire at the creature on the ledge."
+        }
+      ]
+    },
+    {
+      "id": "jaguar-xj220",
+      "content": "roms/Jaguar XJ220 (USA).chd",
+      "recording": "recordings/jaguar-xj220.rfr",
+      "goal": "Accelerate down the qualifying straight and steer into the bend.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3876,
+          "label": "The Jaguar speeds past the left-turn chevrons in qualifying."
+        }
+      ]
+    },
+    {
+      "id": "sega-classics",
+      "content": "roms/Sega Classics Arcade Collection (USA) (5-in-1).chd",
+      "recording": "recordings/sega-classics.rfr",
+      "goal": "Start Streets of Rage and fight through the first street.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4104,
+          "label": "A fighter flies backward outside the storefront in Streets of Rage."
+        }
+      ]
+    },
+    {
+      "id": "wild-woody",
+      "content": "roms/Wild Woody (USA).chd",
+      "recording": "recordings/wild-woody.rfr",
+      "goal": "Jump over the fires and explore the ship.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3477,
+          "label": "Woody jumps over the flames on the wooden deck."
+        }
+      ]
+    },
+    {
+      "id": "cliffhanger",
+      "content": "roms/Cliffhanger (USA).chd",
+      "recording": "recordings/cliffhanger.rfr",
+      "goal": "Fight through the attackers on the snowy path.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2964,
+          "label": "The green-clad attacker falls backward onto the snow."
+        }
+      ]
+    },
+    {
+      "id": "novastorm",
+      "content": "roms/Novastorm (USA).chd",
+      "recording": "recordings/novastorm.rfr",
+      "goal": "Steer over the lava and fire at the approaching enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5928,
+          "label": "The ship banks right over the lava as a yellow blast appears to the left."
+        }
+      ]
+    },
+    {
+      "id": "road-rash",
+      "content": "roms/Road Rash (USA).chd",
+      "recording": "recordings/road-rash.rfr",
+      "goal": "Accelerate past the starting line and steer through the pack of riders.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3705,
+          "label": "The rider flies off the motorcycle onto the grass beside the road."
+        }
+      ]
+    },
+    {
+      "id": "bc-racers",
+      "content": "roms/BC Racers (USA).chd",
+      "recording": "recordings/bc-racers.rfr",
+      "goal": "Overtake rivals and stay on the road through the first bends.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4047,
+          "label": "The racer moves into seventh as dust rises on the road."
+        }
+      ]
+    },
+    {
+      "id": "shadow-of-the-beast",
+      "content": "roms/Shadow of the Beast II (USA).chd",
+      "recording": "recordings/shadow-of-the-beast.rfr",
+      "goal": "Move past the forest enemies and descend into the rocks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4674,
+          "label": "The player descends the rope between the rocks."
+        }
+      ]
+    },
+    {
+      "id": "soulstar",
+      "content": "roms/SoulStar (USA).chd",
+      "recording": "recordings/soulstar.rfr",
+      "goal": "Maneuver the ship around the enemies in orbit while firing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4104,
+          "label": "The ship veers to the right edge past an orange enemy craft."
+        }
+      ]
+    },
+    {
+      "id": "wwf",
+      "content": "roms/WWF - Rage in the Cage (USA).chd",
+      "recording": "recordings/wwf.rfr",
+      "goal": "Close in on the opposing wrestler and grapple in the ring.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6954,
+          "label": "The wrestler in blue goes airborne in a throw at center ring."
+        }
+      ]
+    },
+    {
+      "id": "batman-and-robin",
+      "content": "roms/Adventures of Batman and Robin, The (USA).chd",
+      "recording": "recordings/batman-and-robin.rfr",
+      "goal": "Steer the Batmobile through city traffic before the timer runs out.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4225,
+          "label": "The Batmobile swerves onto the left sidewalk alongside traffic."
+        }
+      ]
+    },
+    {
+      "id": "flashback",
+      "content": "roms/Flashback - The Quest for Identity (USA).chd",
+      "recording": "recordings/flashback.rfr",
+      "goal": "Move through the jungle and jump or climb between ledges.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 7085,
+          "label": "Conrad drops off the left side of the railed platform onto the lower ledge."
+        }
+      ]
+    }
+  ],
+  "firmware": {
+    "bios_CD_U.bin": {
+      "blake3": "9add4f4134c75f2ef77047afc686b2ec5b8ba333afcceeb839b5db956a02db8b",
+      "size": 131072
+    }
+  }
+}

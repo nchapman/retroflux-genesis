@@ -1,0 +1,543 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=sg-1000",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "star-jacker",
+      "content": "roms/Star Jacker (Japan, Europe) (En) (Rev 2).sg.zst",
+      "recording": "recordings/star-jacker.rfr",
+      "goal": "Fly the four-ship squadron around the screen, fire missiles at incoming UFOs, and bomb ground targets while keeping at least one ship alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1025,
+          "label": "The squadron has banked to the right of the blue structure with the ships trailing diagonally."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "wonder-boy",
+      "content": "roms/Wonder Boy (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/wonder-boy.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1102,
+          "label": "The player runs right toward a snail between the trees."
+        }
+      ]
+    },
+    {
+      "id": "flicky",
+      "content": "roms/Flicky (Japan, New Zealand) (Ja).sg.zst",
+      "recording": "recordings/flicky.rfr",
+      "goal": "Stay alive as Flicky: run along the platforms, touch nearby yellow Chirps so they follow you, and avoid Tiger the Cat while you learn to hop past him.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 546,
+          "label": "Flicky jumps between platforms with a chick following."
+        }
+      ]
+    },
+    {
+      "id": "bank-panic",
+      "content": "roms/Bank Panic (Japan).sg.zst",
+      "recording": "recordings/bank-panic.rfr",
+      "goal": "Keep the timer alive: left/right scroll the view to the doors, then shoot armed robbers and spare civilians to collect their deposit and survive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1617,
+          "label": "The player scrolls right past the numbered bank doors."
+        }
+      ]
+    },
+    {
+      "id": "hang-on-ii",
+      "content": "roms/Hang On II (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/hang-on-ii.rfr",
+      "goal": "Drive past the starting line and steer around bends. Hold the accelerator to build speed.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1711,
+          "label": "The bike is leaning into the bend behind two other riders."
+        }
+      ]
+    },
+    {
+      "id": "bomb-jack",
+      "content": "roms/Bomb Jack (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/bomb-jack.rfr",
+      "goal": "Stay aloft and grab the bombs on platforms while keeping clear of moving enemies; collect at least one bomb to keep the run going.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 672,
+          "label": "Jack jumps up to the bombs above the left platform."
+        }
+      ]
+    },
+    {
+      "id": "zaxxon",
+      "content": "roms/Zaxxon (Japan).sg.zst",
+      "recording": "recordings/zaxxon.rfr",
+      "goal": "Stay alive in the isometric base: steer the ship with left/right and adjust altitude with up/down while firing at nearby enemies and oil tanks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1134,
+          "label": "The fighter banks right toward the fortress wall."
+        }
+      ]
+    },
+    {
+      "id": "doki-doki-penguin-land",
+      "content": "roms/Doki Doki Penguin Land (Japan).sg.zst",
+      "recording": "recordings/doki-doki-penguin-land.rfr",
+      "goal": "Stay alive and guide the nearby egg safely: move beside it to push it, jump over it, or dig through the blocks around it while avoiding hazards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1491,
+          "label": "The penguin pushes the egg toward the right wall."
+        }
+      ]
+    },
+    {
+      "id": "champion-boxing",
+      "content": "roms/Champion Boxing (Japan, New Zealand) (Ja).sg.zst",
+      "recording": "recordings/champion-boxing.rfr",
+      "goal": "Approach the opponent, land attacks and keep fighting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1711,
+          "label": "The boxers are exchanging punches on the right side of the ring."
+        }
+      ]
+    },
+    {
+      "id": "elevator-action",
+      "content": "roms/Elevator Action (Japan).sg.zst",
+      "recording": "recordings/elevator-action.rfr",
+      "goal": "Stay alive inside the building: walk the floors, ride elevators, duck or jump to avoid enemy shots, and shoot agents near you while heading for the next floor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1344,
+          "label": "The agent rides the elevator down to the next floor."
+        }
+      ]
+    },
+    {
+      "id": "gulkave",
+      "content": "roms/Gulkave (Japan).sg.zst",
+      "recording": "recordings/gulkave.rfr",
+      "goal": "Steer your ship with the d-pad and hold your fire button to strafe enemies; dodge incoming shots, collect numbered power-up items to raise firepower, and keep your barrier and lives intact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1554,
+          "label": "The ship fires across the screen beneath a wave of green enemies."
+        }
+      ]
+    },
+    {
+      "id": "girls-garden",
+      "content": "roms/Girl's Garden (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/girls-garden.rfr",
+      "goal": "Stay near the starting house by walking over the overhead field with the d-pad, avoiding bears, water and stumps, and drop honey with a! or b! when a bear approaches.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 819,
+          "label": "The girl moves down beside the house toward a flower."
+        }
+      ]
+    },
+    {
+      "id": "monaco-gp",
+      "content": "roms/Monaco GP (Japan, Europe) (Ja) (Rev 2).sg.zst",
+      "recording": "recordings/monaco-gp.rfr",
+      "goal": "Keep your car alive on the road and stay in control by steering, adjusting speed, and jumping hazards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 882,
+          "label": "The red car races along the right side of the road with a blue car ahead."
+        }
+      ]
+    },
+    {
+      "id": "choplifter",
+      "content": "roms/Choplifter (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/choplifter.rfr",
+      "goal": "Keep the helicopter airborne and stay alive near your base while hovering, turning between front and side views, and firing at visible enemy vehicles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 420,
+          "label": "The helicopter climbs high above the landing pad."
+        }
+      ]
+    },
+    {
+      "id": "congo-bongo",
+      "content": "roms/Congo Bongo (Japan, Europe, Australia, New Zealand) (En) (Rev 1).sg.zst",
+      "recording": "recordings/congo-bongo.rfr",
+      "goal": "Keep the hunter safe on the starting path by moving away from obstacles and jumping gaps; stay on solid ground.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1596,
+          "label": "The explorer moves up the left side beside the waterfall."
+        }
+      ]
+    },
+    {
+      "id": "sega-flipper",
+      "content": "roms/Sega Flipper (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/sega-flipper.rfr",
+      "goal": "Keep the ball in play: press b! for the left flipper and a! for the right flipper when the ball nears them, then launch again with b! after each drain.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1218,
+          "label": "The launched ball drops toward the left flipper."
+        }
+      ]
+    },
+    {
+      "id": "lode-runner",
+      "content": "roms/Lode Runner (Japan, Europe, Australia) (En).sg.zst",
+      "recording": "recordings/lode-runner.rfr",
+      "goal": "Move along platforms, climb ladders, and dig beside cracked brick to survive guards, collect nearby gold, and climb the ladder that appears.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1239,
+          "label": "The runner crosses the bottom corridor with a guard behind him."
+        }
+      ]
+    },
+    {
+      "id": "sega-galaga",
+      "content": "roms/Sega-Galaga (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/sega-galaga.rfr",
+      "goal": "Keep your ship alive at the bottom of the screen by sliding left and right to dodge bullets and diving aliens, while firing to hit the formation above you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1617,
+          "label": "The fighter fires upward at the alien formation."
+        }
+      ]
+    },
+    {
+      "id": "ninja-princess",
+      "content": "roms/Ninja Princess (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/ninja-princess.rfr",
+      "goal": "Walk around the visible stage, avoid enemy attacks and shoot projectiles. Stay alive and keep control of the princess.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 735,
+          "label": "The princess moves left past a black-clad ninja."
+        }
+      ]
+    },
+    {
+      "id": "hero",
+      "content": "roms/H.E.R.O. (Japan).sg.zst",
+      "recording": "recordings/hero.rfr",
+      "goal": "Move around the visible mine shaft, stay clear of dangerous creatures and lava, and interact with nearby hazards by flying or using your laser.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1344,
+          "label": "The hero descends through the opening in the cave floor."
+        }
+      ]
+    },
+    {
+      "id": "q-bert",
+      "content": "roms/Q-bert (Japan) (Othello Multivision).sg.zst",
+      "recording": "recordings/q-bert.rfr",
+      "goal": "Change several cube colors while avoiding enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1501,
+          "label": "Q*bert has turned a path down the right side of the pyramid yellow."
+        }
+      ]
+    },
+    {
+      "id": "dragon-wang",
+      "content": "roms/Dragon Wang (Japan) (Rev 1).sg.zst",
+      "recording": "recordings/dragon-wang.rfr",
+      "goal": "Walk the dungeon, kick nearby enemies or walls, jump gaps with up, crouch under attacks with down, and grab keys to refill health.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1344,
+          "label": "The fighter trades blows with an enemy in the corridor."
+        }
+      ]
+    },
+    {
+      "id": "star-force",
+      "content": "roms/Star Force (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/star-force.rfr",
+      "goal": "Fire immediately and weave left/right to stay alive and interact with enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1155,
+          "label": "The ship fires upward beneath a cluster of explosions."
+        }
+      ]
+    },
+    {
+      "id": "chackn-pop",
+      "content": "roms/Chack'n Pop (Japan).sg.zst",
+      "recording": "recordings/chackn-pop.rfr",
+      "goal": "Walk around the maze and throw a low bomb at a nearby egg, wall, or cage while staying clear of the blast smoke and monsters.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1512,
+          "label": "Chack’n hangs upside down beneath an upper platform."
+        }
+      ]
+    },
+    {
+      "id": "soukoban",
+      "content": "roms/Soukoban (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/soukoban.rfr",
+      "goal": "Stay alive in the warehouse by moving the worker onto open floor and pushing a box one tile; keep the worker and every box on open tiles so you can keep interacting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 504,
+          "label": "The worker has pushed a crate left against another crate."
+        }
+      ]
+    },
+    {
+      "id": "exerion",
+      "content": "roms/Exerion (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/exerion.rfr",
+      "goal": "Move, dodge and fire at enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1276,
+          "label": "The ship is firing upward toward the diving formation with 400 points."
+        }
+      ]
+    },
+    {
+      "id": "pitfall-ii-the-lost-caverns",
+      "content": "roms/Pitfall II - The Lost Caverns (Japan) (Rev 1).sg.zst",
+      "recording": "recordings/pitfall-ii-the-lost-caverns.rfr",
+      "goal": "Stay alive on the nearby ledges and interact with ladders, swinging vines, and ropes by moving or jumping.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 567,
+          "label": "The explorer jumps beside the left tree near the pit."
+        }
+      ]
+    },
+    {
+      "id": "pacar",
+      "content": "roms/Pacar (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/pacar.rfr",
+      "goal": "Drive the green car around the looping road maze, collect nearby red dots for points, and avoid blue and red enemy cars while keeping at least one life.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 567,
+          "label": "The green car clears dots along the bottom lane."
+        }
+      ]
+    },
+    {
+      "id": "zoom-909",
+      "content": "roms/Zoom 909 (Japan).sg.zst",
+      "recording": "recordings/zoom-909.rfr",
+      "goal": "Stay alive on the first playfield: steer and fire to avoid obstacles and enemies while your energy holds out.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1344,
+          "label": "The ship banks to the right side of the tunnel."
+        }
+      ]
+    },
+    {
+      "id": "c-so",
+      "content": "roms/C_So! (Japan).sg.zst",
+      "recording": "recordings/c-so.rfr",
+      "goal": "Stay alive by jumping between see-saws and grabbing visible fruit on the fixed single-screen stage, using each see-saw to flip nearby enemies into the air.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 294,
+          "label": "The cyan character runs off the right end of the upper platform."
+        }
+      ]
+    },
+    {
+      "id": "hyper-sports",
+      "content": "roms/Hyper Sports (Japan).sg.zst",
+      "recording": "recordings/hyper-sports.rfr",
+      "goal": "As the diver, time a! at each board landing and press left or right in the air to start a somersault, staying upright enough to enter cleanly.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1176,
+          "label": "The diver curls into a tuck beyond the end of the springboard."
+        }
+      ]
+    },
+    {
+      "id": "borderline",
+      "content": "roms/Borderline (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/borderline.rfr",
+      "goal": "Keep your jeep alive on the scrolling road: dodge missiles and walls, and shoot the threats around you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 588,
+          "label": "The red vehicle drives up the tree-lined road."
+        }
+      ]
+    },
+    {
+      "id": "space-invaders",
+      "content": "roms/Space Invaders (Japan).sg.zst",
+      "recording": "recordings/space-invaders.rfr",
+      "goal": "Move your cannon along the bottom and shoot the descending aliens while avoiding their bombs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1155,
+          "label": "The cyan cannon moves right under the fourth shield."
+        }
+      ]
+    },
+    {
+      "id": "the-castle",
+      "content": "roms/Castle, The (Japan).sg.zst",
+      "recording": "recordings/the-castle.rfr",
+      "goal": "Move through the room, jump onto ledges, and push blocks toward enemies to open a safe path and keep moving.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 546,
+          "label": "The red character jumps toward the locked door on the bottom floor."
+        }
+      ]
+    },
+    {
+      "id": "zippy-race",
+      "content": "roms/Zippy Race (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/zippy-race.rfr",
+      "goal": "Keep the motorcycle moving, steer around traffic and roadside obstacles, and collect fuel cans you can see ahead before the fuel gauge runs out.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1995,
+          "label": "The motorcycle leans left as the road curves past a blue car."
+        }
+      ]
+    },
+    {
+      "id": "sindbad-mystery",
+      "content": "roms/Sindbad Mystery (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/sindbad-mystery.rfr",
+      "goal": "Use the controls to make progress in the first playable stage, not just select a game or move a menu cursor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "Sindbad has moved into the upper corridor above a black enemy."
+        }
+      ]
+    },
+    {
+      "id": "drol",
+      "content": "roms/Drol (Japan, Australia) (Ja).sg.zst",
+      "recording": "recordings/drol.rfr",
+      "goal": "Hover near a visible wall or floor, shoot the nearest hazard, and stay in the room without letting anything touch the robot.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2646,
+          "label": "The blue character fires a round shot to the right as a white creature approaches from the left."
+        }
+      ]
+    },
+    {
+      "id": "n-sub",
+      "content": "roms/N-Sub (Japan, Europe, Australia, New Zealand) (Ja).sg.zst",
+      "recording": "recordings/n-sub.rfr",
+      "goal": "Steer the submarine to dodge enemy fire and fire torpedoes at nearby visible warships to keep playing and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2660,
+          "label": "The cyan submarine has moved left from the right edge below the red submarine."
+        }
+      ]
+    },
+    {
+      "id": "pop-flamer",
+      "content": "roms/Pop Flamer (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/pop-flamer.rfr",
+      "goal": "Explore the maze, pop balloons by moving into them, burn nearby monsters with your flame, and avoid contact damage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1638,
+          "label": "The mouse is on the lower platform with 200 points beneath the red balloons."
+        }
+      ]
+    },
+    {
+      "id": "orguss",
+      "content": "roms/Orguss (Japan, Europe, Australia, New Zealand) (En).sg.zst",
+      "recording": "recordings/orguss.rfr",
+      "goal": "Stay alive and keep shooting en route: clear a nearby target or turret while dodging, not finishing the round.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2660,
+          "label": "The player is flying above the mountains with 200 points as a red enemy approaches."
+        }
+      ]
+    }
+  ]
+}

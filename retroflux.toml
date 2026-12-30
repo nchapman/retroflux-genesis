@@ -38,6 +38,61 @@ content = "Sega Genesis"
 presets = "suites/gameplay/presets/genesis.json"
 player = "model"
 
+# Replay-only profiles. Keep the original suites' settings unchanged.
+[modes.gg-native]
+content = "Game Gear"
+candidate_options = ["retroflux_genesis_region=usa", "retroflux_genesis_system=gg"]
+
+[modes.sg1000]
+content = "SG-1000"
+candidate_options = [
+    "retroflux_genesis_region=usa",
+    "retroflux_genesis_system=sg-1000",
+    "retroflux_genesis_sms_fm=disabled",
+]
+
+[modes.segacd]
+content = "Sega CD"
+candidate_options = [
+    "retroflux_genesis_region=usa",
+    "retroflux_genesis_audio_filter=disabled",
+]
+
+[suites.shared-genesis]
+mode = "genesis"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-genesis.json"
+pins = "suites/gameplay/acceptance/shared-genesis.sha256"
+workspace = "gameplay/shared-genesis"
+
+[suites.shared-sms]
+mode = "sms"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-sms.json"
+pins = "suites/gameplay/acceptance/shared-sms.sha256"
+workspace = "gameplay/shared-sms"
+
+[suites.shared-gg]
+mode = "gg-native"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-gg.json"
+pins = "suites/gameplay/acceptance/shared-gg.sha256"
+workspace = "gameplay/shared-gg"
+
+[suites.shared-sg1000]
+mode = "sg1000"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-sg1000.json"
+pins = "suites/gameplay/acceptance/shared-sg1000.sha256"
+workspace = "gameplay/shared-sg1000"
+
+[suites.shared-segacd]
+mode = "segacd"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-segacd.json"
+pins = "suites/gameplay/acceptance/shared-segacd.sha256"
+workspace = "gameplay/shared-segacd"
+
 [suites.sms]
 mode = "sms"
 group = "acceptance"

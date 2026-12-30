@@ -1,0 +1,803 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=game gear",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "sonic-gg",
+      "content": "roms/Sonic The Hedgehog (Japan, USA) (En).gg.zst",
+      "recording": "recordings/sonic-gg.rfr",
+      "goal": "Stay alive nearby: move along the starting ground, grab rings to stay protected, and interact with the ground, springs, or rings without needing to finish the zone.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1875,
+          "label": "Sonic rolls into a dip with six rings beside a totem pole."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "ristar-gg",
+      "content": "roms/Ristar (World).gg.zst",
+      "recording": "recordings/ristar-gg.rfr",
+      "goal": "From the first ground area, move with left/right and jump over hazards while staying on solid ground. Grab a nearby enemy with b! for a safe interaction or smash it to stay alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3240,
+          "label": "Ristar climbs the handholds on the side of a grassy cliff."
+        }
+      ]
+    },
+    {
+      "id": "deep-duck-trouble-starring-donald-duck-gg",
+      "content": "roms/Deep Duck Trouble Starring Donald Duck (USA, Europe).gg.zst",
+      "recording": "recordings/deep-duck-trouble-starring-donald-duck-gg.rfr",
+      "goal": "Walk right along the stage, dodge or stomp nearby enemies, and kick a crate or chest with b! to see items pop out.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2288,
+          "label": "Donald jumps across a gap toward a ledge with a crate."
+        }
+      ]
+    },
+    {
+      "id": "triple-trouble-gg",
+      "content": "roms/Sonic The Hedgehog - Triple Trouble (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/triple-trouble-gg.rfr",
+      "goal": "Move right and interact with visible enemies and objects to keep going without losing rings or a life.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2288,
+          "label": "Sonic rolls up the left side of a wooden loop."
+        }
+      ]
+    },
+    {
+      "id": "cool-spot-gg",
+      "content": "roms/Cool Spot (USA).gg.zst",
+      "recording": "recordings/cool-spot-gg.rfr",
+      "goal": "Survive on the nearby platforms while moving and shooting; collect Cool Points and avoid enemies to keep playing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2808,
+          "label": "Spot jumps over a shell on the sandy slope."
+        }
+      ]
+    },
+    {
+      "id": "lion-king-the-gg",
+      "content": "roms/Lion King, The (USA).gg.zst",
+      "recording": "recordings/lion-king-the-gg.rfr",
+      "goal": "Stay alive in the first level, your home among the trees, by moving toward nearby bugs and trees and swiping safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2132,
+          "label": "Simba runs right beneath the leafy canopy."
+        }
+      ]
+    },
+    {
+      "id": "coca-cola-kid-gg",
+      "content": "roms/Coca-Cola Kid (Japan).gg.zst",
+      "recording": "recordings/coca-cola-kid-gg.rfr",
+      "goal": "Move right down the street past enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2295,
+          "label": "The kid has climbed the stairs to the upper pavement."
+        }
+      ]
+    },
+    {
+      "id": "legend-illusion-gg",
+      "content": "roms/Legend of Illusion Starring Mickey Mouse (USA, Europe).gg.zst",
+      "recording": "recordings/legend-illusion-gg.rfr",
+      "goal": "Stay near crates or switches, watch the Power Gauge, and reach a visible switch to pull or push it with b!.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3240,
+          "label": "Mickey runs right past the windows of a snowy village house."
+        }
+      ]
+    },
+    {
+      "id": "aladdin-gg",
+      "content": "roms/Aladdin (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/aladdin-gg.rfr",
+      "goal": "Move along the market street, dodge rolling hazards, and grab food to keep Aladdin alive and interacting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1950,
+          "label": "Aladdin runs past a market stall with guards close behind."
+        }
+      ]
+    },
+    {
+      "id": "tempo-jr-gg",
+      "content": "roms/Tempo Jr. (World).gg.zst",
+      "recording": "recordings/tempo-jr-gg.rfr",
+      "goal": "Move, jump, glide and snap notes to stay alive, collect musical notes and interact with enemies to keep your strength gauge full.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2262,
+          "label": "Tempo drops beside a brick wall toward a narrow ledge."
+        }
+      ]
+    },
+    {
+      "id": "revenge-of-drancon-gg",
+      "content": "roms/Revenge of Drancon (USA, Brazil) (En).gg.zst",
+      "recording": "recordings/revenge-of-drancon-gg.rfr",
+      "goal": "Move along the visible opening ground, throw axes at nearby hazards, and jump over low obstacles while preserving the vitality bar.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1326,
+          "label": "The hero jumps over a red snail in the forest."
+        }
+      ]
+    },
+    {
+      "id": "aleste-gg",
+      "content": "roms/GG Aleste (Japan) (En).gg.zst",
+      "recording": "recordings/aleste-gg.rfr",
+      "goal": "Survive by moving the ship around the lower screen and firing to hit nearby enemies while collecting floating power and weapon capsules; stay alive long enough to keep playing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1040,
+          "label": "The ship moves left over the green terrain between incoming shots."
+        }
+      ]
+    },
+    {
+      "id": "fantasy-zone-gg",
+      "content": "roms/Fantasy Zone (USA, Brazil) (En).gg.zst",
+      "recording": "recordings/fantasy-zone-gg.rfr",
+      "goal": "Fly Opa-Opa Jr. around the visible zone, shoot nearby enemies, and collect their coins to stay alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2600,
+          "label": "The ship flies right past the tall orange columns."
+        }
+      ]
+    },
+    {
+      "id": "space-harrier-gg",
+      "content": "roms/Space Harrier (World).gg.zst",
+      "recording": "recordings/space-harrier-gg.rfr",
+      "goal": "Move the visible player character around the screen and fire to destroy nearby enemies while avoiding incoming shots and obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 988,
+          "label": "Harrier fires at flying enemies as an explosion blooms on the left."
+        }
+      ]
+    },
+    {
+      "id": "galaga-2-gg",
+      "content": "roms/Galaga 2 (Europe).gg.zst",
+      "recording": "recordings/galaga-2-gg.rfr",
+      "goal": "Stay near the bottom, slide left or right to dodge enemy shots and diving ships, and press b! to shoot the nearest formation to keep clearing waves.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2288,
+          "label": "The fighter fires upward at the alien formation with 2270 points."
+        }
+      ]
+    },
+    {
+      "id": "power-strike-2-gg",
+      "content": "roms/Power Strike II (Japan, Europe) (En).gg.zst",
+      "recording": "recordings/power-strike-2-gg.rfr",
+      "goal": "Move the plane and shoot enemy planes.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1530,
+          "label": "The plane fires between two explosions with 3160 points."
+        }
+      ]
+    },
+    {
+      "id": "aerial-assault-gg",
+      "content": "roms/Aerial Assault (World) (Rev 1).gg.zst",
+      "recording": "recordings/aerial-assault-gg.rfr",
+      "goal": "Fly the Freedom Fighter jet, shoot incoming enemies to stay alive, dodge their fire, and collect Power items dropped on screen to strengthen your weapon.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1638,
+          "label": "The jet fires across the skyline at approaching aircraft."
+        }
+      ]
+    },
+    {
+      "id": "panzer-dragoon-mini-gg",
+      "content": "roms/Panzer Dragoon Mini (Japan).gg.zst",
+      "recording": "recordings/panzer-dragoon-mini-gg.rfr",
+      "goal": "Keep the dragon's life gauge from emptying: move the dragon and aim with the D-pad, and defeat oncoming enemies with shots or lock-on volleys.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1482,
+          "label": "The rider steers to the far right over the sea beneath the approaching flyers."
+        }
+      ]
+    },
+    {
+      "id": "halley-wars-gg",
+      "content": "roms/Halley Wars (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/halley-wars-gg.rfr",
+      "goal": "Fly your spacecraft while it is under your control and shoot enemies without taking a hit; just stay alive and keep firing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2054,
+          "label": "The ship fires green shots between two enemy craft as the score reaches 300."
+        }
+      ]
+    },
+    {
+      "id": "pac-man-gg",
+      "content": "roms/Pac-Man (USA).gg.zst",
+      "recording": "recordings/pac-man-gg.rfr",
+      "goal": "Keep Pac-Man moving through the maze to eat food dots and grab a Power Pellet for a moment of safety, surviving by staying clear of ghosts.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 910,
+          "label": "Pac-Man has cleared a trail of dots along the left side of the maze."
+        }
+      ]
+    },
+    {
+      "id": "bubble-bobble-gg",
+      "content": "roms/Bubble Bobble (USA).gg.zst",
+      "recording": "recordings/bubble-bobble-gg.rfr",
+      "goal": "Stay alive nearby: walk, jump, and blow bubbles to block or pop threats without falling into gaps.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1482,
+          "label": "The green dinosaur has crossed the bottom platform to the far right."
+        }
+      ]
+    },
+    {
+      "id": "mappy-gg",
+      "content": "roms/Mappy (Japan).gg.zst",
+      "recording": "recordings/mappy-gg.rfr",
+      "goal": "Stay alive by moving along platforms, bounce on trampolines to change floors, and open doors to stun or blast nearby cats while collecting visible treasure.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 442,
+          "label": "Mappy collects an item on the bottom floor and a point bonus appears."
+        }
+      ]
+    },
+    {
+      "id": "pengo-gg",
+      "content": "roms/Pengo (Europe).gg.zst",
+      "recording": "recordings/pengo-gg.rfr",
+      "goal": "Stay alive in the visible ice maze: keep moving and push nearby ice blocks to interact with the board.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1196,
+          "label": "Pengo moves along the bottom corridor beneath the ice blocks."
+        }
+      ]
+    },
+    {
+      "id": "marble-madness-gg",
+      "content": "roms/Marble Madness (USA, Europe).gg.zst",
+      "recording": "recordings/marble-madness-gg.rfr",
+      "goal": "Keep your marble alive on the nearby isometric course by steering it around hazards and collecting the visible pieces before the timer runs out.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 520,
+          "label": "The blue marble rolls down and left toward the edge of the checkered track."
+        }
+      ]
+    },
+    {
+      "id": "paperboy-gg",
+      "content": "roms/Paperboy (USA, Europe).gg.zst",
+      "recording": "recordings/paperboy-gg.rfr",
+      "goal": "Just stay alive and interact: accelerate and steer the bike along the street, avoid curbs, traffic, dogs and obstacles, and use a throw to hit a subscriber's blue house.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1196,
+          "label": "The cyclist rides past a driveway with a dog and the score reads 200."
+        }
+      ]
+    },
+    {
+      "id": "bust-a-move-gg",
+      "content": "roms/Bust-A-Move (USA).gg.zst",
+      "recording": "recordings/bust-a-move-gg.rfr",
+      "goal": "Stay alive by aiming and shooting bubbles to make matches before the ceiling pushes the stack across the bottom line.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3240,
+          "label": "A green bubble is attached on the right side of the cluster and the score is 50."
+        }
+      ]
+    },
+    {
+      "id": "popils-gg",
+      "content": "roms/Magical Puzzle Popils (World) (En,Ja).gg.zst",
+      "recording": "recordings/popils-gg.rfr",
+      "goal": "Stay alive and interact: walk to a nearby block and punch it, watching the blocks fall, without touching enemies or spikes.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2080,
+          "label": "The lower-left blocks break away from the tower as green numbers appear."
+        }
+      ]
+    },
+    {
+      "id": "factory-panic-gg",
+      "content": "roms/Factory Panic (Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/factory-panic-gg.rfr",
+      "goal": "Stay alive while delivering the correct goods: move around the factory floor, step on colored switches or place bridges, and scream at nearby guards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2366,
+          "label": "The player runs left along the upper walkway toward the guard."
+        }
+      ]
+    },
+    {
+      "id": "dr-robotniks-mean-bean-machine-gg",
+      "content": "roms/Dr. Robotnik's Mean Bean Machine (USA, Europe).gg.zst",
+      "recording": "recordings/dr-robotniks-mean-bean-machine-gg.rfr",
+      "goal": "Keep your well from filling to the top by matching beans while the opponent's beans drop; survive and keep playing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2964,
+          "label": "The green and yellow beans are stacked in the far-left column."
+        }
+      ]
+    },
+    {
+      "id": "baku-baku-gg",
+      "content": "roms/Baku Baku (USA).gg.zst",
+      "recording": "recordings/baku-baku-gg.rfr",
+      "goal": "Stay alive by clearing pairs and dropping blocks without stacking to the top; keep at least one animal-food match on your board.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2262,
+          "label": "A second pair lands on top of the two carrots."
+        }
+      ]
+    },
+    {
+      "id": "klax-gg",
+      "content": "roms/KLAX (USA, Europe).gg.zst",
+      "recording": "recordings/klax-gg.rfr",
+      "goal": "Catch and stack tiles of the same color.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4200,
+          "label": "Two blue tiles are stacked on the left above a green tile."
+        }
+      ]
+    },
+    {
+      "id": "outrun-gg",
+      "content": "roms/OutRun (Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/outrun-gg.rfr",
+      "goal": "Keep the car moving and steer left or right to dodge nearby traffic and stay on the road.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1404,
+          "label": "The red car accelerates between the palm trees."
+        }
+      ]
+    },
+    {
+      "id": "drift-2-gg",
+      "content": "roms/Sonic Drift 2 (World).gg.zst",
+      "recording": "recordings/drift-2-gg.rfr",
+      "goal": "Drive and steer around bends.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4251,
+          "label": "Sonic is steering off the left side of the bend onto grass."
+        }
+      ]
+    },
+    {
+      "id": "micro-machines-gg",
+      "content": "roms/Micro Machines (USA, Europe).gg.zst",
+      "recording": "recordings/micro-machines-gg.rfr",
+      "goal": "Drive around obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "The blue car has turned sideways past the white line below the bonus marker."
+        }
+      ]
+    },
+    {
+      "id": "road-rash-gg",
+      "content": "roms/Road Rash (USA).gg.zst",
+      "recording": "recordings/road-rash-gg.rfr",
+      "goal": "Drive down the road after the pack.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4816,
+          "label": "The rider leans into a left turn on the country road."
+        }
+      ]
+    },
+    {
+      "id": "gp-rider-gg",
+      "content": "roms/GP Rider (World).gg.zst",
+      "recording": "recordings/gp-rider-gg.rfr",
+      "goal": "Keep your rider upright on the visible road by steering around other bikes and braking before collisions; stay in the race as long as you can.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2626,
+          "label": "The motorcycle approaches a right-hand bend at 41 mph."
+        }
+      ]
+    },
+    {
+      "id": "shinobi-gg",
+      "content": "roms/Shinobi (World) (Rev A).gg.zst",
+      "recording": "recordings/shinobi-gg.rfr",
+      "goal": "Stay alive by walking, jumping and slashing nearby enemies while heading right; rescue the visible pink ninja by reaching her to add a second fighter.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 364,
+          "label": "The red ninja jumps over the water toward a floating log."
+        }
+      ]
+    },
+    {
+      "id": "ninja-gaiden-gg",
+      "content": "roms/Ninja Gaiden (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/ninja-gaiden-gg.rfr",
+      "goal": "Stay onscreen and alive: move along the ground, slash or jump at enemies, and grab item containers before they vanish.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1300,
+          "label": "The ninja leaps right from the high ledge."
+        }
+      ]
+    },
+    {
+      "id": "streets-2-gg",
+      "content": "roms/Streets of Rage 2 (World).gg.zst",
+      "recording": "recordings/streets-2-gg.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3588,
+          "label": "The fighter strikes an opponent on the right side of the street."
+        }
+      ]
+    },
+    {
+      "id": "battletoads-gg",
+      "content": "roms/Battletoads (USA).gg.zst",
+      "recording": "recordings/battletoads-gg.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3132,
+          "label": "The toad has moved to the left edge of the rocky path with both pink enemies in pursuit."
+        }
+      ]
+    },
+    {
+      "id": "power-rangers-gg",
+      "content": "roms/Mighty Morphin Power Rangers (USA, Europe).gg.zst",
+      "recording": "recordings/power-rangers-gg.rfr",
+      "goal": "Stay alive and keep interacting: move around the arena, land hits on the nearby opponent, then jump or retreat to avoid damage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2860,
+          "label": "The Red Ranger punches the gray enemy."
+        }
+      ]
+    },
+    {
+      "id": "mortal-kombat-ii-gg",
+      "content": "roms/Mortal Kombat II (World).gg.zst",
+      "recording": "recordings/mortal-kombat-ii-gg.rfr",
+      "goal": "Stay in the fight, defend yourself, and attack or reposition to survive and keep interacting with the opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2626,
+          "label": "Liu Kang lands a high kick on Scorpion."
+        }
+      ]
+    },
+    {
+      "id": "fatal-fury-special-gg",
+      "content": "roms/Fatal Fury Special (USA).gg.zst",
+      "recording": "recordings/fatal-fury-special-gg.rfr",
+      "goal": "Approach the opponent, land attacks and keep fighting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3132,
+          "label": "The opponent is down on the street under the victory message."
+        }
+      ]
+    },
+    {
+      "id": "virtua-fighter-animation-gg",
+      "content": "roms/Virtua Fighter Animation (USA, Europe).gg.zst",
+      "recording": "recordings/virtua-fighter-animation-gg.rfr",
+      "goal": "Stay in the match and keep fighting: walk left/right to keep distance, guard when the CPU attacks, and punch or kick only from nearby range.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1664,
+          "label": "The blue fighter flies backward to the left after a kick."
+        }
+      ]
+    },
+    {
+      "id": "gunstar-heroes-gg",
+      "content": "roms/Gunstar Heroes (Japan).gg.zst",
+      "recording": "recordings/gunstar-heroes-gg.rfr",
+      "goal": "Stay alive by grabbing the first heart you see and shooting the nearest enemy; just keep control and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3172,
+          "label": "The hero runs right across the field behind a stream of yellow shots."
+        }
+      ]
+    },
+    {
+      "id": "mega-man-gg",
+      "content": "roms/Mega Man (USA).gg.zst",
+      "recording": "recordings/mega-man-gg.rfr",
+      "goal": "Move through the stage shooting enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5712,
+          "label": "Mega Man fires at a hardhat enemy on the ledge to the right."
+        }
+      ]
+    },
+    {
+      "id": "super-smash-t-v-gg",
+      "content": "roms/Super Smash T.V. (World).gg.zst",
+      "recording": "recordings/super-smash-t-v-gg.rfr",
+      "goal": "Stay alive by moving around the visible arena and firing at nearby enemies and prizes you can reach.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2990,
+          "label": "The blue contestant fires right as green enemies close in."
+        }
+      ]
+    },
+    {
+      "id": "popeye-no-beach-volleyball-gg",
+      "content": "roms/Popeye no Beach Volleyball (Japan).gg.zst",
+      "recording": "recordings/popeye-no-beach-volleyball-gg.rfr",
+      "goal": "Use the controls to make progress in the first playable stage, not just select a game or move a menu cursor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 812,
+          "label": "Popeye jumps above the ball during the first serve on the left edge of the court."
+        }
+      ]
+    },
+    {
+      "id": "ecco-the-dolphin-gg",
+      "content": "roms/Ecco The Dolphin (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/ecco-the-dolphin-gg.rfr",
+      "goal": "Swim through the open water, surface for air, and use sonar or charge on nearby fish, crystals and ledges.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2834,
+          "label": "Ecco has swum up beneath the surface with a fish below."
+        }
+      ]
+    },
+    {
+      "id": "woody-pop-gg",
+      "content": "roms/Woody Pop (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/woody-pop-gg.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 870,
+          "label": "The paddle has moved left from the right wall as the ball travels toward the bricks."
+        }
+      ]
+    },
+    {
+      "id": "dragon-crystal-gg",
+      "content": "roms/Dragon Crystal (USA, Europe).gg.zst",
+      "recording": "recordings/dragon-crystal-gg.rfr",
+      "goal": "Stay alive by walking and fighting on the visible floor near your starting tile; pick up items you stand on and use the status screen to equip or consume them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2418,
+          "label": "The hero is beside a pink item in a new clearing with a red enemy below."
+        }
+      ]
+    },
+    {
+      "id": "sonic-2-gg",
+      "content": "roms/Sonic The Hedgehog 2 (World).gg.zst",
+      "recording": "recordings/sonic-2-gg.rfr",
+      "goal": "Move right into the zone, grab the glowing rings along the path to stay alive, and spin-jump into nearby badniks to bounce them away.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3240,
+          "label": "Sonic has reached the mine cart with 19 rings."
+        }
+      ]
+    },
+    {
+      "id": "lucky-dime-caper-starring-donald-duck-the-gg",
+      "content": "roms/Lucky Dime Caper Starring Donald Duck, The (USA, Europe, Brazil) (En).gg.zst",
+      "recording": "recordings/lucky-dime-caper-starring-donald-duck-the-gg.rfr",
+      "goal": "Move Donald along the nearby ground, jump or duck to dodge danger, and hit enemies or barriers with your Hammer so you can stay alive and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2418,
+          "label": "Donald jumps beside the tree trunk in the first stage."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim-gg",
+      "content": "roms/Earthworm Jim (USA).gg.zst",
+      "recording": "recordings/earthworm-jim-gg.rfr",
+      "goal": "Take control of Jim; stay alive by moving, jumping and fighting, and interact with nearby items, foes and platforms such as whip hooks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2418,
+          "label": "Jim fires to the right up the junkyard slope."
+        }
+      ]
+    },
+    {
+      "id": "james-pond-ii-codename-robocod-gg",
+      "content": "roms/James Pond II - Codename RoboCod (USA).gg.zst",
+      "recording": "recordings/james-pond-ii-codename-robocod-gg.rfr",
+      "goal": "Move along the nearby platform, jump onto the first meanies or botch them, and stretch to higher ledges to collect items.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1755,
+          "label": "RoboCod stretches upward toward the ceiling."
+        }
+      ]
+    },
+    {
+      "id": "desert-speedtrap-starring-road-runner-and-wile-e-coyote-gg",
+      "content": "roms/Desert Speedtrap Starring Road Runner and Wile E. Coyote (USA, Brazil) (En).gg.zst",
+      "recording": "recordings/desert-speedtrap-starring-road-runner-and-wile-e-coyote-gg.rfr",
+      "goal": "Stay alive and keep control: avoid hazards while collecting nearby stars and seed.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1458,
+          "label": "Road Runner races up a rocky slope."
+        }
+      ]
+    },
+    {
+      "id": "zool-ninja-of-the-nth-dimension-gg",
+      "content": "roms/Zool - Ninja of the 'Nth' Dimension (USA).gg.zst",
+      "recording": "recordings/zool-ninja-of-the-nth-dimension-gg.rfr",
+      "goal": "Stay on the visible starting platform, collect nearby items, and survive hazards while learning to move and attack safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2916,
+          "label": "Zool leaps high above the candy slope."
+        }
+      ]
+    },
+    {
+      "id": "tails-no-skypatrol-gg",
+      "content": "roms/Tails no Skypatrol (Japan).gg.zst",
+      "recording": "recordings/tails-no-skypatrol-gg.rfr",
+      "goal": "Stay alive by collecting nearby candy while flying and hitting visible enemies or pickups with the boomerang.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2700,
+          "label": "Tails flies upward over the grassy steps."
+        }
+      ]
+    },
+    {
+      "id": "super-space-invaders-gg",
+      "content": "roms/Super Space Invaders (USA, Europe).gg.zst",
+      "recording": "recordings/super-space-invaders-gg.rfr",
+      "goal": "Stay alive as the last defender by sliding your ship left and right beneath the falling aliens, firing at them and dodging their shots while the wave descends.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1809,
+          "label": "The cannon moves left as the score rises to 350."
+        }
+      ]
+    },
+    {
+      "id": "archer-macleans-dropzone-gg",
+      "content": "roms/Archer Maclean's Dropzone (Europe).gg.zst",
+      "recording": "recordings/archer-macleans-dropzone-gg.rfr",
+      "goal": "Stay alive over the outpost: fly, shoot incoming attackers, and keep interacting with the field set in front of you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3024,
+          "label": "The player is flying low over the orange terrain beneath a green enemy."
+        }
+      ]
+    }
+  ]
+}

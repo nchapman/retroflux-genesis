@@ -18,6 +18,10 @@ The starter bar and tone test the wiring, not the target hardware.
 
 - Run `mise run check` for ROM-free checks and `mise run lab -- suite list` to
   find existing suites. Reuse frozen inputs; replay needs no AI or saves.
+- `mise run verify` includes every [shared suite](suites/gameplay/README.md#shared-acceptance),
+  including SG-1000 and Sega CD. Rebuild with `mise run build:export`, then
+  reproduce with both IDs (titles repeat across locks):
+  `mise run lab -- --local retroflux.local.toml suite run --suite shared-segacd --case sonic-cd`.
 - If there’s no baseline, follow [gameplay verification](suites/gameplay/README.md).
   Pin one trusted reference build and mode. Use `suite generate` with the
   approved AI playtester (`--player model`). Project trials need `--endpoint`;

@@ -1,0 +1,803 @@
+{
+  "version": 1,
+  "reference_options": [
+    "genesis_plus_gx_system_hw=master system",
+    "genesis_plus_gx_region_detect=ntsc-u",
+    "genesis_plus_gx_vdp_mode=60hz",
+    "genesis_plus_gx_bios=disabled",
+    "genesis_plus_gx_ym2413=disabled",
+    "genesis_plus_gx_ym2612=mame (ym2612)",
+    "genesis_plus_gx_gg_extra=disabled",
+    "genesis_plus_gx_frameskip=disabled",
+    "genesis_plus_gx_overscan=disabled",
+    "genesis_plus_gx_audio_filter=disabled",
+    "genesis_plus_gx_no_sprite_limit=disabled",
+    "genesis_plus_gx_lcd_filter=disabled",
+    "genesis_plus_gx_blargg_ntsc_filter=disabled",
+    "genesis_plus_gx_enhanced_vscroll=disabled",
+    "genesis_plus_gx_lock_on=disabled"
+  ],
+  "cases": [
+    {
+      "id": "alex-kidd",
+      "content": "roms/Alex Kidd in Miracle World (USA, Europe, Brazil) (En) (Rev 1).sms.zst",
+      "recording": "recordings/alex-kidd.rfr",
+      "goal": "Stay safe on the first ledges, collect nearby money and items, and punch a nearby breakable block or rock to see the scene react.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3168,
+          "label": "Alex has descended to the lower right ledge beside a star block as birds cross the gap."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "sonic",
+      "content": "roms/Sonic The Hedgehog (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/sonic.rfr",
+      "goal": "Stay alive and interact in Green Hill Zone Act 1: collect nearby rings, jump on enemies, and keep moving so you can see Sonic respond on screen.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1275,
+          "label": "Sonic runs down a steep checkered slope with four rings."
+        }
+      ]
+    },
+    {
+      "id": "fantasy-zone",
+      "content": "roms/Fantasy Zone (World) (Rev 1).sms.zst",
+      "recording": "recordings/fantasy-zone.rfr",
+      "goal": "Fly Opa-Opa safely, shoot enemies and breakable bases to collect coins, and keep dodging enemy fire.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1575,
+          "label": "The ship flies right beneath a floating base beside a column of yellow enemies."
+        }
+      ]
+    },
+    {
+      "id": "enduro",
+      "content": "roms/Enduro Racer (Japan).sms.zst",
+      "recording": "recordings/enduro.rfr",
+      "goal": "Stay alive by steering along the visible track, avoiding obstacles and rivals while controlling your speed; the goal is simply to keep riding and reacting, not to finish.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3025,
+          "label": "The motorcycle advances under the start banner."
+        }
+      ]
+    },
+    {
+      "id": "shinobi",
+      "content": "roms/Shinobi (USA, Europe, Brazil) (En) (Rev 1).sms.zst",
+      "recording": "recordings/shinobi.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3588,
+          "label": "The ninja is on the upper walkway above a gunman by the yellow doorway."
+        }
+      ]
+    },
+    {
+      "id": "power-strike",
+      "content": "roms/Power Strike (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/power-strike.rfr",
+      "goal": "Fly the Power Strike jet while dodging enemy fire; press b! for regular shots and a! for a special weapon.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2225,
+          "label": "The fighter fires upward into a formation of enemy planes."
+        }
+      ]
+    },
+    {
+      "id": "out-run",
+      "content": "roms/OutRun (World).sms.zst",
+      "recording": "recordings/out-run.rfr",
+      "goal": "Stay on the road and keep driving: steer between traffic using left/right, hold a! to accelerate, and use up/down to change gears.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1600,
+          "label": "The red car takes the right side of the palm-lined highway."
+        }
+      ]
+    },
+    {
+      "id": "wonder-boy",
+      "content": "roms/Wonder Boy (USA, Europe, Brazil) (En) (Rev 1).sms.zst",
+      "recording": "recordings/wonder-boy.rfr",
+      "goal": "In this side-scrolling stage, move along the ground and throw hatchets to clear nearby enemies and obstacles while you survive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1925,
+          "label": "Wonder Boy jumps over a snail in the forest."
+        }
+      ]
+    },
+    {
+      "id": "bomber-raid",
+      "content": "roms/Bomber Raid (World).sms.zst",
+      "recording": "recordings/bomber-raid.rfr",
+      "goal": "Stay alive and interact by flying, shooting, and bombing while avoiding incoming fire and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2225,
+          "label": "The red plane flies to the right of a ship as enemy planes approach."
+        }
+      ]
+    },
+    {
+      "id": "double-dragon",
+      "content": "roms/Double Dragon (World).sms.zst",
+      "recording": "recordings/double-dragon.rfr",
+      "goal": "Move along the street, punch or kick nearby enemies, and pick up or use weapons on the ground to keep your health up.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2225,
+          "label": "The fighter moves right along the wall with three enemies in pursuit."
+        }
+      ]
+    },
+    {
+      "id": "psycho-fox",
+      "content": "roms/Psycho Fox (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/psycho-fox.rfr",
+      "goal": "Run and jump along the ground, staying near visible platforms and using a punch to interact with nearby enemies and objects.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1275,
+          "label": "The fox jumps high above a group of mushroom enemies."
+        }
+      ]
+    },
+    {
+      "id": "r-type",
+      "content": "roms/R-Type (World).sms.zst",
+      "recording": "recordings/r-type.rfr",
+      "goal": "Immediately fly the R-9 with left/right/up/down to dodge terrain and enemy shots while pressing b! (libretro input 1, Master System Button 2) and a! (libretro input 2, Master System Button 1) to shoot, so you stay alive and interact with enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2225,
+          "label": "The ship moves right beneath a formation of red enemies."
+        }
+      ]
+    },
+    {
+      "id": "kenseiden",
+      "content": "roms/Kenseiden (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/kenseiden.rfr",
+      "goal": "Stay alive as Hayato by moving along the ground, entering doors and using sword strikes and jumps to handle nearby hazards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 650,
+          "label": "The swordsman runs right past a cluster of flames in the bamboo grove."
+        }
+      ]
+    },
+    {
+      "id": "golden-axe",
+      "content": "roms/Golden Axe (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/golden-axe.rfr",
+      "goal": "Approach the opponent, land attacks and keep fighting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2349,
+          "label": "An enemy is airborne above the warrior near the right edge of the forest."
+        }
+      ]
+    },
+    {
+      "id": "penguin",
+      "content": "roms/Penguin Land (USA, Europe).sms.zst",
+      "recording": "recordings/penguin.rfr",
+      "goal": "Use the controls to make progress in the first playable stage, not just select a game or move a menu cursor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3588,
+          "label": "The penguin has moved left of the egg along the top ice ledge."
+        }
+      ]
+    },
+    {
+      "id": "action-fighter",
+      "content": "roms/Action Fighter (USA, Europe, Brazil) (En) (Rev 1).sms.zst",
+      "recording": "recordings/action-fighter.rfr",
+      "goal": "Drive the motorcycle past enemy vehicles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3052,
+          "label": "The motorcycle has steered to the left edge of the highway beside a helicopter."
+        }
+      ]
+    },
+    {
+      "id": "aztec",
+      "content": "roms/Aztec Adventure (World).sms.zst",
+      "recording": "recordings/aztec.rfr",
+      "goal": "Move Niño around the nearby labyrinth screen, stay alive, and use the sword on close enemies or choose an item and throw it while facing the target.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1600,
+          "label": "The explorer moves up to a row of four rocks in the clearing."
+        }
+      ]
+    },
+    {
+      "id": "the-ninja",
+      "content": "roms/Ninja, The (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/the-ninja.rfr",
+      "goal": "Stay alive in the first area: move around the screen, dodge incoming shurikens and interact with enemies by throwing shurikens back.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1081,
+          "label": "The blue ninja advances up the field between approaching enemies."
+        }
+      ]
+    },
+    {
+      "id": "space-harrier",
+      "content": "roms/Space Harrier (Japan, USA) (En).sms.zst",
+      "recording": "recordings/space-harrier.rfr",
+      "goal": "Move Space Harrier around the playfield and shoot incoming enemies and obstacles to stay alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2024,
+          "label": "The player moves left of the incoming fireballs."
+        }
+      ]
+    },
+    {
+      "id": "columns",
+      "content": "roms/Columns (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/columns.rfr",
+      "goal": "Keep the falling jewel column in the well and slide it into a safe gap so it does not reach the top; clear matches to lower the stack.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1173,
+          "label": "A new trio of jewels drops on the right above two separate stacks."
+        }
+      ]
+    },
+    {
+      "id": "castle-of-illusion-starring-mickey-mouse",
+      "content": "roms/Castle of Illusion Starring Mickey Mouse (USA, Europe, Brazil) (En) (Rev 1).sms.zst",
+      "recording": "recordings/castle-of-illusion-starring-mickey-mouse.rfr",
+      "goal": "Advance through the forest.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5246,
+          "label": "Mickey has jumped over the gap beside the flower in the forest."
+        }
+      ]
+    },
+    {
+      "id": "bubble-bobble",
+      "content": "roms/Bubble Bobble (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/bubble-bobble.rfr",
+      "goal": "Use the controls to make progress in the first playable stage, not just select a game or move a menu cursor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3132,
+          "label": "The green dragon jumps to the left platform above two enemies."
+        }
+      ]
+    },
+    {
+      "id": "choplifter",
+      "content": "roms/Choplifter (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/choplifter.rfr",
+      "goal": "Lift off from the base, fly near the prison with your Hawk Z and fire to free a hostage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 736,
+          "label": "The helicopter climbs above the mountains beside the base."
+        }
+      ]
+    },
+    {
+      "id": "asterix",
+      "content": "roms/Asterix (Europe, Brazil) (En,Fr) (Rev 1).sms.zst",
+      "recording": "recordings/asterix.rfr",
+      "goal": "Move around the first-stage platform with Asterix and interact with nearby scenery or enemies to remain alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1817,
+          "label": "Asterix runs right to the edge of a pit."
+        }
+      ]
+    },
+    {
+      "id": "after-burner",
+      "content": "roms/After Burner (World).sms.zst",
+      "recording": "recordings/after-burner.rfr",
+      "goal": "Stay airborne near the bottom of the screen, steer out of incoming fire, and fire at the enemy planes ahead of you for as long as you can.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1472,
+          "label": "The jet banks steeply over the sea."
+        }
+      ]
+    },
+    {
+      "id": "black-belt",
+      "content": "roms/Black Belt (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/black-belt.rfr",
+      "goal": "Enter the street-fight area, keep your fighter visibly healthy, and use punches and kicks on nearby enemies while staying in control of the screen.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2438,
+          "label": "The fighter throws a high kick toward the enemy on his right."
+        }
+      ]
+    },
+    {
+      "id": "astro-warrior",
+      "content": "roms/Astro Warrior (Japan, USA, Brazil) (En).sms.zst",
+      "recording": "recordings/astro-warrior.rfr",
+      "goal": "Maneuver the visible ship to dodge incoming fighters and fire, and shoot background blocks to reveal power-ups.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 644,
+          "label": "The ship moves to the far right beneath a row of pink enemies."
+        }
+      ]
+    },
+    {
+      "id": "rambo-first-blood-part-ii",
+      "content": "roms/Rambo - First Blood Part II (USA).sms.zst",
+      "recording": "recordings/rambo-first-blood-part-ii.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2668,
+          "label": "The soldier has moved right below the rocks toward the thatched hut."
+        }
+      ]
+    },
+    {
+      "id": "ms-pac-man",
+      "content": "roms/Ms. Pac-Man (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/ms-pac-man.rfr",
+      "goal": "Survive by steering Ms. Pac-Man around the maze: eat dots and avoid ghosts.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2070,
+          "label": "Ms. Pac-Man rounds the lower-left corner as blue ghosts move through the maze."
+        }
+      ]
+    },
+    {
+      "id": "ghoulsn-ghosts",
+      "content": "roms/Ghouls'n Ghosts (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/ghoulsn-ghosts.rfr",
+      "goal": "Stay alive in the nearby area: walk left and right, jump, and throw your weapon at approaching enemies while keeping clear of their attacks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1771,
+          "label": "Arthur fires a projectile toward the bare tree on the right."
+        }
+      ]
+    },
+    {
+      "id": "altered-beast",
+      "content": "roms/Altered Beast (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/altered-beast.rfr",
+      "goal": "Move freely as the Centurion and attack the nearby zombies, grabbing the Spirit Balls they drop to stay alive while progressing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2645,
+          "label": "The fighter kicks toward a wolf and an approaching enemy."
+        }
+      ]
+    },
+    {
+      "id": "taito-chase-h-q",
+      "content": "roms/Taito Chase H.Q. (Europe).sms.zst",
+      "recording": "recordings/taito-chase-h-q.rfr",
+      "goal": "Keep your car on the road by steering and accelerating, while avoiding traffic so you stay alive and in the chase.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2070,
+          "label": "The car accelerates along the straight road past a streetlight on the right."
+        }
+      ]
+    },
+    {
+      "id": "alien-syndrome",
+      "content": "roms/Alien Syndrome (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/alien-syndrome.rfr",
+      "goal": "Move around the ship, shoot alien enemies, and stay alive by rescuing hostages and avoiding enemy touches and shots.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 506,
+          "label": "The player moves left across the tiled floor as blue aliens approach."
+        }
+      ]
+    },
+    {
+      "id": "marble-madness",
+      "content": "roms/Marble Madness (Europe).sms.zst",
+      "recording": "recordings/marble-madness.rfr",
+      "goal": "Guide the marble safely across the isometric track: keep it from rolling or bouncing off a ledge while using b! to accelerate.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2645,
+          "label": "The blue marble rolls along the narrow tiled path above a pit."
+        }
+      ]
+    },
+    {
+      "id": "ninja-gaiden",
+      "content": "roms/Ninja Gaiden (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/ninja-gaiden.rfr",
+      "goal": "Run to the right and strike or jump past enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3230,
+          "label": "The ninja jumps up the steps in the bamboo forest."
+        }
+      ]
+    },
+    {
+      "id": "transbot",
+      "content": "roms/TransBot (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/transbot.rfr",
+      "goal": "Pilot the CA-214 starfighter: stay alive by dodging enemies and return fire to interact with carriers and pickups, not to finish the stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1288,
+          "label": "The ship flies right beneath a curling line of red enemies."
+        }
+      ]
+    },
+    {
+      "id": "super-tennis",
+      "content": "roms/Super Tennis (USA, Europe).sms.zst",
+      "recording": "recordings/super-tennis.rfr",
+      "goal": "Reach the court and stay alive by moving into position; strike the approaching ball with b! or lob it with a! to keep the rally going.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1150,
+          "label": "The near player swings overhead to serve."
+        }
+      ]
+    },
+    {
+      "id": "gauntlet",
+      "content": "roms/Gauntlet (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/gauntlet.rfr",
+      "goal": "Move around the starting dungeon, use b! to attack nearby enemies or break obstacles, and pick up food and potions already visible nearby to stay alive and keep interacting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2070,
+          "label": "The hero fires a blue projectile down the stone floor."
+        }
+      ]
+    },
+    {
+      "id": "ghost-house",
+      "content": "roms/Ghost House (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/ghost-house.rfr",
+      "goal": "Stay alive and interact: walk the house, punch nearby ghosts, and keep your power meter from draining away.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 483,
+          "label": "The player runs left along the upper floor ahead of a blue ghost."
+        }
+      ]
+    },
+    {
+      "id": "mercs",
+      "content": "roms/Mercs (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/mercs.rfr",
+      "goal": "Stay alive in the playfield while moving your soldier and shooting nearby enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 575,
+          "label": "The soldier advances up the beach toward the rocky embankment."
+        }
+      ]
+    },
+    {
+      "id": "lucky-dime-caper-starring-donald-duck-the",
+      "content": "roms/Lucky Dime Caper Starring Donald Duck, The (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/lucky-dime-caper-starring-donald-duck-the.rfr",
+      "goal": "Walk around the stage as Donald, jump and swing your hammer at enemies, and enter doors with up to keep exploring while staying alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 920,
+          "label": "Donald jumps beside a tree trunk in the forest."
+        }
+      ]
+    },
+    {
+      "id": "rastan",
+      "content": "roms/Rastan (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/rastan.rfr",
+      "goal": "Survive the opening forest scene by moving along the ground, attacking approaching enemies and jumping over hazards to reach the right.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 920,
+          "label": "Rastan swings his sword at the green enemy on his right."
+        }
+      ]
+    },
+    {
+      "id": "world-soccer",
+      "content": "roms/World Soccer (World).sms.zst",
+      "recording": "recordings/world-soccer.rfr",
+      "goal": "Keep playing the match: move your marked player with left/right/up/down, chase and tackle the ball when defending, and dribble, pass and kick when you have possession.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1035,
+          "label": "The ball travels right from midfield toward the penalty area."
+        }
+      ]
+    },
+    {
+      "id": "super-space-invaders",
+      "content": "roms/Super Space Invaders (Europe).sms.zst",
+      "recording": "recordings/super-space-invaders.rfr",
+      "goal": "Move, dodge and fire at enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1885,
+          "label": "The cannon has moved to the right edge beneath the alien formation."
+        }
+      ]
+    },
+    {
+      "id": "bonanza-bros",
+      "content": "roms/Bonanza Bros. (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/bonanza-bros.rfr",
+      "goal": "Stay alive in the building with your brother by sneaking around guards; hide behind walls and furniture, stun guards with the stun gun, and pick up flashing items.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "The red robber walks right toward the ground-floor door."
+        }
+      ]
+    },
+    {
+      "id": "paperboy",
+      "content": "roms/Paperboy (USA, Brazil) (En).sms.zst",
+      "recording": "recordings/paperboy.rfr",
+      "goal": "Ride the bike with papers left in stock. Keep going by steering around dogs, cars, lawn mowers and other obstacles, and throw papers at houses (customers are the colored houses).",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2208,
+          "label": "The paperboy cycles past a dark house and a mailbox."
+        }
+      ]
+    },
+    {
+      "id": "klax",
+      "content": "roms/KLAX (Europe).sms.zst",
+      "recording": "recordings/klax.rfr",
+      "goal": "Catch a tile on the bat, then move left or right and drop it into the well to build matching lines.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1840,
+          "label": "The paddle carries a stack of colored tiles left across the conveyor."
+        }
+      ]
+    },
+    {
+      "id": "thunder-blade",
+      "content": "roms/Thunder Blade (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/thunder-blade.rfr",
+      "goal": "Stay alive by moving the helicopter and engaging the nearby ground and air targets that scroll into view.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2926,
+          "label": "The blue helicopter veers left as green helicopters approach."
+        }
+      ]
+    },
+    {
+      "id": "batman-returns",
+      "content": "roms/Batman Returns (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/batman-returns.rfr",
+      "goal": "Move along Gotham City streets, throw Batarangs to defeat nearby enemies, and climb ledges and platforms while keeping your life bar from emptying.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1173,
+          "label": "Batman leaps toward an enemy on the sidewalk."
+        }
+      ]
+    },
+    {
+      "id": "rampage",
+      "content": "roms/Rampage (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/rampage.rfr",
+      "goal": "Stay on your feet and keep your energy up: walk to a building, climb it, and punch it or nearby soldiers to make holes and grab food before the health bar drains.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1311,
+          "label": "The giant ape walks right between two buildings."
+        }
+      ]
+    },
+    {
+      "id": "warrior",
+      "content": "roms/Golden Axe Warrior (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/warrior.rfr",
+      "goal": "Walk around the starting area, talk to nearby people with up, and fight monsters with your sword to collect horns. Keep your life gauge up by avoiding enemy hits and finding hearts.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2162,
+          "label": "The blue character walks left past a red-roofed house."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-ii",
+      "content": "roms/Street Fighter II' (Brazil) (En).sms.zst",
+      "recording": "recordings/street-fighter-ii.rfr",
+      "goal": "Approach the opponent, land attacks and keep fighting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2668,
+          "label": "The two fighters meet in the middle of the rooftop with both health bars depleted in part."
+        }
+      ]
+    },
+    {
+      "id": "dr-robotniks-mean-bean-machine",
+      "content": "roms/Dr. Robotnik's Mean Bean Machine (Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/dr-robotniks-mean-bean-machine.rfr",
+      "goal": "Keep the playfield from filling to the top by clearing beans and rotating the falling pair into open gaps.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2576,
+          "label": "Pink beans have been stacked against the right wall of the left well."
+        }
+      ]
+    },
+    {
+      "id": "shinobi-world",
+      "content": "roms/Alex Kidd in Shinobi World (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/shinobi-world.rfr",
+      "goal": "Stay alive and interact: move across the visible stage, jump or climb to reach platforms, and strike nearby blocks or enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2392,
+          "label": "The ninja jumps beside a raised platform guarded by a red enemy."
+        }
+      ]
+    },
+    {
+      "id": "fz-two",
+      "content": "roms/Fantasy Zone II (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/fz-two.rfr",
+      "goal": "Stay alive as Opa-Opa: fly around the stage and shoot enemies nearby to collect their coins.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2576,
+          "label": "Opa-Opa is flying between the flowers and two red enemies with 400 points."
+        }
+      ]
+    },
+    {
+      "id": "monster-land",
+      "content": "roms/Wonder Boy in Monster Land (USA, Europe).sms.zst",
+      "recording": "recordings/monster-land.rfr",
+      "goal": "Keep your life-heart meter and hourglass timer from emptying while you explore the first town and its surrounding streets, staying near doors and visible enemies you can reach and fight.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 667,
+          "label": "The hero has walked past the doorway to the foot of a raised ledge."
+        }
+      ]
+    },
+    {
+      "id": "zillion-two",
+      "content": "roms/Zillion II - The Tri Formation (World).sms.zst",
+      "recording": "recordings/zillion-two.rfr",
+      "goal": "Stay alive in the opening Turbo Cycle run: steer the bike with left/right, jump over hazards with a!, and fire the Zillion Laser with b! while looking for the glowing floor traps to avoid.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2185,
+          "label": "The rider has driven across the corridor and passed a yellow explosion."
+        }
+      ]
+    },
+    {
+      "id": "cloud-master",
+      "content": "roms/Cloud Master (USA, Europe, Brazil) (En).sms.zst",
+      "recording": "recordings/cloud-master.rfr",
+      "goal": "Keep Michael Chen alive by flying freely around the screen and firing at approaching enemies; stay clear of enemy bodies and shots.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2800,
+          "label": "The player is flying above the pagoda with 700 points."
+        }
+      ]
+    },
+    {
+      "id": "newzealand-story-the",
+      "content": "roms/NewZealand Story, The (Europe).sms.zst",
+      "recording": "recordings/newzealand-story-the.rfr",
+      "goal": "Stay alive by moving to a nearby safe spot and shooting or jumping past enemies, using visible items without needing to finish the stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1975,
+          "label": "Tiki has reached the barred cage on the right side of the stage."
+        }
+      ]
+    },
+    {
+      "id": "e-swat",
+      "content": "roms/E-SWAT (USA, Europe, Brazil) (En) (Rev A).sms.zst",
+      "recording": "recordings/e-swat.rfr",
+      "goal": "Enter the Round 1 street and control the officer as enemies appear; move, duck, jump and shoot to survive and engage nearby threats.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1550,
+          "label": "The officer fires right across the street toward the crate."
+        }
+      ]
+    }
+  ]
+}

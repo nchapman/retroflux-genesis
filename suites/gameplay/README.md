@@ -1,8 +1,8 @@
 # Gameplay verification
 
-Start with one mode and a single route. Use an approved player and a trusted
-reference binary. Capture an observable event from power-on, watch the replay,
-then inspect and freeze it. A reference self-match proves reproducibility,
+Run `mise run verify` against the original and [shared acceptance](#shared-acceptance)
+routes. Start debugging with one reported suite and case. Only use the pilot
+instructions for new coverage. Reference self-match proves reproducibility,
 not parity with this emulator.
 
 - `presets/`: source plans for new trials, never generation over approved files.
@@ -18,7 +18,7 @@ Build flags are not independently known. Observe the upstream
 [license and notices](https://github.com/ekeeke/Genesis-Plus-GX/blob/51348f65738b0c75f4b8b4488fbc67645e3769af/LICENSE.txt);
 no core or game data is redistributed here.
 
-Each mode explicitly selects hardware, NTSC-U and 60 Hz with boot ROM,
+Each original mode explicitly selects hardware, NTSC-U and 60 Hz with boot ROM,
 SMS FM, filters, frameskip, lock-on and expanded Game Gear view disabled.
 Genesis uses the reference's MAME YM2612 setting. The `genesis` mode in
 `retroflux.toml` sets `retroflux_genesis_audio_filter=disabled` for candidate
@@ -42,7 +42,7 @@ a diverging preview or replay.
 ## Frozen coverage
 
 The pinned reference matched its own video, audio and AV metadata on all
-100 reviewed routes: 25 SMS (46,470 frames), 25 GG (65,940) and 50 Genesis
+100 original reviewed routes: 25 SMS (46,470 frames), 25 GG (65,940) and 50 Genesis
 (102,310). Each plan records the observed event and frame per case. See
 [Verify](#verify) for offline replay and [candidate results at `2b82916`](../../VERIFICATION.md)
 for the separate parity, controller and persistence checks. A reference
@@ -78,6 +78,59 @@ runs in a fresh trial. Freeze only after review, then replay offline on the
 reference. Freezing does not promote a trial; follow the
 [project workflow](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/projects.md#prepare-a-new-trial)
 to install and pin the reviewed inputs.
+
+## Shared acceptance
+
+The five additional locks require video, stereo audio and AV metadata to
+match from power-on through the last frame. They add 300 routes, not 300
+distinct titles. Case IDs can repeat across suites. For example:
+
+```sh
+mise run build:export
+mise run lab -- --local retroflux.local.toml suite run --suite shared-segacd --case sonic-cd
+```
+
+Lab exits 1 for differences and 2 for blocked checks. Report both. Use
+`mise run lab -- suite list` to check existing pins before restoring anything.
+
+| Suite | Routes | Library directory | Example case |
+| --- | ---: | --- | --- |
+| `shared-genesis` | 100 | Sega Genesis | `sonic-md` |
+| `shared-sms` | 60 | Master System | `alex-kidd` |
+| `shared-gg` | 60 | Game Gear | `sonic-gg` |
+| `shared-sg1000` | 40 | SG-1000 | `star-jacker` |
+| `shared-segacd` | 40 | Sega CD | `sonic-cd` |
+
+Configure `paths.content` as the parent of those directories and map the
+US BIOS under `[paths.firmware]` as in [the example](../../retroflux.local.example.toml).
+Lab checks the BIOS size and BLAKE3 against the plan. The shared Game Gear
+profile forces native GG mode; SG-1000 forces its model with SMS FM off.
+The CD profile uses the USA region and disables the audio filter.
+For the native cartridge profiler, continue selecting an original suite
+explicitly (for example, `suite workload --suite genesis --json`). Lab's
+native workload v1 cannot represent the CD firmware. Use libretro replay,
+not that profiler, for the full gate.
+
+For **new** workspaces only, restore from the sibling
+[Retroflux corpus at 239d4f8](https://github.com/nchapman/retroflux/tree/239d4f8/regressions).
+Do not copy a central lock: the port plans mark the first pilot fast.
+Lab uses the approved review IDs and refuses to publish a different lock.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir -p .retroflux/gameplay
+  for id in genesis sms gg sg1000 segacd; do
+    src=../retroflux/regressions/$id
+    dir=.retroflux/gameplay/shared-$id
+    mkdir "$dir"
+    cp -R "$src/recordings" "$dir/"
+    cp "$src/baseline.json" "$dir/review.json"
+    mise run lab -- --local retroflux.local.toml suite freeze --suite "shared-$id"
+  done
+)
+```
 
 ## Verify
 

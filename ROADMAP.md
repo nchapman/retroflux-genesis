@@ -17,10 +17,11 @@ patches or recorded-state shortcuts.
 | Game Gear | 25 | Sonic jumping at 780 |
 | Genesis | 50 | Sonic on the bridge at 1,440 |
 
-SG-1000, Pico and Sega CD have no frozen suites yet. The first two were compared
-with the reference for 900 frames across the library. Sega CD was compared for
-5,000 frames on five discs, four of which match exactly; the rest of the library
-was only launched. These are launch claims, not gameplay parity.
+Those are the original 100 cases. Acceptance also requires the
+[300 shared recordings](suites/gameplay/README.md#shared-acceptance):
+100 Genesis, 60 SMS, 60 Game Gear, 40 SG-1000 and 40 US Sega CD with
+pinned firmware. Some titles have multiple routes. Pico has neutral boots
+only, not frozen gameplay. A successful launch is not gameplay parity.
 
 The CD unit's two 68000s take turns more finely than the reference's once the
 sub CPU has released the main one from polling. That moves some sub CPU writes

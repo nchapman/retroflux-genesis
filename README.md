@@ -29,7 +29,7 @@ FM sound, which is on for the games that Genesis Plus GX lists. It also
 recognizes the Korean and other special 8-bit boards that Genesis Plus GX lists,
 and the libretro pointer draws in Terebi Oekaki. The few Master System
 cartridges that need a Genesis with the Power Base Converter get one, but
-Mode 5 graphics don't work there. SG-1000, Pico and Sega CD (new in v0.3.0) are outside the [acceptance scope](ROADMAP.md).
+Mode 5 graphics don't work there. SG-1000 and Sega CD now have [acceptance routes](ROADMAP.md); Pico has boot coverage only.
 
 Save states only load on the console model that made them. For a Master System
 state from before the core had a second model, set the system to `sms`. States
@@ -243,13 +243,13 @@ transaction diagnostics, coverage, audits and benchmarks.
 private assets. Neither CI nor `check` proves gameplay parity.
 
 **Private:** [Frozen replay](suites/gameplay/README.md#verify) requires
-trusted cores, cartridges, recordings and locks. Copy `retroflux.local.example.toml`
+trusted cores, games, the US Sega CD BIOS, recordings and locks. Copy `retroflux.local.example.toml`
 to `retroflux.local.toml` and review every path. After `build:export`, run
 `mise run doctor` to check readiness without loading cores. `mise run verify`
-rebuilds the candidate and runs the acceptance suites. In v0.3.0, Genesis
+rebuilds the candidate and runs all 400 acceptance routes. See [shared acceptance](suites/gameplay/README.md#shared-acceptance) for setup and focused replays. In v0.3.0, Genesis
 replay explicitly disables filtering to match the reference.
 
-All 100 acceptance routes passed again at `f2bcbf4`: 25 Master System,
+The original 100 acceptance routes passed again at `f2bcbf4`: 25 Master System,
 25 Game Gear and 50 Genesis. None of the Genesis recordings exercised save
 RAM. See the [earlier report](VERIFICATION.md) for coverage limits. Keep
 private inputs, binaries, saves and credentials out of Git.
