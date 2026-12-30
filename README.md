@@ -282,7 +282,7 @@ private inputs, binaries, saves and credentials out of Git.
 ## CPU execution
 
 [Master System and Game Gear](src/sms.rs) and [Genesis](src/genesis.rs) share
-one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/7a420b039e894439bbb07da92de230f6a24feb1a/CORE_SDK.md)
+one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/14c0a83725868977bc9b27d0df944e191bb37e31/CORE_SDK.md)
 [adapter](src/lib.rs). The [libretro export](libretro/) runs the same machines.
 See [PLAN.md](PLAN.md) for the architecture.
 
