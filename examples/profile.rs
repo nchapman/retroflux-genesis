@@ -5,16 +5,15 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::ops::Range;
-use std::time::Instant;
 
 #[path = "profile/workload.rs"]
 mod workload;
 
 use native_retroflux_genesis::Core;
-use retroflux_sdk::{CoreError, Load, Step};
+use retroflux_sdk::{CoreError, Load};
 use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
-    AudioCount, LatestAv, TestHost, VideoCount, bench,
+    CountingHost, TestHost, bench,
     conformance::Frame,
     workload::{Limits, Route},
 };
@@ -26,7 +25,6 @@ const LIMITS: Limits = Limits {
     max_content: 4 << 20,
     max_frames: 500_000,
 };
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 enum Mode {
     Time,
@@ -68,7 +66,7 @@ impl Options {
             .transpose()?
             .unwrap_or(1);
         let mode = match flags.remove("--mode").as_deref() {
-            Some("sample") => Mode::Sample(repeat),
+            Some("sample") => Mode::Sample(worker::repeats(repeat)?),
             _ if repeat != 1 => return Err("only sampling can repeat a window".into()),
             Some("time") => Mode::Time,
             // Genesis has no separate per-opcode series.
@@ -118,67 +116,18 @@ impl Options {
     }
 }
 
-struct Replay(TestHost<Core, VideoCount, AudioCount, LatestAv>);
+type Replay = CountingHost<Core>;
 
-impl Replay {
-    fn preroll(load: Load<'_>, prefix: &[Frame]) -> Result<Self, CoreError> {
-        let mut replay = Self(TestHost::load_counting(load)?);
-        for &frame in prefix {
-            replay.step::<false>(frame)?;
-        }
-        Ok(replay)
-    }
-
-    fn step<const TIME: bool>(&mut self, mut frame: Frame) -> Result<u64, CoreError> {
-        // Match the pinned test host's bench::run timing boundary and sinks.
-        let (session, mut host) = self.0.parts();
-        host.input = &mut frame;
-        let mut host = std::hint::black_box(host);
-        let clock = TIME.then(Instant::now);
-        let status = session.step(&mut host)?;
-        let elapsed = clock.map(|start| start.elapsed().as_nanos());
-        if status != Step::Continue {
-            return Err("core stopped during replay".into());
-        }
-        match elapsed {
-            None => Ok(0),
-            Some(ns) if ns <= u128::from(MAX_SAFE_INTEGER) => Ok(ns.max(1) as u64),
-            _ => Err("unsafe JSON step duration".into()),
-        }
-    }
-
-    #[cfg(feature = "profile")]
-    fn counters(&mut self, frames: &[Frame]) -> Result<serde_json::Value, CoreError> {
-        use native_retroflux_genesis::profile;
-        let mut series = BTreeMap::new();
-        profile::reset();
-        for &frame in frames {
-            self.step::<false>(frame)?;
-            let counts = profile::take();
-            if counts.len().saturating_mul(frames.len()) > 8 << 20 {
-                return Err("counter capture too large; shorten --frames".into());
-            }
-            for (key, value) in counts {
-                if value > MAX_SAFE_INTEGER {
-                    return Err("unsafe JSON counter value".into());
-                }
-                series
-                    .entry(key)
-                    .or_insert_with(|| Vec::with_capacity(frames.len()))
-                    .push(value);
-            }
-        }
-        Ok(serde_json::to_value(series)?)
-    }
+fn preroll(load: Load<'_>, prefix: &[Frame]) -> Result<Replay, CoreError> {
+    let mut replay = TestHost::load_counting(load)?;
+    worker::advance(&mut replay, prefix)?;
+    Ok(replay)
 }
 
 // Lab filters stacks by this symbol. Keep setup and preroll outside.
 #[inline(never)]
 fn profile_window(replay: &mut Replay, window: &[Frame]) -> Result<(), CoreError> {
-    for &frame in window {
-        replay.step::<false>(frame)?;
-    }
-    Ok(())
+    std::hint::black_box(worker::advance(replay, window))
 }
 
 fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Result<(), CoreError> {
@@ -189,7 +138,7 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
         let range = options.range(script.len())?;
         let prefix = &script[..range.start];
         let window = &script[range.clone()];
-        let mut replay = Replay::preroll(load, prefix)?;
+        let mut replay = preroll(load, prefix)?;
         let name = format!("{}/{}", route.suite, route.id);
         let mut row = json!({
             "name": name, "first": options.first,
@@ -201,20 +150,21 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
                 return worker::sample(input, output, repeat, range.end, |_| {
                     let mut replay = match first.take() {
                         Some(replay) => replay,
-                        None => Replay::preroll(load, prefix)?,
+                        None => preroll(load, prefix)?,
                     };
                     profile_window(&mut replay, window)
                 });
             }
-            Mode::Time => {
-                let times = window
-                    .iter()
-                    .map(|&frame| replay.step::<true>(frame))
-                    .collect::<Result<Vec<_>, _>>()?;
-                row["ns"] = times.into();
-            }
+            Mode::Time => row["ns"] = worker::timings(&mut replay, window)?.into(),
             #[cfg(feature = "profile")]
-            Mode::Counters => row["counters"] = replay.counters(window)?,
+            Mode::Counters => {
+                use native_retroflux_genesis::profile;
+                profile::reset();
+                let series = worker::counters(&mut replay, window, 8 << 20, |session, host| {
+                    Ok((session.step(host)?, profile::take()))
+                })?;
+                row["counters"] = serde_json::to_value(series)?;
+            }
         }
         drop(replay);
         row["digest"] = bench::replay_digest::<Core>(&name, load, &script)?.into();

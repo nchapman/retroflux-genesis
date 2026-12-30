@@ -14,6 +14,7 @@ fn reject_invalid_commands() {
         "--mode unknown",
         "--mode time --first 0",
         "--mode sample --repeat 0",
+        "--mode sample --repeat 1001",
         "--mode time --frames 500001",
         "--mode time --first 1 --first 2",
         "--mode time --repeat 2",
