@@ -41,8 +41,9 @@ mise run lab -- --local retroflux.local.toml suite run --suite NAME --case ID
 ```
 
 Use the suite and case IDs from the plan. Start at power-on. Find the first
-difference, add a failing test, fix the machine behavior and replay. Never
-special-case a game, weaken comparisons or change pins to make a test pass.
+difference, add a failing test, fix the machine behavior and replay. Port the
+per-game cases that Genesis Plus GX has, but don't add others. Never weaken
+comparisons or change pins to make a test pass.
 
 ## Done for the declared scope
 
