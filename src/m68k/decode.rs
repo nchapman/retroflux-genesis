@@ -17,33 +17,8 @@ impl<const SUB: bool> Cpu<SUB> {
     // Keep the large opcode map out of step's interrupt and refresh path.
     // Inlining it slowed both the ADDQ loop and the mixed EA benchmark on ARM64.
     #[inline(never)]
+    #[decoder(16, group = 4)]
     pub(super) fn execute(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
-        // The compiler makes a chain of tests of the patterns below, which are
-        // hard to predict. Naming each line gets one jump and drops the rest.
-        let rest = op & 0xfff;
-        match op >> 12 {
-            0 => self.opcode(bus, rest),
-            1 => self.opcode(bus, 0x1000 | rest),
-            2 => self.opcode(bus, 0x2000 | rest),
-            3 => self.opcode(bus, 0x3000 | rest),
-            4 => self.opcode(bus, 0x4000 | rest),
-            5 => self.opcode(bus, 0x5000 | rest),
-            6 => self.opcode(bus, 0x6000 | rest),
-            7 => self.opcode(bus, 0x7000 | rest),
-            8 => self.opcode(bus, 0x8000 | rest),
-            9 => self.opcode(bus, 0x9000 | rest),
-            10 => self.opcode(bus, 0xa000 | rest),
-            11 => self.opcode(bus, 0xb000 | rest),
-            12 => self.opcode(bus, 0xc000 | rest),
-            13 => self.opcode(bus, 0xd000 | rest),
-            14 => self.opcode(bus, 0xe000 | rest),
-            _ => self.opcode(bus, 0xf000 | rest),
-        }
-    }
-
-    #[inline(always)]
-    #[decoder(16)]
-    fn opcode(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         match op {
             ImmediateAndBit("0000 ............") => self.group_zero(bus, op),
             MoveByte("0001 dst:r3 mode:b3 ......") => self.move_data(bus, op, Byte, mode, dst),
@@ -54,19 +29,7 @@ impl<const SUB: bool> Cpu<SUB> {
                 self.quick(bus, op, if word { Word } else { Byte }, n, sub)
             }
             QuickLong("0101 n:u3 sub:bool 10 ......") => self.quick(bus, op, Long, n, sub),
-            SccOrDbcc("0101 cc:b4 11 mode:b3 reg:r3") => {
-                let yes = self.condition(cc);
-                if mode == 1 {
-                    self.dbcc(bus, reg, yes);
-                    return Ok(());
-                }
-                // ST and SF already have their full cost in the base table.
-                if mode == 0 && cc > 1 && yes {
-                    self.ticks += 2 * Self::CLOCK;
-                }
-                let ea = self.ea(bus, op, Byte);
-                self.store(bus, ea, if yes { 255 } else { 0 })
-            }
+            SccOrDbcc("0101 cc:b4 11 mode:b3 reg:r3") => self.scc_or_dbcc(bus, op, cc, mode, reg),
             Branch("0110 cc:b4 disp:s8") => self.branch(bus, cc, disp),
             MoveQuick("0111 dst:r3 0 value:s8") => {
                 self.r[dst] = self.logic(Long, value);
@@ -83,16 +46,8 @@ impl<const SUB: bool> Cpu<SUB> {
                     self.binary(bus, op, x, Size::decode(width), high, Or)
                 }
             }
-            AddSub("1 add:bool 01 x:r3 high:bool width:b2 mode:b3 ...") => {
-                let kind = if add { Add } else { Sub };
-                if width == 3 {
-                    self.address_arithmetic(bus, op, x, high, kind)
-                } else if high && mode < 2 {
-                    let extend = if add { AddX } else { SubX };
-                    self.pair(bus, op, x, Size::decode(width), Arithmetic(extend))
-                } else {
-                    self.binary(bus, op, x, Size::decode(width), high, Arithmetic(kind))
-                }
+            Subtract("1001 x:r3 high:bool width:b2 ......") => {
+                self.add_sub(bus, op, x, high, width, false)
             }
             LineA("1010 ............") => Err(Fault::LineA),
             CompareOrEor("1011 x:r3 high:bool width:b2 mode:b3 ...") => {
@@ -106,20 +61,10 @@ impl<const SUB: bool> Cpu<SUB> {
                 }
             }
             AndMulAbcdExg("1100 x:r3 high:bool width:b2 y:r6") => {
-                if width == 3 {
-                    let src = self.source(bus, op, Word)?;
-                    self.multiply(x, src, high);
-                    Ok(())
-                } else if high && y < 16 {
-                    match width {
-                        0 => return self.pair(bus, op, x, Byte, Decimal { add: true }),
-                        1 => self.r.swap(x + (y & 8), y), // Dn,Dm or An,Am
-                        _ => self.r.swap(x, y),           // Dn,Am
-                    }
-                    Ok(())
-                } else {
-                    self.binary(bus, op, x, Size::decode(width), high, And)
-                }
+                self.and_mul_abcd_exg(bus, op, x, high, width, y)
+            }
+            Addition("1101 x:r3 high:bool width:b2 ......") => {
+                self.add_sub(bus, op, x, high, width, true)
             }
             ShiftRotate("1110 ............") => self.shift(bus, op),
             LineF("1111 ............") => Err(Fault::LineF),
@@ -250,6 +195,21 @@ impl<const SUB: bool> Cpu<SUB> {
         self.apply_binary(bus, ea, src, Arithmetic(if sub { Sub } else { Add }))
     }
 
+    #[inline(always)]
+    fn scc_or_dbcc(&mut self, bus: &mut impl Bus, op: u16, cc: u8, mode: u8, reg: usize) -> Exec {
+        let yes = self.condition(cc);
+        if mode == 1 {
+            self.dbcc(bus, reg, yes);
+            return Ok(());
+        }
+        // ST and SF already have their full cost in the base table.
+        if mode == 0 && cc > 1 && yes {
+            self.ticks += 2 * Self::CLOCK;
+        }
+        let ea = self.ea(bus, op, Byte);
+        self.store(bus, ea, if yes { 255 } else { 0 })
+    }
+
     fn dbcc(&mut self, bus: &mut impl Bus, reg: usize, condition: bool) {
         if !condition {
             let count = (self.r[reg] as u16).wrapping_sub(1);
@@ -324,6 +284,53 @@ impl<const SUB: bool> Cpu<SUB> {
             Decimal { add } => self.decimal(add, dst, src),
         };
         self.store(bus, dest, result)
+    }
+
+    #[inline(always)]
+    fn and_mul_abcd_exg(
+        &mut self,
+        bus: &mut impl Bus,
+        op: u16,
+        x: usize,
+        high: bool,
+        width: u8,
+        y: usize,
+    ) -> Exec {
+        if width == 3 {
+            let src = self.source(bus, op, Word)?;
+            self.multiply(x, src, high);
+            Ok(())
+        } else if high && y < 16 {
+            match width {
+                0 => return self.pair(bus, op, x, Byte, Decimal { add: true }),
+                1 => self.r.swap(x + (y & 8), y), // Dn,Dm or An,Am
+                _ => self.r.swap(x, y),           // Dn,Am
+            }
+            Ok(())
+        } else {
+            self.binary(bus, op, x, Size::decode(width), high, And)
+        }
+    }
+
+    #[inline(always)]
+    fn add_sub(
+        &mut self,
+        bus: &mut impl Bus,
+        op: u16,
+        x: usize,
+        high: bool,
+        width: u8,
+        add: bool,
+    ) -> Exec {
+        let kind = if add { Add } else { Sub };
+        if width == 3 {
+            self.address_arithmetic(bus, op, x, high, kind)
+        } else if high && (op >> 3) & 7 < 2 {
+            let extend = if add { AddX } else { SubX };
+            self.pair(bus, op, x, Size::decode(width), Arithmetic(extend))
+        } else {
+            self.binary(bus, op, x, Size::decode(width), high, Arithmetic(kind))
+        }
     }
 
     fn address_arithmetic(

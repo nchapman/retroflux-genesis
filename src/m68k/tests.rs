@@ -916,6 +916,18 @@ fn every_encoding_executes_or_vectors_and_advances_time() {
             cpu.sr,
             bus.events
         );
+        if cpu.non_instruction {
+            // GX vectors straight from the opcode. Prefetch reads $102,
+            // but consuming even one extension would also fetch $104.
+            assert!(
+                !bus.events
+                    .iter()
+                    .any(|&(_, access)| access == Read16(0x104)),
+                "{op:04x}"
+            );
+            assert_eq!(bus.word(0x7fe), 0x100, "{op:04x}: stacked PC");
+            assert_eq!(cpu.ticks, 34 * CLOCK, "{op:04x}");
+        }
         assert!(
             cpu.ticks >= 4 * CLOCK && cpu.ticks <= 160 * CLOCK,
             "{op:04x}: ticks={} pc={:08x} sr={:04x} bus={:?}",
