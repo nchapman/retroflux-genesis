@@ -1,11 +1,9 @@
 //! CD images, laid out as GX 51348f6 core/cd_hw/cdd.c does.
 //! Copyright (C) 2012–2026 Eke-Eke (Genesis Plus GX).
 //! See NOTICE-Genesis-Plus-GX.md and LICENSE-Genesis-Plus-GX.txt.
-//!
-//! GX also knows the track lengths of six games, for images that lost their
-//! audio. Here, those get the same silent tracks as any other game.
 mod chd;
 mod cue;
+mod known;
 mod loose;
 mod shelf;
 mod song;
@@ -241,16 +239,12 @@ impl Disc {
         let mut files = vec![Medium { file, song: None }];
         let mut extents = vec![Some(Extent { file: 0, offset: 0 })];
         loose::add(find, &mut tracks, &mut files, &mut extents);
-        // Games play audio tracks without checking for them, so give them
-        // silent ones of the shortest length.
-        let silent = kind == Kind::Mode1 && tracks.len() == 1;
-        while silent && tracks.len() < MAX_TRACKS && tracks[tracks.len() - 1].end < 56 * 60 * 75 {
-            let start = tracks[tracks.len() - 1].end + SHORTEST;
-            tracks.push(Track {
-                start,
-                end: start + SHORTEST,
-                kind: Kind::Audio,
-            });
+        if kind == Kind::Mode1 && tracks.len() == 1 {
+            let mut header = [0; HEADER];
+            let skip = if raw { RAW_HEADER } else { 0 };
+            // A track too short for a header isn't one of the known games.
+            let _ = read_at(&files[0].file, skip as i64, &mut header);
+            tracks = known::tracks(&header, tracks[0]).unwrap_or_else(|| silent(tracks[0]));
         }
         extents.resize(tracks.len(), None);
         Ok(Self {
@@ -469,6 +463,23 @@ fn play_song(
         Some((_, song)) => song.read(&medium.file, at, to),
         None => to.fill([0; 2]),
     }
+}
+
+/// Games play audio tracks without checking for them, so give them silent ones
+/// of the shortest length.
+fn silent(data: Track) -> Vec<Track> {
+    let mut tracks = vec![data];
+    let mut end = data.end;
+    while tracks.len() < MAX_TRACKS && end < 56 * 60 * 75 {
+        let start = end + SHORTEST;
+        end = start + SHORTEST;
+        tracks.push(Track {
+            start,
+            end,
+            kind: Kind::Audio,
+        });
+    }
+    tracks
 }
 
 fn decode_audio(bytes: Option<&[u8]>, word: fn([u8; 2]) -> i16, to: &mut [[i16; 2]]) {
