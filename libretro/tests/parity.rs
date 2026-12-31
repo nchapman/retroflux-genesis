@@ -412,6 +412,7 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
     filter_overrides(Content::Bytes(&md));
     mixed_pads();
     support::deinit();
+    support::discs::exercise();
 }
 
 fn filter_overrides(content: Content<'_>) {

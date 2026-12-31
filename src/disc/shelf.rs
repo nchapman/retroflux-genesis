@@ -71,9 +71,9 @@ impl Shelf {
             }
             Self::Listed(list, names) if index < names.len() => {
                 let (name, _) = &names[index];
-                let image = list
-                    .relative(name)
-                    .map_err(|error| format!("can't open {name}: {error}"))?;
+                let image = list.relative(name).map_err(|error| {
+                    std::io::Error::new(error.kind(), format!("can't open {name}: {error}"))
+                })?;
                 Disc::open_relative(image)
             }
             _ => Err(format!("there is no disc {}", index + 1).into()),

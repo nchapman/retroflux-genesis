@@ -7,35 +7,14 @@ pub(crate) const CHOICES: &[&str] = &[
     "status", "open", "empty", "1", "2", "3", "4", "5", "6", "7", "8",
 ];
 
-pub(crate) struct Menu {
-    /// Frontends can send all options again when another one changes.
-    last: String,
-    /// What to tell the player in the next frame.
-    pub notice: Option<String>,
-}
-
-impl Menu {
-    /// Consoles start with the first disc, whatever the option was left at.
-    pub fn new(value: &str) -> Self {
-        Self {
-            last: value.into(),
-            notice: None,
-        }
-    }
-
-    pub fn select(&mut self, unit: Option<&mut Mcd>, value: &str) {
-        if self.last == value {
-            return;
-        }
-        self.last = value.into();
-        let Some(unit) = unit else {
-            self.notice = Some("This console has no disc drive.".into());
-            return;
-        };
-        self.notice = Some(match command(unit, value) {
-            Ok(()) => status(unit),
-            Err(error) => format!("Disc not changed: {error}."),
-        });
+/// Execute one changed choice and return the notice for the next frame.
+pub(crate) fn select(unit: Option<&mut Mcd>, value: &str) -> String {
+    let Some(unit) = unit else {
+        return "This console has no disc drive.".into();
+    };
+    match command(unit, value) {
+        Ok(()) => status(unit),
+        Err(error) => format!("Disc not changed: {error}."),
     }
 }
 

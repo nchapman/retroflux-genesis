@@ -4,6 +4,8 @@
     reason = "drive the libretro C ABI and copy borrowed callback data"
 )]
 
+pub mod discs;
+
 use retroflux_libretro_export::sys;
 use retroflux_sdk::{AvInfo, Content, StereoSample};
 use std::{
@@ -106,6 +108,10 @@ unsafe extern "C" fn audio(data: *const i16, len: usize) -> usize {
 }
 
 pub fn init() {
+    init_with(environment);
+}
+
+fn init_with(environment: unsafe extern "C" fn(u32, *mut c_void) -> bool) {
     // SAFETY: the only test owns the export on this thread from init to deinit.
     // Callbacks are static and do not reenter the core.
     unsafe {
@@ -131,7 +137,11 @@ pub fn load(content: Content<'_>) {
     let path = file
         .as_ref()
         .map(|file| CString::new(file.path().to_str().unwrap()).unwrap());
-    let game = path.as_ref().map(|path| sys::retro_game_info {
+    load_path(path.as_deref());
+}
+
+fn load_path(path: Option<&CStr>) {
+    let game = path.map(|path| sys::retro_game_info {
         path: path.as_ptr(),
         data: ptr::null(),
         size: 0,

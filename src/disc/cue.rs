@@ -22,7 +22,12 @@ pub(super) fn open(mut descriptor: RelativeFile) -> Result<Disc, CoreError> {
         let name = file_name(&spec.name);
         let file = descriptor
             .relative(name)
-            .map_err(|error| format!("can't open {name}, which the cue sheet needs: {error}"))?
+            .map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("can't open {name}, which the cue sheet needs: {error}"),
+                )
+            })?
             .file;
         let mut song = None;
         let data = match spec.format.as_str() {

@@ -87,7 +87,7 @@ use region::Region;
 use retroflux_sdk::{
     AvInfo, Button, Control, CoreError, CoreInfo, CoreOption, DiscControl, DiscDrive, Emulator,
     FirmwareRequirement, FrameContext, Geometry, InputDescriptor, LoadConfig, LoadContent,
-    PixelFormat, Pixels, Step, StereoSample, Video,
+    OptionUpdate, PixelFormat, Pixels, Step, StereoSample, Video,
 };
 use retroflux_state::{Reader, Writer};
 use sms::Sms;
@@ -136,7 +136,7 @@ pub struct Core {
     // this mode until the next frame can call configure.
     configured: AvInfo,
     audio: Vec<[i16; 2]>,
-    disc_menu: disc_menu::Menu,
+    disc_notice: Option<String>,
 }
 
 /// What tells whether a state of this version is damaged.
@@ -282,7 +282,6 @@ struct Startup<'a> {
     sms_fm: Option<bool>,
     low_pass: bool,
     lock_on: &'a str,
-    disc_menu: &'a str,
 }
 
 impl<'a> Startup<'a> {
@@ -303,7 +302,6 @@ impl<'a> Startup<'a> {
             sms_fm: (fm != "auto").then_some(fm == "enabled"),
             low_pass: choice(AUDIO_FILTER)? == "low-pass",
             lock_on: choice(LOCK_ON)?,
-            disc_menu: choice(DISC)?,
         })
     }
 
@@ -389,13 +387,13 @@ impl Core {
         self.image
     }
 
-    fn new(hardware: Hardware, image: [u8; 32], startup: &Startup<'_>) -> Self {
+    fn new(hardware: Hardware, image: [u8; 32]) -> Self {
         Self {
             configured: hardware.mode(),
             hardware,
             image,
             audio: Vec::with_capacity(960),
-            disc_menu: disc_menu::Menu::new(startup.disc_menu),
+            disc_notice: None,
         }
     }
 
@@ -417,7 +415,7 @@ impl Core {
         let locale = Locale::new(region, startup.fifty);
         let mut console = Genesis::sega_cd(bios, disc, locale, startup.six(&header));
         console.stock(shelf);
-        Ok(Self::new(startup.console(console), image, startup))
+        Ok(Self::new(startup.console(console), image))
     }
 
     fn build_cartridge(
@@ -456,7 +454,7 @@ impl Core {
                 startup.console(Genesis::pico(rom, locale))
             }
         };
-        Ok(Self::new(hw, image, startup))
+        Ok(Self::new(hw, image))
     }
 }
 
@@ -608,11 +606,7 @@ impl Emulator for Core {
         let startup = Startup::new(&config)?;
         let content = match content {
             LoadContent::None => {
-                return Ok(Self::new(
-                    Hardware::Fixture(Machine::default()),
-                    [0; 32],
-                    &startup,
-                ));
+                return Ok(Self::new(Hardware::Fixture(Machine::default()), [0; 32]));
             }
             LoadContent::Path(content) => content,
             LoadContent::Bytes(_) => return Err("Sega content requires a path".into()),
@@ -635,6 +629,14 @@ impl Emulator for Core {
         Some(console.bus.mcd.as_deref_mut()?)
     }
 
+    fn set_options(&mut self, updates: &[OptionUpdate]) -> Result<(), CoreError> {
+        // A frontend resend isn't a command, even after restoring a different tray state.
+        for update in updates.iter().filter(|update| update.changed()) {
+            self.set_option(update.key, update.value)?;
+        }
+        Ok(())
+    }
+
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         if key != DISC {
             return Err("this option needs a restart".into());
@@ -643,7 +645,7 @@ impl Emulator for Core {
             Hardware::Sixteen(m) => m.bus.mcd.as_deref_mut(),
             _ => None,
         };
-        self.disc_menu.select(unit, value);
+        self.disc_notice = Some(disc_menu::select(unit, value));
         Ok(())
     }
     fn av_info(&self) -> AvInfo {
@@ -744,7 +746,7 @@ impl Emulator for Core {
         }
     }
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-        if let Some(message) = self.disc_menu.notice.take() {
+        if let Some(message) = self.disc_notice.take() {
             frame.message(&message, 180);
         }
         if let Hardware::Fixture(m) = &mut self.hardware {

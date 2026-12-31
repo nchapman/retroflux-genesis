@@ -51,8 +51,21 @@ impl DiscDrive for Mcd {
     }
 
     fn set_initial(&mut self, index: u32) -> Result<(), CoreError> {
-        if self.selected() != Some(index) {
-            self.select(Some(index))?;
+        if self.selected() != Some(index)
+            && let Err(error) = self.select(Some(index))
+        {
+            // A matching playlist path doesn't guarantee the files still open.
+            // Only a later disc is optional. Failed selection leaves disc one
+            // mounted unless an earlier pre-boot request changed it.
+            let missing = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if index == 0 || !missing {
+                return Err(error);
+            }
+            if self.selected() != Some(0) {
+                self.select(Some(0))?;
+            }
         }
         self.io.close_tray();
         Ok(())

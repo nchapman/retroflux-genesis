@@ -4,7 +4,11 @@ use native_retroflux_genesis::Core;
 use retroflux_sdk::host::AvSink;
 use retroflux_sdk::{AvInfo, CoreError, Load, NativeSession};
 use retroflux_test_host::TestHost;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[path = "support/cd.rs"]
+mod cd;
+use cd::{bios, disc, set};
 
 const REGIONS: [(u8, &str); 3] = [
     (0, "bios_CD_U.bin"),
@@ -13,50 +17,6 @@ const REGIONS: [(u8, &str); 3] = [
 ];
 /// Where the backup cartridge starts in save memory, after the unit's own.
 const CARTRIDGE: usize = 0x2000;
-
-/// A BIOS that writes `name` to work RAM, then the first byte of the backup
-/// cartridge, which it replaces with $5A.
-fn bios(name: u8) -> Vec<u8> {
-    let mut rom = vec![0; 0x20000];
-    rom[..8].copy_from_slice(&[0, 0xff, 0x10, 0, 0, 0, 2, 0]);
-    let code = [
-        0x13fc,
-        u16::from(name),
-        0xff,
-        0, // MOVE.B #name,$FF0000
-        0x13f9,
-        0x60,
-        1,
-        0xff,
-        1, // MOVE.B $600001,$FF0001
-        0x13fc,
-        1,
-        0x70,
-        1, // MOVE.B #1,$700001 allows writes
-        0x13fc,
-        0x5a,
-        0x60,
-        1,      // MOVE.B #$5A,$600001
-        0x60fe, // BRA to self
-    ];
-    for (to, word) in rom[0x200..].chunks_mut(2).zip(code) {
-        to.copy_from_slice(&u16::to_be_bytes(word));
-    }
-    rom
-}
-
-/// Write a disc with one data track and return its cue sheet.
-fn disc(folder: &Path, name: &str, region: u8) -> PathBuf {
-    let mut data = vec![0; 300 * 2048];
-    data[..14].copy_from_slice(b"SEGADISCSYSTEM");
-    data[0x20b] = region;
-    std::fs::write(folder.join(format!("{name}.bin")), data).unwrap();
-    let sheet = folder.join(format!("{name}.cue"));
-    let text =
-        format!("FILE \"{name}.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n");
-    std::fs::write(&sheet, text).unwrap();
-    sheet
-}
 
 fn load(path: &Path, firmware: &[(&str, &[u8])]) -> Result<TestHost<Core>, CoreError> {
     TestHost::load(Load::path(path).firmware(firmware))
@@ -322,9 +282,13 @@ type Player =
     TestHost<Core, retroflux_test_host::VideoCount, retroflux_test_host::AudioCount, Messages>;
 
 fn play(path: &Path) -> Player {
+    play_with(path, &[])
+}
+
+fn play_with(path: &Path, options: &[(&str, &str)]) -> Player {
     let bios = bios(b'U');
     let files = REGIONS.map(|(_, name)| (name, &bios[..]));
-    let session = NativeSession::load(Load::path(path).firmware(&files)).unwrap();
+    let session = NativeSession::load(Load::path(path).options(options).firmware(&files)).unwrap();
     let mut player = TestHost::from_session(
         session,
         Default::default(),
@@ -343,18 +307,69 @@ fn choose(player: &mut Player, value: &str) -> String {
     std::mem::take(&mut player.av.0).join(" ")
 }
 
-/// Two discs of different lengths, then one that is missing.
-fn set(folder: &Path) -> PathBuf {
-    disc(folder, "one", 0);
-    disc(folder, "two", 0);
-    let two = std::fs::OpenOptions::new()
-        .write(true)
-        .open(folder.join("two.bin"))
+#[test]
+fn resending_live_options_never_replays_a_disc_command() {
+    let folder = tempfile::tempdir().unwrap();
+    let key = "retroflux_genesis_disc"; // The only live option.
+    let mut player = play_with(&set(folder.path()), &[(key, "open")]);
+    let first = player.capture_state().unwrap();
+    player.session_mut().set_options(&[(key, "open")]).unwrap();
+    player.run_frames(1).unwrap();
+    assert!(player.av.0.is_empty());
+    assert!(!player.session_mut().disc_drive().unwrap().ejected());
+    assert_eq!(choose(&mut player, "2"), "Disc 2 inserted.");
+    player.restore_state(&first).unwrap();
+    player.session_mut().set_options(&[(key, "2")]).unwrap();
+    player.run_frames(1).unwrap();
+    assert!(player.av.0.is_empty());
+    let drive = player.session_mut().disc_drive().unwrap();
+    assert_eq!((drive.selected(), drive.ejected()), (Some(0), false));
+    assert_eq!(choose(&mut player, "open"), "Disc tray open.");
+}
+
+#[test]
+fn a_malformed_remembered_disc_is_not_treated_as_missing() {
+    let folder = tempfile::tempdir().unwrap();
+    let list = set(folder.path());
+    let second = folder.path().join("two.cue");
+    std::fs::write(&second, "not a cue sheet").unwrap();
+    let firmware = bios(b'U');
+    let mut host = load(&list, &[("bios_CD_U.bin", &firmware)]).unwrap();
+    let session = host.session_mut();
+    assert!(
+        session
+            .set_initial_disc(1, second.to_str().unwrap())
+            .is_err()
+    );
+    assert_eq!(session.disc_drive().unwrap().selected(), Some(0));
+}
+
+#[test]
+fn a_missing_remembered_disc_falls_back_only_at_startup() {
+    let folder = tempfile::tempdir().unwrap();
+    let list = set(folder.path());
+    let firmware = bios(b'U');
+    let mut host = load(&list, &[("bios_CD_U.bin", &firmware)]).unwrap();
+    let session = host.session_mut();
+    // A later hint supersedes even a successful earlier one.
+    let second = folder.path().join("two.cue");
+    session
+        .set_initial_disc(1, second.to_str().unwrap())
         .unwrap();
-    two.set_len(400 * 2048).unwrap();
-    let list = folder.join("game.m3u");
-    std::fs::write(&list, "one.cue\ntwo.cue\nthree.cue\n").unwrap();
-    list
+    assert_eq!(session.disc_drive().unwrap().selected(), Some(1));
+    let missing = folder.path().join("three.cue");
+    session
+        .set_initial_disc(2, missing.to_str().unwrap())
+        .unwrap();
+    let drive = session.disc_drive().unwrap();
+    assert_eq!(
+        (drive.count(), drive.selected(), drive.ejected()),
+        (3, Some(0), false)
+    );
+    session.set_disc_ejected(true).unwrap();
+    assert!(session.select_disc(Some(2)).is_err());
+    let drive = session.disc_drive().unwrap();
+    assert_eq!((drive.selected(), drive.ejected()), (Some(0), true));
 }
 
 #[test]

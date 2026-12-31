@@ -65,13 +65,17 @@ For the CD player's graphics on a CD+G disc, put its subcode beside it in a
 
 Use the frontend's disc controls to open the tray, select an image and close
 it. The playlist is fixed during play. Disc control exposes the first 15
-entries, the limit of the save-state format.
+entries, the limit of the save-state format. If the frontend remembers a later
+entry with missing files, the game starts on the first disc. A malformed
+image still fails to load. During play, a failed selection leaves the tray
+open and the selection unchanged.
 
 If the frontend has no disc controls, use the `retroflux_genesis_disc` option
 during play. Choose `open`, unless the game opens the tray itself, and then the
 disc's number in the playlist, up to `8`. `empty` closes the tray without a disc,
 and `status` tells what is in it. The option gives commands and doesn't follow
-the drive, so to repeat a command, choose `status` first.
+the drive. Loading a game or restoring a state doesn't repeat the last command.
+To repeat one, choose `status` first.
 
 Save states remember the disc and can only load while its files are there.
 
@@ -282,7 +286,7 @@ private inputs, binaries, saves and credentials out of Git.
 ## CPU execution
 
 [Master System and Game Gear](src/sms.rs) and [Genesis](src/genesis.rs) share
-one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0/CORE_SDK.md)
+one [Retroflux SDK](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CORE_SDK.md)
 [adapter](src/lib.rs). The [libretro export](libretro/) runs the same machines.
 See [PLAN.md](PLAN.md) for the architecture.
 
