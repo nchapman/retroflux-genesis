@@ -2,7 +2,7 @@
 #[path = "profile/workload.rs"]
 mod workload;
 
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::{Content, CoreError, Load};
 use retroflux_test_host::{
     bench::{self, Inputs},

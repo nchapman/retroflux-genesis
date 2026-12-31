@@ -1,7 +1,7 @@
 # Copy to retroflux.local.toml. Use .so instead of .dylib on Linux.
 [paths]
 reference = "/absolute/path/to/trusted_reference.dylib"
-candidate = "target/release/libretroflux_genesis_libretro.dylib"
+candidate = "target/release/libretroflux_md_libretro.dylib"
 # Parent of Master System/, Game Gear/ and Sega Genesis/ containing cartridge archives.
 content = "/absolute/path/to/private/content"
 

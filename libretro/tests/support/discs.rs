@@ -39,7 +39,7 @@ unsafe extern "C" fn environment<const EXTENDED: bool, const BASIC: bool>(
             sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => data.cast::<bool>().write(true),
             sys::RETRO_ENVIRONMENT_GET_VARIABLE => {
                 let query = &mut *data.cast::<sys::retro_variable>();
-                if CStr::from_ptr(query.key) != c"retroflux_genesis_disc" {
+                if CStr::from_ptr(query.key) != c"retroflux_md_disc" {
                     return false;
                 }
                 query.value = COMMAND.get().as_ptr();
@@ -73,7 +73,7 @@ pub fn exercise() {
     let mut host = native();
     COMMAND.set(c"open");
     host.session_mut()
-        .set_option("retroflux_genesis_disc", "open")
+        .set_option("retroflux_md_disc", "open")
         .unwrap();
     crate::step(&mut host);
     assert!(MESSAGE.take());

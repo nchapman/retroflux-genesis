@@ -148,7 +148,7 @@ class Program(fuzz_boards.Program):
 
     def options(self):
         yield from super().options()
-        yield from ("--candidate-option", f"retroflux_genesis_lock_on={DEVICES[self.device][0]}")
+        yield from ("--candidate-option", f"retroflux_md_lock_on={DEVICES[self.device][0]}")
         yield from ("--reference-option", f"genesis_plus_gx_lock_on={DEVICES[self.device][1]}")
 
     def inputs(self, path):

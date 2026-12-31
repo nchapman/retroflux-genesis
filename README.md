@@ -1,14 +1,14 @@
-# Retroflux Genesis
+# Retroflux MD
 
 Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1000 games with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
 
-[Releases](https://github.com/nchapman/retroflux-genesis/releases) · Technical preview · Non-commercial use only
+[Releases](https://github.com/nchapman/retroflux-md/releases) · Technical preview · Non-commercial use only
 
 ## Quick start
 
 1. Download the core ZIP for your frontend’s platform and CPU. Verify it
    against `SHA256SUMS` before extracting it.
-2. Load `retroflux_genesis_libretro` (`.dll`, `.dylib` or `.so`) in a matching
+2. Load `retroflux_md_libretro` (`.dll`, `.dylib` or `.so`) in a matching
    libretro frontend. In RetroArch, put the library in **Cores** and the
    `.info` file in **Core Info**.
 3. Open your own cartridge image (`.md`, `.gen`, `.bin`, `.sms`, `.gg` or
@@ -70,7 +70,7 @@ entry with missing files, the game starts on the first disc. A malformed
 image still fails to load. During play, a failed selection leaves the tray
 open and the selection unchanged.
 
-If the frontend has no disc controls, use the `retroflux_genesis_disc` option
+If the frontend has no disc controls, use the `retroflux_md_disc` option
 during play. Choose `open`, unless the game opens the tray itself, and then the
 disc's number in the playlist, up to `8`. `empty` closes the tray without a disc,
 and `status` tells what is in it. The option gives commands and doesn't follow
@@ -119,14 +119,14 @@ Set these core options before loading a game. Only the disc can change during pl
 
 | Option | Values |
 | --- | --- |
-| `retroflux_genesis_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `power-base` (a Genesis with the Power Base Converter), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
-| `retroflux_genesis_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
-| `retroflux_genesis_region` | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
-| `retroflux_genesis_video` | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |
-| `retroflux_genesis_sms_fm` | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
-| `retroflux_genesis_audio_filter` | `low-pass` (default), `disabled` |
-| `retroflux_genesis_lock_on` | `disabled` (default), `game-genie`, `action-replay`, `sonic-and-knuckles`; see [Lock-on devices](#lock-on-devices) |
-| `retroflux_genesis_disc` | `status` (default), `open`, `empty`, `1` to `8`; see [Changing discs](#changing-discs) |
+| `retroflux_md_system` | `auto` (default: file extension, then header, then startup code), `sms` (first model), `sms-ii`, `mark-iii`, `gg`, `gg-sms` (Game Gear in Master System mode), `power-base` (a Genesis with the Power Base Converter), `sg-1000`, `sg-1000-ii`, `sg-1000-ii-ram`, `genesis`, `pico` |
+| `retroflux_md_pad` | `auto` (default, reads the Genesis header), `3-button`, `6-button` |
+| `retroflux_md_region` | `auto` (default: the disc, the cartridge header or a list of games), `usa`, `japan`, `europe` |
+| `retroflux_md_video` | `auto` (default: 50 Hz for Europe, 60 Hz elsewhere), `60hz`, `50hz` |
+| `retroflux_md_sms_fm` | `auto` (default: on for games that use it and on Japanese consoles), `enabled`, `disabled` |
+| `retroflux_md_audio_filter` | `low-pass` (default), `disabled` |
+| `retroflux_md_lock_on` | `disabled` (default), `game-genie`, `action-replay`, `sonic-and-knuckles`; see [Lock-on devices](#lock-on-devices) |
+| `retroflux_md_disc` | `status` (default), `open`, `empty`, `1` to `8`; see [Changing discs](#changing-discs) |
 
 On Genesis, switch either port during play to MD Joypad 3 Button (257) or
 6 Button (513). RetroPad (1) returns that port to the startup choice.
@@ -226,7 +226,7 @@ play without it) and Sega's license screen before a game.
 
 In v0.3.0, a Genesis cartridge can go through another device. Put your own copy
 of its ROM in the frontend's system folder, then choose it with
-`retroflux_genesis_lock_on`:
+`retroflux_md_lock_on`:
 
 | Device | Files |
 | --- | --- |

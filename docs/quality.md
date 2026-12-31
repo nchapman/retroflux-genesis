@@ -1,4 +1,4 @@
-# Checking retroflux-genesis
+# Checking retroflux-md
 
 The SDK adapter in [src/lib.rs](../src/lib.rs) owns callbacks, startup
 options and the state envelope. It dispatches to [SMS/GG](../src/sms.rs)
@@ -68,7 +68,7 @@ commands execute native code in-process. They do not qualify a release or
 prove RetroArch support.
 
 ```sh
-core=target/release/libretroflux_genesis_libretro.dylib
+core=target/release/libretroflux_md_libretro.dylib
 retroflux run --core "$core" --headless --frames 60
 mise run lab -- conformance --core "$core"
 mise run lab -- core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
@@ -91,7 +91,7 @@ fixed when the player switches discs. Do not use it as a recording ID.
 
 Enable `--features diagnostics` and pass a mutable reference to a
 `retroflux_trace::watch::Watch` or a trace created with
-`native_retroflux_genesis::diagnostics::Trace::new(limit)?` to
+`native_retroflux_md::diagnostics::Trace::new(limit)?` to
 `NativeSession::step_observed`. Watch `system` at a physical byte offset in
 `system_ram()` (`display` byte zero for the no-content fixture). Traces retain
 the first `limit` events across observed steps; check `dropped()` before drawing
@@ -120,7 +120,7 @@ times 600 more with counting sinks for each probe: the bar, SMS, GG, Genesis,
 Z80 prefixes and 68000 effective addresses.
 A fresh, untimed pass digests AV configuration, frames, audio, final machine
 state and persistent memory. The synthetic Genesis and 68000 probes explicitly
-use `retroflux_genesis_audio_filter=disabled` to preserve their original digests.
+use `retroflux_md_audio_filter=disabled` to preserve their original digests.
 The benchmark and profiler apply the cartridge modes in [retroflux.toml](../retroflux.toml):
 US region for all three, FM disabled on SMS and the audio filter disabled
 on Genesis. Older exports can still select defaults with an empty list or

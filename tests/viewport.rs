@@ -1,7 +1,7 @@
 //! Mode 4's extended raster belongs to the next frame. Only GG crops it.
 mod support;
 
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::Content;
 
 #[test]
@@ -39,7 +39,7 @@ fn later_models_extend_the_raster_and_the_lcd_stays_cropped() {
                 0xd3, 0xbf, 0xdb, 0x7e, 0x32, 1, 0xc0, 0x18, 0xf9,
             ];
             rom[..program.len()].copy_from_slice(&program);
-            let choices = [("retroflux_genesis_system", system)];
+            let choices = [("retroflux_md_system", system)];
             let mut host = support::host_with::<Core>(Content::Bytes(&rom), &choices).unwrap();
             host.run_frames(1).unwrap();
             let state = host.capture_state().unwrap();

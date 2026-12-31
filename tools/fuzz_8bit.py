@@ -199,7 +199,7 @@ class Program:
         )
         yield from pairs(
             "candidate",
-            "retroflux_genesis",
+            "retroflux_md",
             {
                 "system": self.candidate,
                 "region": REGIONS[self.region],

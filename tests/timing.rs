@@ -1,13 +1,13 @@
 //! European consoles draw 313 lines at 50 Hz, with a slightly slower clock.
 mod support;
 
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::{Content, Emulator, Load};
 use retroflux_test_host::TestHost;
 
-const VIDEO: &str = "retroflux_genesis_video";
-const REGION: &str = "retroflux_genesis_region";
-const SYSTEM: &str = "retroflux_genesis_system";
+const VIDEO: &str = "retroflux_md_video";
+const REGION: &str = "retroflux_md_region";
+const SYSTEM: &str = "retroflux_md_system";
 
 /// Beep on the PSG and the FM chip, then store the VDP status forever.
 fn genesis() -> Vec<u8> {

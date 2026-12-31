@@ -1,5 +1,5 @@
 [package]
-name = "retroflux-genesis-libretro"
+name = "retroflux-md-libretro"
 version.workspace = true
 license-file.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-native_core = { package = "retroflux-genesis", path = ".." }
+native_core = { package = "retroflux-md", path = ".." }
 retroflux-libretro-export.workspace = true
 
 [dev-dependencies]

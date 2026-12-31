@@ -1,7 +1,7 @@
 //! Synthetic guests report port reads and interrupt delivery through work RAM.
 mod support;
 
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::{Button, Content, Control, Device};
 use retroflux_test_host::TestHost;
 
@@ -50,7 +50,7 @@ fn game_gear_start_is_active_low_on_port_zero_without_nmi() {
     assert_eq!(&frame(&mut host, &[])[1..3], &[0, 0xc0]);
 }
 
-const PAD: &str = "retroflux_genesis_pad";
+const PAD: &str = "retroflux_md_pad";
 
 fn genesis_probe(peripherals: &[u8], pad: &str, timeout: bool) -> TestHost<Core> {
     let mut rom = vec![0; 0x200];

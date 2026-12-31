@@ -336,9 +336,9 @@ class Program(fuzz_8bit.Program):
         yield from ("--reference-option", "genesis_plus_gx_region_detect=ntsc-u")
         yield from ("--reference-option", "genesis_plus_gx_audio_filter=disabled")
         yield from ("--reference-option", "genesis_plus_gx_bios=disabled")
-        yield from ("--candidate-option", "retroflux_genesis_region=usa")
-        yield from ("--candidate-option", "retroflux_genesis_system=genesis")
-        yield from ("--candidate-option", "retroflux_genesis_audio_filter=disabled")
+        yield from ("--candidate-option", "retroflux_md_region=usa")
+        yield from ("--candidate-option", "retroflux_md_system=genesis")
+        yield from ("--candidate-option", "retroflux_md_audio_filter=disabled")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-id = "retroflux_genesis"
-expected_name = "retroflux-genesis"
-display_name = "Sega - SG-1000 / Master System / Game Gear / Genesis / Pico / Sega CD (retroflux-genesis)"
+id = "retroflux_md"
+expected_name = "retroflux-md"
+display_name = "Sega - SG-1000 / Master System / Game Gear / Genesis / Pico / Sega CD (retroflux-md)"
 systemname = "SG-1000 / Master System / Game Gear / Genesis (Mega Drive) / Pico / Sega CD"
 license = "Genesis Plus GX (non-commercial; see LICENSE-Genesis-Plus-GX.txt)"
 supports_no_game = true

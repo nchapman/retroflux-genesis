@@ -60,7 +60,7 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         // SAFETY: the export supplies a writable variable with a live C string key.
         let query = unsafe { &mut *data.cast::<sys::retro_variable>() };
         // SAFETY: the key is NUL-terminated and remains live for this callback.
-        if unsafe { CStr::from_ptr(query.key) } == c"retroflux_genesis_audio_filter" {
+        if unsafe { CStr::from_ptr(query.key) } == c"retroflux_md_audio_filter" {
             query.value = value.as_ptr();
             return true;
         }

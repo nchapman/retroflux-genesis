@@ -101,14 +101,14 @@ fn boxed<T: Clone + Default, const N: usize>() -> Box<[T; N]> {
         .try_into()
         .unwrap_or_else(|_| unreachable!("the vector has N cells"))
 }
-const SYSTEM: &str = "retroflux_genesis_system";
-const PAD: &str = "retroflux_genesis_pad";
-const REGION: &str = "retroflux_genesis_region";
-const VIDEO: &str = "retroflux_genesis_video";
-const SMS_FM: &str = "retroflux_genesis_sms_fm";
-const AUDIO_FILTER: &str = "retroflux_genesis_audio_filter";
-const LOCK_ON: &str = "retroflux_genesis_lock_on";
-const DISC: &str = "retroflux_genesis_disc";
+const SYSTEM: &str = "retroflux_md_system";
+const PAD: &str = "retroflux_md_pad";
+const REGION: &str = "retroflux_md_region";
+const VIDEO: &str = "retroflux_md_video";
+const SMS_FM: &str = "retroflux_md_sms_fm";
+const AUDIO_FILTER: &str = "retroflux_md_audio_filter";
+const LOCK_ON: &str = "retroflux_md_lock_on";
+const DISC: &str = "retroflux_md_disc";
 const HEADER: usize = 8 + 2 + 32 + 1;
 const DIGEST: usize = 32;
 /// The version of states that end with a cryptographic hash.

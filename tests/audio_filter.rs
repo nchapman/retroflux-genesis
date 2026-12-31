@@ -1,10 +1,10 @@
 //! Model 1 output stage, driven by a synthetic PSG tone.
 mod support;
 
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::{Content, Emulator, Load};
 
-const FILTER: &str = "retroflux_genesis_audio_filter";
+const FILTER: &str = "retroflux_md_audio_filter";
 
 fn tone() -> Vec<u8> {
     let mut rom = vec![0; 0x200];

@@ -169,7 +169,7 @@ fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
     let cases = fixture.workload["cases"].as_array_mut().unwrap();
     let mut frozen = cases[0].clone();
     frozen["id"] = json!("frozen");
-    let disabled = "retroflux_genesis_audio_filter=disabled";
+    let disabled = "retroflux_md_audio_filter=disabled";
     frozen["candidate_options"] = json!([disabled]);
     cases.push(frozen);
     let rows = fixture.rows("--mode time --first 2")?;
@@ -186,12 +186,9 @@ fn genesis_workload_selects_the_mix_per_case() -> Result<(), CoreError> {
     for invalid in [
         json!([disabled, disabled]),
         json!([disabled, "option=value"]),
-        json!(["retroflux_genesis_audio_filter=low-pass"]),
-        json!(["retroflux_genesis_region=japan", disabled]),
-        json!([
-            "retroflux_genesis_region=usa",
-            "retroflux_genesis_sms_fm=disabled"
-        ]),
+        json!(["retroflux_md_audio_filter=low-pass"]),
+        json!(["retroflux_md_region=japan", disabled]),
+        json!(["retroflux_md_region=usa", "retroflux_md_sms_fm=disabled"]),
     ] {
         fixture.workload["cases"][1]["candidate_options"] = invalid;
         assert!(fixture.rows("--mode time").is_err());
@@ -240,7 +237,7 @@ fn rejects_wrong_routes_windows_and_unverified_files() -> Result<(), CoreError> 
         ("candidate_options", json!(["option=value"])),
         (
             "candidate_options",
-            json!(["retroflux_genesis_audio_filter=disabled"]),
+            json!(["retroflux_md_audio_filter=disabled"]),
         ),
         ("content_id", json!("a".repeat(64))),
         ("recording_checksum", json!("b".repeat(64))),

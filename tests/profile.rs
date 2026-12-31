@@ -2,7 +2,7 @@
 
 mod support;
 
-use native_retroflux_genesis::{Core, profile};
+use native_retroflux_md::{Core, profile};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 use std::collections::BTreeMap;

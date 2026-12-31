@@ -6,8 +6,8 @@ use retroflux_sdk::{CoreError, Load};
 use retroflux_test_host::workload::{self, Limits, Route};
 
 type Choices = &'static [(&'static str, &'static str)];
-const USA: (&str, &str) = ("retroflux_genesis_region", "usa");
-const FILTER_OFF: (&str, &str) = ("retroflux_genesis_audio_filter", "disabled");
+const USA: (&str, &str) = ("retroflux_md_region", "usa");
+const FILTER_OFF: (&str, &str) = ("retroflux_md_audio_filter", "disabled");
 pub const DISABLED: Choices = &[FILTER_OFF];
 
 fn choices(route: &Route) -> Option<Choices> {
@@ -16,7 +16,7 @@ fn choices(route: &Route) -> Option<Choices> {
         return Some(&[]);
     }
     let expected: Choices = match route.mode.as_str() {
-        "sms" => &[USA, ("retroflux_genesis_sms_fm", "disabled")],
+        "sms" => &[USA, ("retroflux_md_sms_fm", "disabled")],
         "gg" => &[USA],
         "genesis" if route.candidate_options.len() == 1 => DISABLED,
         "genesis" => &[USA, FILTER_OFF],

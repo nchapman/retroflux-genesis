@@ -1,6 +1,6 @@
 mod support;
 
-use native_retroflux_genesis::{Core, REVERSE};
+use native_retroflux_md::{Core, REVERSE};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
@@ -91,7 +91,7 @@ fn repeated_branches_leave_the_chosen_continuation_unchanged() {
 #[cfg(feature = "profile")]
 #[test]
 fn profile_counts_reverse_steps_and_drains_to_zero() {
-    use native_retroflux_genesis::profile;
+    use native_retroflux_md::profile;
 
     let mut host = TestHost::<Core>::load_counting(Content::None).unwrap();
     profile::take();

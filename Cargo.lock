@@ -593,7 +593,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "retroflux-genesis"
+name = "retroflux-libretro-export"
+version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=89f5a67b81629aa1133f30fd260a24df1c7f2566#89f5a67b81629aa1133f30fd260a24df1c7f2566"
+dependencies = [
+ "retroflux-core",
+ "retroflux-libretro-sys",
+ "retroflux-sdk",
+]
+
+[[package]]
+name = "retroflux-libretro-sys"
+version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=89f5a67b81629aa1133f30fd260a24df1c7f2566#89f5a67b81629aa1133f30fd260a24df1c7f2566"
+
+[[package]]
+name = "retroflux-md"
 version = "0.3.0"
 dependencies = [
  "blake3",
@@ -615,31 +630,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "retroflux-genesis-libretro"
+name = "retroflux-md-libretro"
 version = "0.3.0"
 dependencies = [
  "blake3",
- "retroflux-genesis",
  "retroflux-libretro-export",
+ "retroflux-md",
  "retroflux-sdk",
  "retroflux-test-host",
  "tempfile",
 ]
-
-[[package]]
-name = "retroflux-libretro-export"
-version = "0.2.0"
-source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=89f5a67b81629aa1133f30fd260a24df1c7f2566#89f5a67b81629aa1133f30fd260a24df1c7f2566"
-dependencies = [
- "retroflux-core",
- "retroflux-libretro-sys",
- "retroflux-sdk",
-]
-
-[[package]]
-name = "retroflux-libretro-sys"
-version = "0.2.0"
-source = "git+https://github.com/nchapman/retroflux-sdk.git?rev=89f5a67b81629aa1133f30fd260a24df1c7f2566#89f5a67b81629aa1133f30fd260a24df1c7f2566"
 
 [[package]]
 name = "retroflux-recording"

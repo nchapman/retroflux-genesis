@@ -9,7 +9,7 @@ use std::ops::Range;
 #[path = "profile/workload.rs"]
 mod workload;
 
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::{CoreError, Load};
 use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
@@ -158,7 +158,7 @@ fn run(options: Options, mut input: impl BufRead, mut output: impl Write) -> Res
             Mode::Time => row["ns"] = worker::timings(&mut replay, window)?.into(),
             #[cfg(feature = "profile")]
             Mode::Counters => {
-                use native_retroflux_genesis::profile;
+                use native_retroflux_md::profile;
                 profile::reset();
                 let series = worker::counters(&mut replay, window, 8 << 20, |session, host| {
                     Ok((session.step(host)?, profile::take()))

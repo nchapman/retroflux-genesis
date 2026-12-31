@@ -1,7 +1,7 @@
 #![cfg(feature = "diagnostics")]
 mod support;
 
-use native_retroflux_genesis::{
+use native_retroflux_md::{
     Core,
     diagnostics::{Action, Address, Owner, Trace, Value},
 };

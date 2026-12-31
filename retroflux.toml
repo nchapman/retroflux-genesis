@@ -1,7 +1,7 @@
 version = 1
 
 [project]
-name = "retroflux-genesis"
+name = "retroflux-md"
 system = "Sega Master System, Game Gear and Genesis (Mega Drive)"
 
 [transitions]
@@ -16,23 +16,23 @@ sha256 = "1bfec64f6fdd3bb7db35a5db148245054dac8afd14d51b6e282a09984c820afe"
 
 [modes.sms]
 candidate_options = [
-    "retroflux_genesis_region=usa",
-    "retroflux_genesis_sms_fm=disabled",
+    "retroflux_md_region=usa",
+    "retroflux_md_sms_fm=disabled",
 ]
 content = "Master System"
 presets = "suites/gameplay/presets/sms.json"
 player = "model"
 
 [modes.gg]
-candidate_options = ["retroflux_genesis_region=usa"]
+candidate_options = ["retroflux_md_region=usa"]
 content = "Game Gear"
 presets = "suites/gameplay/presets/gg.json"
 player = "model"
 
 [modes.genesis]
 candidate_options = [
-    "retroflux_genesis_region=usa",
-    "retroflux_genesis_audio_filter=disabled",
+    "retroflux_md_region=usa",
+    "retroflux_md_audio_filter=disabled",
 ]
 content = "Sega Genesis"
 presets = "suites/gameplay/presets/genesis.json"
@@ -41,21 +41,21 @@ player = "model"
 # Replay-only profiles. Keep the original suites' settings unchanged.
 [modes.gg-native]
 content = "Game Gear"
-candidate_options = ["retroflux_genesis_region=usa", "retroflux_genesis_system=gg"]
+candidate_options = ["retroflux_md_region=usa", "retroflux_md_system=gg"]
 
 [modes.sg1000]
 content = "SG-1000"
 candidate_options = [
-    "retroflux_genesis_region=usa",
-    "retroflux_genesis_system=sg-1000",
-    "retroflux_genesis_sms_fm=disabled",
+    "retroflux_md_region=usa",
+    "retroflux_md_system=sg-1000",
+    "retroflux_md_sms_fm=disabled",
 ]
 
 [modes.segacd]
 content = "Sega CD"
 candidate_options = [
-    "retroflux_genesis_region=usa",
-    "retroflux_genesis_audio_filter=disabled",
+    "retroflux_md_region=usa",
+    "retroflux_md_audio_filter=disabled",
 ]
 
 [suites.shared-genesis]

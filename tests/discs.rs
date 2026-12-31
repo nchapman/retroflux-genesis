@@ -1,6 +1,6 @@
 //! Load CD images and cartridges from real files, with the BIOS and device
 //! files that a frontend finds.
-use native_retroflux_genesis::Core;
+use native_retroflux_md::Core;
 use retroflux_sdk::host::AvSink;
 use retroflux_sdk::{AvInfo, CoreError, Load, NativeSession};
 use retroflux_test_host::TestHost;
@@ -133,7 +133,7 @@ fn run_cartridge(
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("game.md");
     std::fs::write(&path, rom).unwrap();
-    let options = [("retroflux_genesis_lock_on", option)];
+    let options = [("retroflux_md_lock_on", option)];
     let mut host = TestHost::load(Load::path(&path).options(&options).firmware(files))?;
     host.run_frames(3).unwrap();
     Ok(host)
@@ -302,7 +302,7 @@ fn play_with(path: &Path, options: &[(&str, &str)]) -> Player {
 /// Choose from the disc option. Returns what the player is told.
 fn choose(player: &mut Player, value: &str) -> String {
     let session = player.session_mut();
-    session.set_option("retroflux_genesis_disc", value).unwrap();
+    session.set_option("retroflux_md_disc", value).unwrap();
     player.run_frames(1).unwrap();
     std::mem::take(&mut player.av.0).join(" ")
 }
@@ -310,7 +310,7 @@ fn choose(player: &mut Player, value: &str) -> String {
 #[test]
 fn resending_live_options_never_replays_a_disc_command() {
     let folder = tempfile::tempdir().unwrap();
-    let key = "retroflux_genesis_disc"; // The only live option.
+    let key = "retroflux_md_disc"; // The only live option.
     let mut player = play_with(&set(folder.path()), &[(key, "open")]);
     let first = player.capture_state().unwrap();
     player.session_mut().set_options(&[(key, "open")]).unwrap();
@@ -379,7 +379,7 @@ fn native_disc_selection_preserves_the_playlist_and_legacy_menu() {
     let second = folder.path().join("two.cue");
     let bios = bios(b'U');
     let files = [("bios_CD_U.bin", &bios[..])];
-    let options = [("retroflux_genesis_disc", "open")];
+    let options = [("retroflux_md_disc", "open")];
     let load = Load::path(&list).options(&options).firmware(&files);
     let (session, key) = NativeSession::load_with_metadata(load, Core::save_identity).unwrap();
     let mut host = TestHost::recording(session);
@@ -416,7 +416,7 @@ fn native_disc_selection_preserves_the_playlist_and_legacy_menu() {
     session.select_disc(None).unwrap();
     session.set_disc_ejected(false).unwrap();
     assert_eq!(session.disc_drive().unwrap().selected(), None);
-    session.set_option("retroflux_genesis_disc", "1").unwrap();
+    session.set_option("retroflux_md_disc", "1").unwrap();
     assert_eq!(session.disc_drive().unwrap().selected(), Some(0));
 }
 

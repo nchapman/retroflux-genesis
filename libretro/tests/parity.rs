@@ -399,7 +399,7 @@ fn native_and_exported_lifecycles_match_across_system_switches() {
 
     // The first Master System and the Game Gear share a state size; length
     // alone cannot guard them.
-    let first = [("retroflux_genesis_system", "sms")];
+    let first = [("retroflux_md_system", "sms")];
     let mut source = host_with::<Core>(Content::Bytes(&sms), &first).unwrap();
     let foreign = source.capture_state().unwrap();
     let mut target = host::<Core>(Content::Bytes(&gg)).unwrap();
@@ -422,7 +422,7 @@ fn filter_overrides(content: Content<'_>) {
         support::filter(Some(setting));
         support::load(content);
         let mut native =
-            host_with::<Core>(content, &[("retroflux_genesis_audio_filter", value)]).unwrap();
+            host_with::<Core>(content, &[("retroflux_md_audio_filter", value)]).unwrap();
         step(&mut native);
         assert_eq!(
             native.audio.samples() == default.audio.samples(),

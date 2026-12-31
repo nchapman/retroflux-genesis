@@ -4,7 +4,7 @@ These instructions, feature names and measurements describe the pilot
 before the single-interpreter migration. Use `fe4680d`, the parent of
 `7f302e6`, to reproduce them.
 
-The [opt-in Z80](https://github.com/nchapman/retroflux-genesis/blob/fe4680d4edb2bbb0ae7160450ce3821c06f5d624/src/z80.rs)
+The [opt-in Z80](https://github.com/nchapman/retroflux-md/blob/fe4680d4edb2bbb0ae7160450ce3821c06f5d624/src/z80.rs)
 uses 32 base, nine ED and four CB families. DD and FD select an index register,
 not a separate instruction table. The common fetch path also handles repeated prefixes,
 refresh, HALT and interrupt boundaries. DDCB and FDCB fetch the displacement
