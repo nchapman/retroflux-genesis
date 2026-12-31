@@ -113,7 +113,7 @@ native workload v1 cannot represent the CD firmware. Use libretro replay,
 not that profiler, for the full gate.
 
 For **new** workspaces only, restore from the sibling
-[Retroflux corpus at 239d4f8](https://github.com/nchapman/retroflux/tree/239d4f8/regressions).
+[Retroflux SDK corpus at 89f5a67](https://github.com/nchapman/retroflux-sdk/tree/89f5a67b81629aa1133f30fd260a24df1c7f2566/regressions).
 Do not copy a central lock: the port plans mark the first pilot fast.
 Lab uses the approved review IDs and refuses to publish a different lock.
 
@@ -123,7 +123,7 @@ Lab uses the approved review IDs and refuses to publish a different lock.
   umask 077
   mkdir -p .retroflux/gameplay
   for id in genesis sms gg sg1000 segacd; do
-    src=../retroflux/regressions/$id
+    src=../retroflux-sdk/regressions/$id
     dir=.retroflux/gameplay/shared-$id
     mkdir "$dir"
     cp -R "$src/recordings" "$dir/"
