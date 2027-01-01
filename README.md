@@ -2,9 +2,16 @@
 
 Play Sega Genesis (Mega Drive), Sega CD, Pico, Master System, Game Gear and SG-1000 games with this Rust port of [Genesis Plus GX](NOTICE-Genesis-Plus-GX.md) for libretro and Retroflux.
 
-[Releases](https://github.com/nchapman/retroflux-md/releases) · Technical preview · Non-commercial use only
+[Download v0.4.0](https://github.com/nchapman/retroflux-md/releases/tag/v0.4.0) · Technical preview · Non-commercial use only
+
+**Upgrading from Retroflux Genesis?** Frontends see Retroflux MD as a new
+core. Load `retroflux_md_libretro` and reselect your settings: option names
+now start with `retroflux_md_`.
 
 ## Quick start
+
+Choose from six builds: Linux x86-64, Linux ARM64 (glibc 2.28+), Linux ARMv7,
+macOS ARM64, Windows x86-64 and Android ARM64.
 
 1. Download the core ZIP for your frontend’s platform and CPU. Verify it
    against `SHA256SUMS` before extracting it.
@@ -286,7 +293,7 @@ private inputs, binaries, saves and credentials out of Git.
 ## CPU execution
 
 [Master System and Game Gear](src/sms.rs) and [Genesis](src/genesis.rs) share
-one [Retroflux SDK](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/CORE_SDK.md)
+one [Retroflux SDK](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/CORE_SDK.md)
 [adapter](src/lib.rs). The [libretro export](libretro/) runs the same machines.
 See [PLAN.md](PLAN.md) for the architecture.
 

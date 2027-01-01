@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable tag to package (e.g. v0.2.0)
+        description: Existing stable tag to package (e.g. v0.4.0)
         required: true
         type: string
       publish:
@@ -20,8 +20,8 @@ permissions:
 jobs:
   release:
     if: ${{ !github.event.deleted }}
-    uses: nchapman/retroflux-sdk/.github/workflows/package-release.yml@e57993e714dfd80b38d483c600f815140e9ce7d9
+    uses: nchapman/retroflux-sdk/.github/workflows/package-release.yml@d8d51d9d1b6ef8e4c197e51a0093dd13b701de80
     with:
       tag: ${{ inputs.tag || github.ref_name }}
       publish: ${{ github.event_name == 'push' || inputs.publish }}
-      recipe: 'e57993e714dfd80b38d483c600f815140e9ce7d9'
+      recipe: 'd8d51d9d1b6ef8e4c197e51a0093dd13b701de80'
