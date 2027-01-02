@@ -113,7 +113,7 @@ native workload v1 cannot represent the CD firmware. Use libretro replay,
 not that profiler, for the full gate.
 
 For **new** workspaces only, restore from the sibling
-[Retroflux SDK corpus at 89f5a67](https://github.com/nchapman/retroflux-sdk/tree/89f5a67b81629aa1133f30fd260a24df1c7f2566/regressions).
+[Retroflux SDK corpus at d8d51d9](https://github.com/nchapman/retroflux-sdk/tree/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/regressions).
 Do not copy a central lock: the port plans mark the first pilot fast.
 Lab uses the approved review IDs and refuses to publish a different lock.
 
